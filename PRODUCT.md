@@ -62,8 +62,9 @@ In scope:
 
 1. **Graph** of every ref (local and remote branches, tags, `HEAD`, worktrees)
    with the detail of a selected commit.
-2. **Branches**: checkout, create, delete.
-3. **Working copy**: stage and unstage by file and by line, commit.
+2. **Branches**: checkout, create, delete (local and remote).
+3. **Working copy**: stage and unstage by file and by line, commit, amend the
+   last commit, discard changes, stash (create, apply, pop, drop).
 4. **Sync**: fetch, pull, push.
 5. **History changes**: merge, rebase, cherry-pick.
 6. **Conflict resolution** inside the app, in a three-pane view.
@@ -74,24 +75,27 @@ In scope:
 Constraints:
 
 - No AI features, no telemetry, no account.
-- Network access only through `git` and the GitHub pull request lookup.
+- Network access only through `git`, the GitHub pull request lookup and the
+  Paradev workspace lookup.
 - Git operations run through the installed `git` CLI.
 - An operation that can discard work asks for explicit confirmation.
 
 Undecided:
 
-- How pull request data is fetched and authenticated (for example through the
-  user's `gh` CLI or a token).
-- Interactive rebase (reorder, squash, edit) versus plain rebase only.
-- Stash support, submodules, Git LFS.
+- Submodules, Git LFS.
 - License and distribution (signing, notarization, updates) for the open-source
   release.
 
 ## Brand Commitments
 
 - Name: **Canopy**, the tree seen from above.
-- The look must match or beat GitKraken. Fork was rejected as "much less
-  pretty" than GitKraken: visual quality is a product requirement.
+- Visual quality is a product requirement. Fork was rejected as "much less
+  pretty" than GitKraken.
+- The graph is the one part to keep at GitKraken's level: the author calls it
+  perfect. The rest of the interface is a modern design of its own, not a copy
+  of GitKraken.
+- Apps whose look the author likes: Discord, Slack and Paradev. They are
+  references for the interface around the graph.
 
 ## Evidence on Hand
 
