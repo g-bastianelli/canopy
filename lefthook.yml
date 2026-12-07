@@ -1,0 +1,37 @@
+pre-commit:
+  parallel: true
+  commands:
+    lint-typecheck:
+      glob: "*.{ts,tsx}"
+      run: moon run canopy:lint canopy:typecheck
+    oxfmt:
+      glob: "*.{js,jsx,ts,tsx,mjs,cjs,json,jsonc,yaml,yml,md,css,html,toml}"
+      run: bunx oxfmt --no-error-on-unmatched-pattern {staged_files}
+      stage_fixed: true
+    rustfmt:
+      glob: "src-tauri/**/*.rs"
+      run: cargo fmt --manifest-path src-tauri/Cargo.toml
+      stage_fixed: true
+
+pre-push:
+  commands:
+    knip:
+      run: moon run canopy:knip
+
+commit-msg:
+  commands:
+    # Checks the first line only; 72 characters keeps `git log` within 80 columns.
+    conventional-commits:
+      run: |
+        TITLE=$(head -n 1 {1})
+        FORMAT="^(feat|fix|chore|docs|refactor|test|perf|ci)(\([a-z0-9-]+\))?(!)?: .+$"
+        if ! printf '%s\n' "$TITLE" | grep -qE "$FORMAT"; then
+          echo "Invalid commit title: $TITLE"
+          echo "Expected: <type>(<scope>): <subject>"
+          echo "Types: feat, fix, chore, docs, refactor, test, perf, ci"
+          exit 1
+        fi
+        if [ "${#TITLE}" -gt 72 ]; then
+          echo "Commit title too long: ${#TITLE} characters (max 72)"
+          exit 1
+        fi

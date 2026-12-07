@@ -1,0 +1,6 @@
+# Quarantine new releases for 3 days, matching Renovate's minimumReleaseAge.
+# It guards hand-typed `bun add` against a version yanked shortly after release.
+[install]
+minimumReleaseAge = 259200
+# First-party package: the quarantine would only make it wait on its own release.
+minimumReleaseAgeExcludes = ["oxlint-plugin-code-rules"]

@@ -1,0 +1,16 @@
+:root {
+	color-scheme: dark;
+	background: #1e2028;
+	color: #d7dae0;
+	font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+}
+
+body {
+	margin: 0;
+}
+
+.app {
+	display: grid;
+	place-items: center;
+	min-height: 100vh;
+}

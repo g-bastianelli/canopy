@@ -1,0 +1,52 @@
+{
+	$schema: "https://docs.renovatebot.com/renovate-schema.json",
+	extends: [
+		"config:recommended",
+		":semanticCommitTypeAll(chore)",
+		":timezone(Europe/Paris)",
+	],
+	schedule: ["before 7am on monday"],
+	// Matches bunfig.toml: a version yanked within 3 days never lands.
+	minimumReleaseAge: "3 days",
+	// Immutable SHAs for GitHub Actions instead of mutable tags.
+	pinDigests: true,
+	lockFileMaintenance: { enabled: true },
+	packageRules: [
+		{
+			// Exact npm versions: every upgrade shows up as its own diff.
+			matchManagers: ["npm"],
+			rangeStrategy: "pin",
+		},
+		{
+			groupName: "tauri",
+			matchPackageNames: [
+				"@tauri-apps/**",
+				"tauri",
+				"tauri-build",
+				"tauri-plugin-*",
+			],
+		},
+		{
+			groupName: "oxc",
+			matchPackageNames: [
+				"oxlint",
+				"oxfmt",
+				"oxlint-tsgolint",
+				"oxlint-plugin-code-rules",
+			],
+		},
+		{
+			groupName: "react",
+			matchPackageNames: [
+				"react",
+				"react-dom",
+				"@types/react",
+				"@types/react-dom",
+			],
+		},
+		{
+			groupName: "vite",
+			matchPackageNames: ["vite", "vitest", "@vitejs/**"],
+		},
+	],
+}

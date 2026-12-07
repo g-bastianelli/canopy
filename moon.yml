@@ -1,0 +1,97 @@
+$schema: "https://moonrepo.dev/schemas/project.json"
+
+toolchains:
+  default: ["javascript", "bun"]
+
+fileGroups:
+  sources:
+    - "src/**/*"
+    - "index.html"
+    - "*.config.ts"
+    - "tsconfig.json"
+  rust:
+    - "src-tauri/src/**/*"
+    - "src-tauri/build.rs"
+    - "src-tauri/Cargo.toml"
+    - "src-tauri/Cargo.lock"
+    - "src-tauri/tauri.conf.json"
+    - "src-tauri/capabilities/**/*"
+    - "/rust-toolchain.toml"
+
+tasks:
+  dev:
+    command: "tauri dev"
+    preset: "server"
+
+  # Frontend bundle. Rust tasks depend on it: tauri::generate_context! needs dist/.
+  build:
+    command: "vite build"
+    env:
+      NODE_ENV: "production"
+    inputs:
+      - "@globs(sources)"
+    outputs:
+      - "dist"
+
+  # Signed macOS app bundle, built locally only.
+  bundle:
+    command: "tauri build"
+    options:
+      cache: false
+      runInCI: false
+
+  typecheck:
+    command: "tsc --noEmit -p tsconfig.json"
+    inputs:
+      - "@globs(sources)"
+
+  lint:
+    command: "oxlint --type-aware --report-unused-disable-directives --deny-warnings --max-warnings=0 ."
+    inputs:
+      - "@globs(sources)"
+
+  test:
+    command: "vitest run --passWithNoTests"
+    inputs:
+      - "@globs(sources)"
+    options:
+      outputStyle: "stream"
+
+  format:
+    command: "oxfmt --check ."
+    inputs:
+      - "@globs(sources)"
+      - "**/*.{json,yml,yaml,toml,md}"
+
+  format-write:
+    command: "oxfmt ."
+    options:
+      cache: false
+      runInCI: false
+
+  knip:
+    command: "knip"
+    inputs:
+      - "@globs(sources)"
+      - "package.json"
+      - "/bun.lock"
+
+  rust-format:
+    command: "cargo fmt --manifest-path src-tauri/Cargo.toml --check"
+    toolchains: ["system"]
+    inputs:
+      - "@globs(rust)"
+
+  rust-lint:
+    command: "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings"
+    toolchains: ["system"]
+    deps: ["~:build"]
+    inputs:
+      - "@globs(rust)"
+
+  rust-test:
+    command: "cargo test --manifest-path src-tauri/Cargo.toml --locked"
+    toolchains: ["system"]
+    deps: ["~:build"]
+    inputs:
+      - "@globs(rust)"

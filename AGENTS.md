@@ -1,0 +1,115 @@
+# Canopy — agent guide
+
+Canonical instructions for Claude Code and Codex. `CLAUDE.md` is a relative
+symlink to this file: edit this one only.
+
+## Project
+
+Canopy is a desktop git client built around one unified, good-looking view of
+the whole branch graph. It exists to replace GitKraken without its bloat: the
+graph, branches and checkout, stage and commit, pull/push/fetch, merge and
+rebase. Nothing else. Product intent lives in `PRODUCT.md`, design decisions in
+`DESIGN.md`, feature specs in `docs/specs/`.
+
+## Non-negotiables
+
+- **No AI features, no telemetry, no account.** The app makes no network call
+  of its own; only `git` talks to remotes.
+- **Git runs through the user's installed `git` CLI**, spawned from Rust with an
+  argument array (`std::process::Command`), never a shell string. SSH agent,
+  credential helpers, hooks and config then behave exactly as in the terminal.
+  Adding libgit2 or gitoxide needs a spec that justifies it.
+- **Never lose user work.** A command that discards commits or changes
+  (`reset --hard`, `clean`, `branch -D`, `push --force`, `stash drop`) requires
+  an explicit confirmation in the UI. Prefer `--force-with-lease` over
+  `--force`.
+- **Minimal Tauri surface.** Every capability permission and every Rust command
+  has a stated reason. The CSP in `src-tauri/tauri.conf.json` stays strict.
+- **Fast on large repositories.** A repository with 100k commits and thousands
+  of refs must stay responsive. Measure before claiming a performance change.
+
+## Working principles
+
+1. **Surface assumptions.** If a request has several valid readings, list them
+   and ask. Name what is unclear instead of guessing.
+2. **Verify recent tech.** Check the official docs for Tauri 2, React 19,
+   Vite 8, TypeScript 7, Moon 2, Bun and Oxlint before relying on an API, flag
+   or config key. Stable fundamentals (git, POSIX, HTTP) need no re-check.
+3. **Simplicity first.** Minimum code that solves the problem. No speculative
+   options, no abstraction for a single use.
+4. **Surgical changes.** Touch only what the task needs. Mention unrelated
+   issues instead of fixing them in the same change.
+5. **Goal-driven.** Turn a task into checks that prove it works, then make them
+   pass.
+6. **Probe before declaring something unavailable.** A negative claim needs a
+   command whose output shows it.
+
+## Stack and layout
+
+| Path                  | Content                                                    |
+| --------------------- | ---------------------------------------------------------- |
+| `src/`                | React 19 + TypeScript 7 frontend, bundled by Vite 8        |
+| `src-tauri/`          | Rust backend (edition 2024) and Tauri 2 configuration      |
+| `.prototools`         | Pinned Moon and Bun versions, installed by proto           |
+| `rust-toolchain.toml` | Pinned Rust toolchain with clippy and rustfmt              |
+| `moon.yml`            | Every task: dev, build, lint, typecheck, test, Rust checks |
+| `oxlint.config.ts`    | Lint rules, including `oxlint-plugin-code-rules`           |
+
+## Commands
+
+```sh
+bun install                        # also installs the lefthook git hooks
+moon run canopy:dev                # run the app with hot reload
+moon ci                            # every CI check on affected files
+moon run canopy:lint canopy:typecheck canopy:test canopy:format canopy:knip
+moon run canopy:rust-format canopy:rust-lint canopy:rust-test
+moon run canopy:format-write       # format TS, JSON, YAML, Markdown
+cargo fmt --manifest-path src-tauri/Cargo.toml   # format Rust
+moon run canopy:bundle             # build the .app locally
+```
+
+Moon tasks call CLIs directly, never through `bun run` or `bunx`. After a
+change, run the affected checks and state which ran and which did not.
+
+## Code style
+
+TypeScript:
+
+- Named exports only; tool config files that require a default export are the
+  exception. Top-level functions and components are `function` declarations;
+  callbacks are arrows.
+- No `any`, `as` casts or non-null `!`. No `enum`: use string-literal unions or
+  `as const` objects. Match unions exhaustively.
+- Kebab-case file names, one responsibility per file, no `utils`/`helpers`
+  catch-all modules. Tests sit next to the code they cover.
+- Data returned by Rust commands crosses a trust boundary: wrap `invoke` in one
+  module per command family and type the result there, once.
+- Comments explain a non-obvious why in one or two lines, never what the code
+  does.
+
+Rust:
+
+- Clippy `pedantic` with warnings denied; `unsafe` is forbidden.
+- Commands return `Result` with a typed, serializable error the UI can render.
+  No `unwrap`/`expect` outside startup.
+
+## Testing
+
+- Pure TypeScript logic (graph layout, parsers, state transitions): Vitest in
+  the node environment, colocated `*.test.ts`. Component tests (`*.test.tsx`)
+  are rejected by lint.
+- Rust: unit tests next to the code. Git integration tests create throwaway
+  repositories in a temp directory, never touch the user's repositories.
+- A bug fix starts with a test that reproduces it.
+
+## Commits and pull requests
+
+- Conventional Commits, checked by lefthook:
+  `<type>(<scope>): <subject>`, types `feat fix chore docs refactor test perf
+  ci`, whole title at most 72 characters.
+- One branch and one pull request per change, from `main`. CI must be green
+  before merge.
+
+## Language
+
+All repository content is in English: code, comments, docs, commits, specs.
