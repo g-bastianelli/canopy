@@ -5,28 +5,31 @@ symlink to this file: edit this one only.
 
 ## Project
 
-Canopy is a desktop git client built around one unified, good-looking view of
-the whole branch graph. It exists to replace GitKraken without its bloat: the
-graph, branches and checkout, stage and commit, pull/push/fetch, merge and
-rebase. Nothing else. Product intent lives in `PRODUCT.md`, design decisions in
-`DESIGN.md`, feature specs in `docs/specs/`.
+Canopy is a macOS desktop git client built around one unified, good-looking
+view of the whole branch graph. It exists to replace GitKraken without its
+bloat. Read `PRODUCT.md` for users, scope and principles before any feature
+work. Design decisions live in `DESIGN.md`, feature specs in `docs/acid-prophet/specs/`.
 
 ## Non-negotiables
 
-- **No AI features, no telemetry, no account.** The app makes no network call
-  of its own; only `git` talks to remotes.
+- **No AI features, no telemetry, no account.** The only network traffic is
+  `git` talking to remotes, the GitHub pull request lookup through `gh`, and
+  the Paradev workspace lookup through `paradev`. Pull request pages open
+  in the user's browser.
 - **Git runs through the user's installed `git` CLI**, spawned from Rust with an
   argument array (`std::process::Command`), never a shell string. SSH agent,
   credential helpers, hooks and config then behave exactly as in the terminal.
   Adding libgit2 or gitoxide needs a spec that justifies it.
 - **Never lose user work.** A command that discards commits or changes
-  (`reset --hard`, `clean`, `branch -D`, `push --force`, `stash drop`) requires
+  (`reset --hard`, `clean`, `restore --worktree`, `branch -D`, `push --force`,
+  `push --delete`, `stash drop`) requires
   an explicit confirmation in the UI. Prefer `--force-with-lease` over
   `--force`.
 - **Minimal Tauri surface.** Every capability permission and every Rust command
   has a stated reason. The CSP in `src-tauri/tauri.conf.json` stays strict.
-- **Fast on large repositories.** A repository with 100k commits and thousands
-  of refs must stay responsive. Measure before claiming a performance change.
+- **Never block the UI on git.** Reference scale is notom-platform (about 2,700
+  commits, 75 refs, 23 worktrees); larger repositories degrade gracefully.
+  Measure before claiming a performance change.
 
 ## Working principles
 
