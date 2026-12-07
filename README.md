@@ -1,3 +1,5 @@
+<img src="src-tauri/icons/icon.png" alt="Canopy logo" width="112" height="112">
+
 # Canopy
 
 A fast desktop git client built around one view of your whole repository: every
