@@ -66,6 +66,19 @@ export default defineConfig({
 		"typescript/no-unsafe-assignment": "error",
 		"typescript/no-unsafe-return": "error",
 		"typescript/no-unsafe-argument": "error",
+		"typescript/consistent-type-assertions": [
+			"error",
+			{ assertionStyle: "never" },
+		],
+		"typescript/no-unnecessary-condition": "error",
+		"import/no-cycle": "error",
+		"no-console": "error",
+		"react/rules-of-hooks": "error",
+		"max-lines": [
+			"error",
+			{ max: 350, skipBlankLines: true, skipComments: true },
+		],
+		complexity: ["error", { max: 20 }],
 		"require-unicode-regexp": "error",
 		eqeqeq: "error",
 		radix: "error",
@@ -92,6 +105,8 @@ export default defineConfig({
 				],
 				"typescript/no-non-null-assertion": "off",
 				"typescript/no-unsafe-type-assertion": "off",
+				"typescript/consistent-type-assertions": "off",
+				"max-lines": "off",
 			},
 		},
 		{
