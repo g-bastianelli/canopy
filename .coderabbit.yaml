@@ -19,8 +19,6 @@ reviews:
       - "renovate[bot]"
 
   path_filters:
-    - "!bun.lock"
-    - "!src-tauri/Cargo.lock"
     - "!src-tauri/gen/**"
     - "!src-tauri/icons/**"
     - "!docs/prototype/**"
