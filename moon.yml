@@ -33,6 +33,8 @@ tasks:
     inputs:
       - "@group(sources)"
       - "src-tauri/icons/canopy.svg"
+      - "package.json"
+      - "/bun.lock"
     outputs:
       - "dist"
 
@@ -47,16 +49,22 @@ tasks:
     command: "tsc --noEmit -p tsconfig.json"
     inputs:
       - "@group(sources)"
+      - "package.json"
+      - "/bun.lock"
 
   lint:
     command: "oxlint --type-aware --report-unused-disable-directives --deny-warnings --max-warnings=0 ."
     inputs:
       - "@group(sources)"
+      - "package.json"
+      - "/bun.lock"
 
   test:
     command: "vitest run --passWithNoTests"
     inputs:
       - "@group(sources)"
+      - "package.json"
+      - "/bun.lock"
     options:
       outputStyle: "stream"
 
@@ -64,7 +72,7 @@ tasks:
     command: "oxfmt --check ."
     inputs:
       - "@group(sources)"
-      - "**/*.{json,yml,yaml,toml,md}"
+      - "**/*.{json,jsonc,json5,yml,yaml,toml,md,css,html}"
 
   format-write:
     command: "oxfmt ."

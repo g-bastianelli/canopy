@@ -4,45 +4,309 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
-  check:
+  changes:
+    name: Detect changed scopes
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      frontend: ${{ steps.filter.outputs.frontend }}
+      rust: ${{ steps.filter.outputs.rust }}
+      security: ${{ steps.filter.outputs.security }}
+      workflows: ${{ steps.filter.outputs.workflows }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # moon ci compares against the base to find affected tasks.
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: moonrepo/setup-toolchain@966619d7b96f9e64b8b672ae3e1f70dc3aeb6dfc # v0.6.5
+      - name: Compute affected scopes
+        id: filter
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-        with:
-          auto-install: true
-
-      # Linux system libraries Tauri compiles against.
-      # See https://v2.tauri.app/start/prerequisites/#linux
-      - name: Install Tauri system dependencies
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            {
+              echo "frontend=true"
+              echo "rust=true"
+              echo "security=true"
+              echo "workflows=true"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
-      # Install the pinned toolchain once; parallel cargo tasks would race on it.
-      - run: rustup toolchain install
+          CHANGED=$(git diff --name-only --no-renames "$BASE_SHA...HEAD")
 
-      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+          match_scope() {
+            local pattern="$1"
+            if grep -qE "$pattern" <<< "$CHANGED"; then
+              echo "true"
+            else
+              echo "false"
+            fi
+          }
+
+          {
+            echo "frontend=$(match_scope '^(src/|index\.html$|package\.json$|bun\.lock$|bunfig\.toml$|tsconfig\.json$|.*\.config\.ts$|moon\.yml$|\.moon/|\.prototools$|\.github/(workflows/ci\.yml|actions/))')"
+            echo "rust=$(match_scope '^(src-tauri/|rust-toolchain\.toml$|moon\.yml$|\.moon/|\.prototools$|\.github/(workflows/ci\.yml|actions/))')"
+            echo "security=$(match_scope '^(package\.json$|bun\.lock$|bunfig\.toml$|src-tauri/(Cargo\.toml|Cargo\.lock|deny\.toml)$|rust-toolchain\.toml$|\.github/(workflows/|actions/))')"
+            echo "workflows=$(match_scope '^\.github/(workflows/|actions/)')"
+          } >> "$GITHUB_OUTPUT"
+
+  hygiene:
+    name: Repository & PR hygiene
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Validate PR title (Conventional Commits)
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -euo pipefail
+          FORMAT="^(feat|fix|chore|docs|refactor|test|perf|ci)(\([a-z0-9-]+\))?(!)?: .+$"
+          if ! grep -qE "$FORMAT" <<< "$PR_TITLE"; then
+            echo "::error::Invalid PR title: $PR_TITLE"
+            echo "Expected: <type>(<scope>): <subject> (types: feat, fix, chore, docs, refactor, test, perf, ci)"
+            exit 1
+          fi
+          if [ "${#PR_TITLE}" -gt 72 ]; then
+            echo "::error::PR title too long: ${#PR_TITLE} characters (max 72)"
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check manifests, toolchain, and symlinks
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          import tomllib
+
+          with open("package.json", "rb") as f:
+              pkg_version = json.load(f)["version"]
+          with open("src-tauri/tauri.conf.json", "rb") as f:
+              tauri_version = json.load(f)["version"]
+          with open("src-tauri/Cargo.toml", "rb") as f:
+              cargo = tomllib.load(f)
+          cargo_version = cargo["package"]["version"]
+          msrv = cargo["package"]["rust-version"]
+
+          if len({pkg_version, tauri_version, cargo_version}) != 1:
+              print(
+                  f"::error::Version mismatch: package.json={pkg_version}, "
+                  f"tauri.conf.json={tauri_version}, Cargo.toml={cargo_version}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          with open("rust-toolchain.toml", "rb") as f:
+              channel = tomllib.load(f)["toolchain"]["channel"]
+
+          def ver_tuple(value: str) -> tuple[int, int]:
+              parts = value.split(".")
+              return (int(parts[0]), int(parts[1]))
+
+          if ver_tuple(channel) < ver_tuple(msrv):
+              print(
+                  f"::error::rust-toolchain channel {channel} is older than Cargo.toml rust-version {msrv}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          if not os.path.islink("CLAUDE.md") or os.readlink("CLAUDE.md") != "AGENTS.md":
+              print("::error::CLAUDE.md must be a relative symlink to AGENTS.md", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Hygiene OK: version={pkg_version}, rust={channel} (msrv {msrv}), CLAUDE.md -> AGENTS.md")
+          PY
+
+  format:
+    name: Format
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Moon and Bun
+        uses: ./.github/actions/setup-bun
+        with:
+          token: ${{ github.token }}
+
+      - name: Check formatting
+        run: moon run --no-actions --summary normal canopy:format
+
+  frontend:
+    name: Frontend (Ubuntu)
+    runs-on: ubuntu-24.04
+    needs: [changes]
+    if: needs.changes.outputs.frontend == 'true'
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Moon and Bun
+        uses: ./.github/actions/setup-bun
+        with:
+          token: ${{ github.token }}
+
+      - name: Run frontend checks and build
+        run: moon run --no-actions --summary normal canopy:typecheck canopy:lint canopy:test canopy:knip canopy:build
+
+  rust:
+    name: Rust & Tauri (macOS)
+    runs-on: macos-15
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Moon and Bun
+        uses: ./.github/actions/setup-bun
+        with:
+          token: ${{ github.token }}
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
         with:
           workspaces: src-tauri
 
-      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Run Rust format, clippy, and tests
+        run: moon run --no-actions --summary normal canopy:rust-format canopy:rust-lint canopy:rust-test
 
-      - run: moon ci
+  security:
+    name: Security & supply chain
+    runs-on: ubuntu-24.04
+    needs: [changes]
+    if: needs.changes.outputs.security == 'true'
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Moon and Bun
+        uses: ./.github/actions/setup-bun
+        with:
+          token: ${{ github.token }}
+
+      - name: Audit JavaScript dependencies
+        # Block PRs on high/critical advisories; weekly Security workflow also reports moderate.
+        run: bun audit --audit-level=high
+
+      - name: Audit Rust dependencies (cargo-deny)
+        uses: EmbarkStudios/cargo-deny-action@81891ab1a179fa0f4e19b5bfb7d15904d0ef62bb # v2.1.4
+        with:
+          manifest-path: src-tauri/Cargo.toml
+          arguments: --all-features --locked
+
+  workflows:
+    name: Workflows lint & audit
+    runs-on: ubuntu-24.04
+    needs: [changes]
+    if: needs.changes.outputs.workflows == 'true'
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Lint GitHub Actions workflows
+        uses: raven-actions/actionlint@3d39aea434753780c3b3d4a1a31c854b4dbf49d7 # v2.2.0
+
+      - name: Audit GitHub Actions security
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          advanced-security: false
+          persona: pedantic
+
+  ci:
+    name: CI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    if: always()
+    needs: [changes, hygiene, format, frontend, rust, security, workflows]
+    steps:
+      - name: Evaluate CI gate and write summary
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          always_required = {"changes", "hygiene", "format"}
+          order = ["changes", "hygiene", "format", "frontend", "rust", "security", "workflows"]
+
+          lines = ["## CI Summary", "", "| Job | Result |", "| --- | --- |"]
+          failed = []
+
+          for job in order:
+              result = needs.get(job, {}).get("result", "missing")
+              lines.append(f"| `{job}` | `{result}` |")
+              if job in always_required:
+                  if result != "success":
+                      failed.append(f"{job}={result}")
+              elif result not in ("success", "skipped"):
+                  failed.append(f"{job}={result}")
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as f:
+                  f.write("\n".join(lines) + "\n")
+
+          print("\n".join(lines))
+          if failed:
+              print(f"::error::CI gate failed: {', '.join(failed)}", file=sys.stderr)
+              sys.exit(1)
+          PY

@@ -1,0 +1,30 @@
+name: Setup Moon and Bun
+description: Install pinned proto toolchain (Moon, Bun), restore Bun cache, and install JS dependencies.
+
+inputs:
+  token:
+    description: GitHub token for toolchain downloads
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Setup proto toolchain
+      uses: moonrepo/setup-toolchain@966619d7b96f9e64b8b672ae3e1f70dc3aeb6dfc # v0.6.5
+      env:
+        GITHUB_TOKEN: ${{ inputs.token }}
+      with:
+        auto-install: true
+        cache: true
+
+    - name: Cache Bun packages
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.bun/install/cache
+        key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+        restore-keys: |
+          bun-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Install JavaScript dependencies
+      shell: bash
+      run: bun install --frozen-lockfile --ignore-scripts
