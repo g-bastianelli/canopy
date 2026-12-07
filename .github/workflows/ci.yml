@@ -63,7 +63,7 @@ jobs:
             echo "frontend=$(match_scope '^(src/|index\.html$|package\.json$|bun\.lock$|bunfig\.toml$|tsconfig\.json$|.*\.config\.ts$|moon\.yml$|\.moon/|\.prototools$|\.github/(workflows/ci\.yml|actions/))')"
             echo "rust=$(match_scope '^(src-tauri/|rust-toolchain\.toml$|moon\.yml$|\.moon/|\.prototools$|\.github/(workflows/ci\.yml|actions/))')"
             echo "security=$(match_scope '^(package\.json$|bun\.lock$|bunfig\.toml$|src-tauri/(Cargo\.toml|Cargo\.lock|deny\.toml)$|rust-toolchain\.toml$|\.github/(workflows/|actions/))')"
-            echo "workflows=$(match_scope '^\.github/(workflows/|actions/)')"
+            echo "workflows=$(match_scope '^\.github/(workflows/|actions/|zizmor\.yml$)')"
           } >> "$GITHUB_OUTPUT"
 
   hygiene:
@@ -151,6 +151,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Setup Moon and Bun
@@ -173,6 +174,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Setup Moon and Bun
@@ -197,6 +199,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Setup Moon and Bun
@@ -208,7 +211,7 @@ jobs:
         run: rustup toolchain install --no-self-update
 
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
 
@@ -239,7 +242,7 @@ jobs:
         run: bun audit --audit-level=high
 
       - name: Audit Rust dependencies (cargo-deny)
-        uses: EmbarkStudios/cargo-deny-action@81891ab1a179fa0f4e19b5bfb7d15904d0ef62bb # v2.1.4
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           manifest-path: src-tauri/Cargo.toml
           arguments: --all-features --locked

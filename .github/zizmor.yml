@@ -1,0 +1,5 @@
+# Keep zizmor --persona pedantic strict while staying compatible with actionlint.
+rules:
+  self-repository:
+    # rhysd/actionlint 1.7.12 does not yet support GitHub's `$/...` syntax (rhysd/actionlint#711).
+    disable: true
