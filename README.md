@@ -1,4 +1,6 @@
-<img src="src-tauri/icons/icon.png" alt="Canopy logo" width="112" height="112">
+<p align="center">
+  <img src="src-tauri/icons/icon.png" alt="Canopy logo" width="112" height="112">
+</p>
 
 # Canopy
 

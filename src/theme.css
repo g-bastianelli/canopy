@@ -1,0 +1,16 @@
+:root {
+	--color-canvas: #0f1b18;
+	--color-surface: #182923;
+	--color-border: #344e43;
+	--color-text: #edf5ef;
+	--color-text-muted: #a6bcb0;
+	--color-accent: #79e6ac;
+	--color-on-accent: #081e1e;
+
+	--font-ui: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+	--font-size-body: 0.875rem;
+	--font-size-title: 1.75rem;
+
+	--space-2: 0.5rem;
+	--space-6: 1.5rem;
+}
