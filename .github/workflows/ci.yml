@@ -60,7 +60,7 @@ jobs:
           }
 
           {
-            echo "frontend=$(match_scope '^(src/|index\.html$|package\.json$|bun\.lock$|bunfig\.toml$|tsconfig\.json$|.*\.config\.ts$|moon\.yml$|\.moon/|\.prototools$|\.github/(workflows/ci\.yml|actions/))')"
+            echo "frontend=$(match_scope '^(src/|src-tauri/icons/|index\.html$|package\.json$|bun\.lock$|bunfig\.toml$|tsconfig\.json$|.*\.config\.ts$|moon\.yml$|\.moon/|\.prototools$|\.github/(workflows/ci\.yml|actions/))')"
             echo "rust=$(match_scope '^(src-tauri/|rust-toolchain\.toml$|moon\.yml$|\.moon/|\.prototools$|\.github/(workflows/ci\.yml|actions/))')"
             echo "security=$(match_scope '^(package\.json$|bun\.lock$|bunfig\.toml$|src-tauri/(Cargo\.toml|Cargo\.lock|deny\.toml)$|rust-toolchain\.toml$|\.github/(workflows/|actions/))')"
             echo "workflows=$(match_scope '^\.github/(workflows/|actions/|zizmor\.yml$)')"
