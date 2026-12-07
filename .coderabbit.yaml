@@ -1,0 +1,78 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+
+language: "en-US"
+
+reviews:
+  profile: "chill"
+  request_changes_workflow: false
+  high_level_summary: true
+  collapse_walkthrough: true
+  changed_files_summary: true
+  sequence_diagrams: false
+  poem: false
+
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+    drafts: false
+    ignore_usernames:
+      - "renovate[bot]"
+
+  path_filters:
+    - "!src-tauri/gen/**"
+    - "!src-tauri/icons/**"
+    - "!docs/prototype/**"
+
+  path_instructions:
+    - path: "src/**"
+      instructions: |
+        CI already enforces oxlint (type-aware), oxfmt, tsc, and knip — do not nitpick formatting or lint rules.
+        Focus on bugs, race conditions, UI responsiveness (never block the UI on git operations),
+        trust-boundary typing at Tauri invoke wrappers, and destructive git actions requiring explicit confirmation.
+    - path: "src-tauri/src/**"
+      instructions: |
+        CI already enforces cargo fmt and cargo clippy (pedantic, warnings denied).
+        Verify that git is always invoked via std::process::Command with an argument array (never a shell string),
+        no unsafe code is introduced, no unwrap/expect is used outside startup, commands return typed serializable errors,
+        and git integration tests only touch temporary directories.
+    - path: "src-tauri/capabilities/**"
+      instructions: |
+        Enforce minimal Tauri surface: every new capability permission must have a clear, narrow justification.
+    - path: "src-tauri/tauri.conf.json"
+      instructions: |
+        Enforce strict CSP and minimal Tauri surface. Flag any broadening of CSP or network/filesystem permissions.
+
+  tools:
+    # Covered by moon ci (oxlint --type-aware with jsPlugins, oxfmt, cargo clippy requiring built dist/).
+    biome:
+      enabled: false
+    eslint:
+      enabled: false
+    oxc:
+      enabled: false
+    clippy:
+      enabled: false
+    markdownlint:
+      enabled: false
+    # Complementary checks not in CI, plus CI check ingestion.
+    actionlint:
+      enabled: true
+    gitleaks:
+      enabled: true
+    github-checks:
+      enabled: true
+
+chat:
+  auto_reply: true
+
+knowledge_base:
+  opt_out: false
+  web_search:
+    enabled: true
+  code_guidelines:
+    enabled: true
+    # AGENTS.md (and CLAUDE.md) are auto-discovered by CodeRabbit; add PRODUCT.md for product invariants.
+    filePatterns:
+      - "PRODUCT.md"
+  learnings:
+    scope: "local"
