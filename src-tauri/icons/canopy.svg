@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title">
+  <title id="title">Canopy</title>
+  <defs>
+    <path id="tile" d="M 353 96 H 671 C 856 96 928 168 928 353 V 671 C 928 856 856 928 671 928 H 353 C 168 928 96 856 96 671 V 353 C 96 168 168 96 353 96 Z"/>
+    <linearGradient id="pine" x1="186" y1="96" x2="795" y2="920" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#214e42"/>
+      <stop offset=".52" stop-color="#13352e"/>
+      <stop offset="1" stop-color="#081e1e"/>
+    </linearGradient>
+    <radialGradient id="light" cx="373" cy="214" r="589" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#79e3ab" stop-opacity=".18"/>
+      <stop offset="1" stop-color="#79e3ab" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="315" y1="96" x2="704" y2="928" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#a8eac2" stop-opacity=".52"/>
+      <stop offset=".56" stop-color="#73bd99" stop-opacity=".14"/>
+      <stop offset="1" stop-color="#77d6b1" stop-opacity=".3"/>
+    </linearGradient>
+    <linearGradient id="branches" x1="512" y1="280" x2="512" y2="750" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#c1f792"/>
+      <stop offset=".55" stop-color="#79e6ac"/>
+      <stop offset="1" stop-color="#3fb395"/>
+    </linearGradient>
+    <linearGradient id="left-node" x1=".2" y1="0" x2=".8" y2="1">
+      <stop stop-color="#b3f4a8"/>
+      <stop offset="1" stop-color="#69d6a0"/>
+    </linearGradient>
+    <linearGradient id="top-node" x1=".2" y1="0" x2=".8" y2="1">
+      <stop stop-color="#e0ffa8"/>
+      <stop offset="1" stop-color="#a0e978"/>
+    </linearGradient>
+    <linearGradient id="right-node" x1=".2" y1="0" x2=".8" y2="1">
+      <stop stop-color="#a4f7ca"/>
+      <stop offset="1" stop-color="#56cdb4"/>
+    </linearGradient>
+  </defs>
+  <use href="#tile" transform="translate(0 10)" fill="#071919"/>
+  <use href="#tile" fill="url(#pine)"/>
+  <use href="#tile" fill="url(#light)" stroke="url(#rim)" stroke-width="3"/>
+  <path d="M 529 282
+           C 529 373 500 415 480 495 C 475 516 471 535 469 550
+           C 416 514 347 518 346 410 H 290
+           C 290 561 379 553 438 594 C 468 615 472 640 477 669
+           C 481 693 484 717 488 738 C 491 752 510 750 512 736
+           C 518 699 515 653 531 632 C 545 613 574 615 601 606
+           C 676 581 729 548 743 445 L 687 437
+           C 674 524 630 540 578 557 C 559 563 541 572 527 583
+           C 528 572 530 560 533 549 C 553 465 587 388 587 282 Z"
+        fill="url(#branches)"/>
+  <circle cx="318" cy="410" r="56" fill="url(#left-node)"/>
+  <circle cx="558" cy="282" r="62" fill="url(#top-node)"/>
+  <circle cx="715" cy="442" r="56" fill="url(#right-node)"/>
+  <circle cx="318" cy="410" r="24" fill="#204e40"/>
+  <circle cx="558" cy="282" r="27" fill="#2b543c"/>
+  <circle cx="715" cy="442" r="24" fill="#1b4c42"/>
+</svg>
