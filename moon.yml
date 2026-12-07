@@ -14,8 +14,10 @@ fileGroups:
     - "src-tauri/build.rs"
     - "src-tauri/Cargo.toml"
     - "src-tauri/Cargo.lock"
+    - "src-tauri/clippy.toml"
     - "src-tauri/tauri.conf.json"
     - "src-tauri/capabilities/**/*"
+    - "src-tauri/icons/**/*"
     - "/rust-toolchain.toml"
 
 tasks:
@@ -29,7 +31,7 @@ tasks:
     env:
       NODE_ENV: "production"
     inputs:
-      - "@globs(sources)"
+      - "@group(sources)"
     outputs:
       - "dist"
 
@@ -43,24 +45,24 @@ tasks:
   typecheck:
     command: "tsc --noEmit -p tsconfig.json"
     inputs:
-      - "@globs(sources)"
+      - "@group(sources)"
 
   lint:
     command: "oxlint --type-aware --report-unused-disable-directives --deny-warnings --max-warnings=0 ."
     inputs:
-      - "@globs(sources)"
+      - "@group(sources)"
 
   test:
     command: "vitest run --passWithNoTests"
     inputs:
-      - "@globs(sources)"
+      - "@group(sources)"
     options:
       outputStyle: "stream"
 
   format:
     command: "oxfmt --check ."
     inputs:
-      - "@globs(sources)"
+      - "@group(sources)"
       - "**/*.{json,yml,yaml,toml,md}"
 
   format-write:
@@ -72,7 +74,7 @@ tasks:
   knip:
     command: "knip"
     inputs:
-      - "@globs(sources)"
+      - "@group(sources)"
       - "package.json"
       - "/bun.lock"
 
@@ -80,18 +82,18 @@ tasks:
     command: "cargo fmt --manifest-path src-tauri/Cargo.toml --check"
     toolchains: ["system"]
     inputs:
-      - "@globs(rust)"
+      - "@group(rust)"
 
   rust-lint:
     command: "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings"
     toolchains: ["system"]
     deps: ["~:build"]
     inputs:
-      - "@globs(rust)"
+      - "@group(rust)"
 
   rust-test:
     command: "cargo test --manifest-path src-tauri/Cargo.toml --locked"
     toolchains: ["system"]
     deps: ["~:build"]
     inputs:
-      - "@globs(rust)"
+      - "@group(rust)"

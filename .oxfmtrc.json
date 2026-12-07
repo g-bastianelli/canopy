@@ -10,6 +10,7 @@
 	"arrowParens": "always",
 	"bracketSameLine": false,
 	"bracketSpacing": true,
+	"sortImports": {},
 	"ignorePatterns": [
 		"**/dist/**",
 		"**/node_modules/**",

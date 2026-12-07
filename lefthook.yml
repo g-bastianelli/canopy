@@ -15,8 +15,8 @@ pre-commit:
 
 pre-push:
   commands:
-    knip:
-      run: moon run canopy:knip
+    check:
+      run: moon run canopy:knip canopy:test canopy:rust-lint
 
 commit-msg:
   commands:
