@@ -32,6 +32,7 @@ tasks:
       NODE_ENV: "production"
     inputs:
       - "@group(sources)"
+      - "src-tauri/icons/canopy.svg"
     outputs:
       - "dist"
 

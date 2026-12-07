@@ -1,16 +1,47 @@
+@import "./theme.css";
+
 :root {
 	color-scheme: dark;
-	background: #1e2028;
-	color: #d7dae0;
-	font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+	background: var(--color-canvas);
+	color: var(--color-text);
+	accent-color: var(--color-accent);
+	caret-color: var(--color-accent);
+	font-family: var(--font-ui);
 }
 
 body {
 	margin: 0;
+	font-size: var(--font-size-body);
+	line-height: 1.5;
+}
+
+::selection {
+	background: var(--color-accent);
+	color: var(--color-on-accent);
+}
+
+:focus-visible {
+	outline: 2px solid var(--color-accent);
+	outline-offset: 3px;
 }
 
 .app {
 	display: grid;
 	place-items: center;
+	box-sizing: border-box;
 	min-height: 100vh;
+	padding: var(--space-6);
+}
+
+.app-brand {
+	display: grid;
+	justify-items: center;
+	gap: var(--space-2);
+}
+
+.app-brand h1 {
+	margin: 0;
+	font-size: var(--font-size-title);
+	font-weight: 650;
+	line-height: 1.2;
 }
