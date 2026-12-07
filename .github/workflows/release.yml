@@ -18,8 +18,11 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 30
     permissions:
+      # Create draft GitHub Releases and upload DMG and SHA256SUMS.txt assets.
       contents: write
+      # Request OIDC token for Sigstore/SLSA build provenance attestation.
       id-token: write
+      # Publish build provenance attestations to GitHub.
       attestations: write
     env:
       CARGO_TERM_COLOR: always
@@ -72,11 +75,6 @@ jobs:
           set -euo pipefail
           rustup toolchain install --no-self-update
           rustup target add aarch64-apple-darwin
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
-        with:
-          workspaces: src-tauri
 
       - name: Configure Apple signing and notarization (optional)
         env:
