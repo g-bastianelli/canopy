@@ -18,12 +18,9 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 30
     permissions:
-      # Create draft GitHub Releases and upload DMG and SHA256SUMS.txt assets.
-      contents: write
-      # Request OIDC token for Sigstore/SLSA build provenance attestation.
-      id-token: write
-      # Publish build provenance attestations to GitHub.
-      attestations: write
+      contents: write # Create draft GitHub Releases and upload DMG and SHA256SUMS.txt assets.
+      id-token: write # Request OIDC token for Sigstore/SLSA build provenance attestation.
+      attestations: write # Publish build provenance attestations to GitHub.
     env:
       CARGO_TERM_COLOR: always
     steps:
