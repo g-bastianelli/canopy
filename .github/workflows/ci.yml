@@ -60,8 +60,8 @@ jobs:
           }
 
           {
-            echo "frontend=$(match_scope '^(src/|src-tauri/icons/|index\.html$|package\.json$|bun\.lock$|bunfig\.toml$|tsconfig\.json$|.*\.config\.ts$|moon\.yml$|\.moon/|\.prototools$|\.github/(workflows/ci\.yml|actions/))')"
-            echo "rust=$(match_scope '^(src-tauri/|rust-toolchain\.toml$|moon\.yml$|\.moon/|\.prototools$|\.github/(workflows/ci\.yml|actions/))')"
+            echo "frontend=$(match_scope '^(src/|scripts/|e2e/|src-tauri/(icons/|tauri\.conf\.json$)|index\.html$|package\.json$|bun\.lock$|bunfig\.toml$|tsconfig\.json$|.*\.config\.ts$|moon\.yml$|\.moon/|\.prototools$|\.github/(workflows/ci\.yml|actions/))')"
+            echo "rust=$(match_scope '^(src-tauri/|e2e/|rust-toolchain\.toml$|moon\.yml$|\.moon/|\.prototools$|\.github/(workflows/ci\.yml|actions/))')"
             echo "security=$(match_scope '^(package\.json$|bun\.lock$|bunfig\.toml$|src-tauri/(Cargo\.toml|Cargo\.lock|deny\.toml)$|rust-toolchain\.toml$|\.github/(workflows/|actions/))')"
             echo "workflows=$(match_scope '^\.github/(workflows/|actions/|zizmor\.yml$)')"
           } >> "$GITHUB_OUTPUT"
@@ -189,7 +189,7 @@ jobs:
     name: Rust & Tauri (macOS)
     runs-on: macos-15
     needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.frontend == 'true'
     timeout-minutes: 25
     permissions:
       contents: read
@@ -216,7 +216,21 @@ jobs:
           workspaces: src-tauri
 
       - name: Run Rust format, clippy, and tests
+        if: needs.changes.outputs.rust == 'true'
         run: moon run --no-actions --summary normal canopy:rust-format canopy:rust-lint canopy:rust-test
+
+      - name: Smoke-test the native macOS app
+        id: smoke
+        run: moon run --no-actions --summary normal canopy:macos-smoke
+
+      - name: Upload smoke test diagnostics
+        if: failure() && steps.smoke.outcome == 'failure'
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: macos-smoke-diagnostics
+          path: src-tauri/target/macos-smoke/artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
 
   security:
     name: Security & supply chain

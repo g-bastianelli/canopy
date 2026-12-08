@@ -13,8 +13,50 @@ concurrency:
 permissions: {}
 
 jobs:
+  validate-ref:
+    name: Validate release source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - &checkout-release-source
+        name: Checkout release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - &validate-release-source
+        name: Verify release source is on main
+        id: source
+        run: |
+          set -euo pipefail
+
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::Manual releases must run from main."
+            exit 1
+          fi
+
+          commit=$(git rev-parse HEAD)
+          if [[ "$GITHUB_REF_TYPE" == tag ]] &&
+            [[ "$(git rev-parse --verify --quiet "${GITHUB_REF}^{commit}")" != "$commit" ]]; then
+            echo "::error::The release tag no longer points to the triggering commit."
+            exit 1
+          fi
+
+          if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
+            echo "::error::The release commit must be in the history of origin/main."
+            exit 1
+          fi
+
+          printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
+
   release:
     name: Build and draft macOS release (Apple Silicon)
+    needs: validate-ref
+    environment: release
     runs-on: macos-15
     timeout-minutes: 30
     permissions:
@@ -24,10 +66,8 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout-release-source
+      - *validate-release-source
 
       - name: Setup Moon and Bun
         uses: ./.github/actions/setup-bun
@@ -38,8 +78,11 @@ jobs:
         env:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
+          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
         run: |
           bun - <<'JS'
+          import { spawnSync } from "node:child_process";
+
           const pkg = await Bun.file("package.json").json();
           const tauri = await Bun.file("src-tauri/tauri.conf.json").json();
           const cargo = Bun.TOML.parse(await Bun.file("src-tauri/Cargo.toml").text());
@@ -57,6 +100,17 @@ jobs:
             console.error(
               `::error::Git tag ${process.env.REF_NAME} does not match manifest version v${version}`,
             );
+            process.exit(1);
+          }
+
+          const tag = spawnSync("git", ["rev-parse", "--verify", "--quiet", `refs/tags/v${version}^{commit}`], {
+            encoding: "utf8",
+          });
+          if (tag.status !== 0 && tag.status !== 1) {
+            throw tag.error ?? new Error("Could not resolve the release version tag");
+          }
+          if (tag.status === 0 && tag.stdout.trim() !== process.env.RELEASE_COMMIT) {
+            console.error(`::error::Tag v${version} already points to a different commit.`);
             process.exit(1);
           }
 
@@ -97,8 +151,8 @@ jobs:
 
           if [ -n "$APPLE_API_KEY_PRIVATE" ] && [ -n "$APPLE_API_ISSUER" ] && [ -n "$APPLE_API_KEY" ]; then
             key_path="$RUNNER_TEMP/AuthKey.p8"
+            umask 077
             printf '%s\n' "$APPLE_API_KEY_PRIVATE" > "$key_path"
-            chmod 600 "$key_path"
             {
               printf 'APPLE_API_KEY_PATH=%s\n' "$key_path"
               printf 'APPLE_API_ISSUER=%s\n' "$APPLE_API_ISSUER"
@@ -116,6 +170,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         with:
           tagName: v__VERSION__
+          releaseCommitish: ${{ steps.source.outputs.commit }}
           releaseName: Canopy v__VERSION__
           releaseBody: See the assets below to download and install Canopy for Apple Silicon (macOS).
           releaseDraft: true
@@ -123,6 +178,13 @@ jobs:
           uploadUpdaterJson: false
           tauriScript: tauri
           args: --target aarch64-apple-darwin --bundles dmg
+
+      - name: Clear Apple signing material
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/AuthKey.p8"
+          printf '%s\n' APPLE_CERTIFICATE= APPLE_CERTIFICATE_PASSWORD= APPLE_SIGNING_IDENTITY= \
+            APPLE_API_KEY_PATH= APPLE_API_ISSUER= APPLE_API_KEY= >> "$GITHUB_ENV"
 
       - name: Attest macOS DMG build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

@@ -9,7 +9,19 @@
     reason = "fatal startup failure when the Tauri runtime cannot initialize"
 )]
 pub fn run() {
-    tauri::Builder::default()
-        .run(tauri::generate_context!())
+    let builder = tauri::Builder::default();
+    #[cfg(all(feature = "macos-smoke", target_os = "macos", debug_assertions))]
+    let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
+
+    let mut context = tauri::generate_context!();
+    if tauri::is_dev() {
+        // Isolate WebKit storage without overriding the window list that Tauri reloads.
+        for window in &mut context.config_mut().app.windows {
+            window.incognito = true;
+        }
+    }
+
+    builder
+        .run(context)
         .expect("error while running tauri application");
 }
