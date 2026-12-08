@@ -14,9 +14,6 @@ import tauriConfig from "../src-tauri/tauri.conf.json" with { type: "json" };
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const target = join(root, "src-tauri", "target", "macos-smoke");
-const buildTarget =
-	process.arch === "arm64" ? "aarch64-apple-darwin" : "x86_64-apple-darwin";
-const binary = join(target, buildTarget, "debug", "canopy");
 const loopback = "127.0.0.1";
 const elementKey = "element-6066-11e4-a52e-4f735466cecf";
 const elements = z.array(z.object({ [elementKey]: z.string() }));
@@ -31,12 +28,14 @@ async function smoke() {
 		"darwin",
 		"The native smoke test requires macOS",
 	);
-	await buildApp();
+	const buildTarget = rustHostTarget();
+	await buildApp(buildTarget);
+	const binary = join(target, buildTarget, "debug", "canopy");
 
 	const artifactsRoot = join(target, "artifacts");
 	await mkdir(artifactsRoot, { recursive: true });
-	if ((await smokeWindow(artifactsRoot)) === "passed") return;
-	if ((await smokeWindow(artifactsRoot)) === "port-in-use") {
+	if ((await smokeWindow(binary, artifactsRoot)) === "passed") return;
+	if ((await smokeWindow(binary, artifactsRoot)) === "port-in-use") {
 		throw new Error(
 			`Both WebDriver ports were claimed. Diagnostics: ${artifactsRoot}`,
 		);
@@ -44,12 +43,13 @@ async function smoke() {
 }
 
 async function smokeWindow(
+	binary: string,
 	artifactsRoot: string,
 ): Promise<"passed" | "port-in-use"> {
 	const artifacts = await mkdtemp(join(artifactsRoot, "run-"));
 	const port = await selectPort();
 	const origin = `http://${loopback}:${port}`;
-	const app = startApp(port, join(artifacts, "app.log"));
+	const app = startApp(binary, port, join(artifacts, "app.log"));
 	const closed = new Promise<void>((resolve) => {
 		app.once("close", () => resolve());
 	});
@@ -129,7 +129,22 @@ async function smokeWindow(
 	}
 }
 
-async function buildApp() {
+function rustHostTarget(): string {
+	const rust = spawnSync("rustc", ["-vV"], { encoding: "utf8" });
+	if (rust.status !== 0) {
+		throw (
+			rust.error ??
+			new Error(`Could not read the Rust host target: ${rust.stderr}`)
+		);
+	}
+	const host = /^host: ((?:aarch64|x86_64)-apple-darwin)$/mu.exec(
+		rust.stdout,
+	)?.[1];
+	ok(host, "Rust must target a macOS host");
+	return host;
+}
+
+async function buildApp(buildTarget: string) {
 	const localBin = join(root, "node_modules", ".bin");
 	const config = {
 		identifier: `${tauriConfig.identifier}.smoke`,
@@ -198,7 +213,7 @@ async function selectPort() {
 	return address.port;
 }
 
-function startApp(port: number, logPath: string) {
+function startApp(binary: string, port: number, logPath: string) {
 	const log = openSync(logPath, "w");
 	try {
 		return spawn(binary, {
@@ -227,21 +242,8 @@ async function waitForWebDriver(
 				`Canopy closed before its WebDriver was ready (${app.exitCode ?? app.signalCode})`,
 			);
 		}
-		const listener = spawnSync(
-			"/usr/sbin/lsof",
-			["-nP", "-t", `-i4TCP:${port}`, "-sTCP:LISTEN"],
-			{ encoding: "utf8" },
-		);
-		if (listener.status === 1 && listener.stderr === "") return undefined;
-		if (listener.status !== 0) {
-			throw (
-				listener.error ??
-				new Error(`Could not check WebDriver port ${port}: ${listener.stderr}`)
-			);
-		}
-		if (!listener.stdout.trim().split("\n").includes(String(pid))) {
-			return "port-in-use";
-		}
+		const listener = webDriverListener(port, pid);
+		if (listener !== "owned") return listener;
 		try {
 			if ((await webdriver(origin, "/status", status)).ready) return "ready";
 		} catch (error) {
@@ -252,6 +254,34 @@ async function waitForWebDriver(
 	if (!ready)
 		throw new Error("Canopy WebDriver did not become ready", { cause });
 	return ready;
+}
+
+function webDriverListener(
+	port: number,
+	pid: number,
+): "owned" | "port-in-use" | undefined {
+	const listener = spawnSync(
+		"/usr/sbin/lsof",
+		["-nP", `-i4TCP:${port}`, "-sTCP:LISTEN", "-Fpn"],
+		{ encoding: "utf8" },
+	);
+	if (listener.status === 1 && listener.stderr === "") return undefined;
+	if (listener.status !== 0) {
+		throw (
+			listener.error ??
+			new Error(`Could not check WebDriver port ${port}: ${listener.stderr}`)
+		);
+	}
+	let owner: string | undefined;
+	const owners = new Set<string>();
+	for (const field of listener.stdout.split("\n")) {
+		if (field.startsWith("p")) owner = field.slice(1);
+		if (owner && (field === `n${loopback}:${port}` || field === `n*:${port}`)) {
+			owners.add(owner);
+		}
+	}
+	if (owners.size === 0) return undefined;
+	return owners.size === 1 && owners.has(String(pid)) ? "owned" : "port-in-use";
 }
 
 async function pollUntil<T>(

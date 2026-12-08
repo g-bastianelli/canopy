@@ -75,14 +75,15 @@ jobs:
           token: ${{ github.token }}
 
       - name: Validate manifest versions and release tag
+        id: version
         env:
-          GH_TOKEN: ${{ github.token }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
         run: |
           bun - <<'JS'
           import { spawnSync } from "node:child_process";
+          import { appendFileSync } from "node:fs";
 
           const pkg = await Bun.file("package.json").json();
           const tauri = await Bun.file("src-tauri/tauri.conf.json").json();
@@ -115,22 +116,7 @@ jobs:
             process.exit(1);
           }
 
-          if (tag.status === 1) {
-            // Until the tag exists, the draft target determines the source when it is published.
-            const releaseCommit = JSON.stringify(process.env.RELEASE_COMMIT);
-            const mismatchedDrafts = spawnSync("gh", [
-              "api", "--paginate", `repos/${process.env.GITHUB_REPOSITORY}/releases?per_page=100`,
-              "--jq", `.[] | select(.draft and .tag_name == ${JSON.stringify(releaseTag)} and .target_commitish != ${releaseCommit}) | .id`,
-            ], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
-            if (mismatchedDrafts.status !== 0) {
-              throw mismatchedDrafts.error ?? new Error("Could not check existing release drafts");
-            }
-            if (mismatchedDrafts.stdout.trim()) {
-              console.error(`::error::Draft ${releaseTag} already targets a different commit.`);
-              process.exit(1);
-            }
-          }
-
+          appendFileSync(process.env.GITHUB_OUTPUT, `tag=${releaseTag}\n`);
           console.log(`Release version validated: ${releaseTag}`);
           JS
 
@@ -180,19 +166,9 @@ jobs:
             echo "Apple notarization secrets not set; skipping notarization."
           fi
 
-      - name: Build macOS DMG and create draft release
-        id: tauri_release
+      - name: Build macOS DMG
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
         with:
-          tagName: v__VERSION__
-          releaseCommitish: ${{ steps.source.outputs.commit }}
-          releaseName: Canopy v__VERSION__
-          releaseBody: See the assets below to download and install Canopy for Apple Silicon (macOS).
-          releaseDraft: true
-          prerelease: false
-          uploadUpdaterJson: false
           tauriScript: tauri
           args: --target aarch64-apple-darwin --bundles dmg
 
@@ -208,32 +184,59 @@ jobs:
         with:
           subject-path: src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
 
-      - name: Generate and upload SHA-256 checksums
+      - name: Upload DMG and checksums to the verified draft
         env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          RELEASE_ID: ${{ steps.tauri_release.outputs.releaseId }}
-          UPLOAD_URL: ${{ steps.tauri_release.outputs.releaseUploadUrl }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
         run: |
           set -euo pipefail
           cd src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
-          shasum -a 256 ./*.dmg | sed 's|  \./|  |' > "$RUNNER_TEMP/SHA256SUMS.txt"
+          checksums="$RUNNER_TEMP/SHA256SUMS.txt"
+          shasum -a 256 ./*.dmg | sed 's|  \./|  |' > "$checksums"
 
-          existing_id=$(gh api "repos/$REPO/releases/$RELEASE_ID/assets" --jq '[.[] | select(.name == "SHA256SUMS.txt") | .id][0] // empty')
-          if [ -n "$existing_id" ]; then
-            gh api -X DELETE "repos/$REPO/releases/assets/$existing_id"
+          ref="refs/tags/$RELEASE_TAG"
+          refs=$(git ls-remote origin "$ref" "$ref^{}")
+          tag_commit=$(awk -v ref="$ref" '$2 == ref { tag = $1 } $2 == ref "^{}" { peeled = $1 } END { print peeled ? peeled : tag }' <<< "$refs")
+          if [[ -n "$tag_commit" && "$tag_commit" != "$RELEASE_COMMIT" ]]; then
+            echo "::error::Tag $RELEASE_TAG no longer points to the built commit."
+            exit 1
           fi
 
-          upload_base="${UPLOAD_URL%\{*}"
-          curl --fail-with-body -sS -X POST \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Content-Type: text/plain; charset=utf-8" \
-            --data-binary "@$RUNNER_TEMP/SHA256SUMS.txt" \
-            "${upload_base}?name=SHA256SUMS.txt" > /dev/null
+          repo="repos/$GITHUB_REPOSITORY"
+          releases=$(gh api --paginate --slurp "$repo/releases?per_page=100")
+          release_id=$(jq -r --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)][0].id // empty' <<< "$releases")
+          if [[ -z "$release_id" ]]; then
+            release_id=$(gh api --method POST "$repo/releases" --jq '.id' \
+              -f tag_name="$RELEASE_TAG" -f target_commitish="$RELEASE_COMMIT" -F draft=true \
+              -f name="Canopy $RELEASE_TAG" \
+              -f body='See the assets below to download and install Canopy for Apple Silicon (macOS).')
+          fi
+
+          draft=$(gh api "$repo/releases/$release_id")
+          if ! jq -e --arg tag "$RELEASE_TAG" --arg commit "$RELEASE_COMMIT" --arg tag_commit "$tag_commit" \
+            '.draft and .tag_name == $tag and (.target_commitish == $commit or $tag_commit == $commit)' <<< "$draft" > /dev/null; then
+            echo "::error::Release $release_id is not a draft for $RELEASE_TAG at $RELEASE_COMMIT."
+            exit 1
+          fi
+
+          assets=$(gh api --paginate --slurp "$repo/releases/$release_id/assets")
+          for file in ./*.dmg "$checksums"; do
+            name=$(basename "$file")
+            existing_id=$(jq -r --arg name "$name" '[.[][] | select(.name == $name)][0].id // empty' <<< "$assets")
+            if [[ -n "$existing_id" ]]; then
+              gh api -X DELETE "$repo/releases/assets/$existing_id"
+            fi
+            curl --fail-with-body -sS -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary "@$file" --url-query "name=$name" \
+              "https://uploads.github.com/$repo/releases/$release_id/assets" > /dev/null
+          done
 
           {
             echo "### Release Checksums (SHA-256)"
             echo '```text'
-            cat "$RUNNER_TEMP/SHA256SUMS.txt"
+            cat "$checksums"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
