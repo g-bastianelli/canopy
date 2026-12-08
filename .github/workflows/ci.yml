@@ -187,7 +187,7 @@ jobs:
 
   rust:
     name: Rust & Tauri (macOS)
-    runs-on: macos-15
+    runs-on: macos-26
     needs: [changes]
     if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.frontend == 'true'
     timeout-minutes: 25

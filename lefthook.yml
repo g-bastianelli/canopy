@@ -5,7 +5,7 @@ pre-commit:
       glob: "*.{ts,tsx}"
       run: moon run canopy:lint canopy:typecheck
     oxfmt:
-      glob: "*.{js,jsx,ts,tsx,mjs,cjs,json,jsonc,yaml,yml,md,css,html,toml}"
+      glob: "*.{js,ts,mjs,cjs,json,jsonc,yaml,yml,md,css,html,toml}"
       run: bunx oxfmt --no-error-on-unmatched-pattern {staged_files}
       stage_fixed: true
     rustfmt:

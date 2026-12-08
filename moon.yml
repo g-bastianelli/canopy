@@ -65,8 +65,11 @@ tasks:
       os: "macos"
       outputStyle: "stream"
 
+  # effect-tsgo is tsc plus the Effect diagnostics configured in tsconfig.json.
+  # The version is explicit: without it, a `typescript` that effect-tsgo does
+  # not ship is silently replaced by another. Renovate bumps both together.
   typecheck:
-    command: "tsc --noEmit -p tsconfig.json"
+    command: "effect-tsgo tsc@7.0.2 --noEmit -p tsconfig.json"
     deps: ["~:typecheck-tools"]
     inputs:
       - "@group(sources)"
