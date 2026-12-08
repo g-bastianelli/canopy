@@ -67,10 +67,19 @@ tasks:
 
   typecheck:
     command: "tsc --noEmit -p tsconfig.json"
+    deps: ["~:typecheck-tools"]
+    inputs:
+      - "@group(sources)"
+      - "package.json"
+      - "/bun.lock"
+
+  typecheck-tools:
+    command: "tsc --noEmit -p tsconfig.tools.json"
     inputs:
       - "@group(sources)"
       - "scripts/**/*.ts"
       - "e2e/**/*.ts"
+      - "tsconfig.tools.json"
       - "src-tauri/tauri.conf.json"
       - "package.json"
       - "/bun.lock"
@@ -81,6 +90,7 @@ tasks:
       - "@group(sources)"
       - "scripts/**/*"
       - "e2e/**/*"
+      - "tsconfig.tools.json"
       - "src-tauri/tauri.conf.json"
       - "package.json"
       - "/bun.lock"

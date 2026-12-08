@@ -52,9 +52,18 @@ async function smokeWindow(
 	const app = startApp(binary, port, join(artifacts, "app.log"));
 	const closed = new Promise<void>((resolve) => {
 		app.once("close", () => resolve());
+		app.once("error", () => {
+			if (app.pid === undefined) resolve();
+		});
 	});
 	const stopApp = () => {
-		if (app.exitCode === null && app.signalCode === null) app.kill("SIGTERM");
+		if (
+			app.pid !== undefined &&
+			app.exitCode === null &&
+			app.signalCode === null
+		) {
+			app.kill("SIGTERM");
+		}
 	};
 	process.once("SIGINT", stopApp);
 	process.once("SIGTERM", stopApp);
@@ -74,19 +83,29 @@ async function smokeWindow(
 		});
 		const currentSession = `/session/${encodeURIComponent(sessionId)}`;
 		sessionPath = currentSession;
+		let headingError: unknown;
 		const heading = await pollUntil(Date.now() + 5000, async () => {
-			const [element] = await webdriver(
-				origin,
-				`${currentSession}/elements`,
-				elements,
-				{
-					using: "css selector",
-					value: "main h1",
-				},
-			);
-			return element;
+			try {
+				const [element] = await webdriver(
+					origin,
+					`${currentSession}/elements`,
+					elements,
+					{
+						using: "css selector",
+						value: "main h1",
+					},
+				);
+				return element;
+			} catch (error) {
+				headingError = error;
+				return undefined;
+			}
 		});
-		ok(heading, "The macOS window did not render a main heading");
+		if (!heading) {
+			throw new Error("The macOS window did not render a main heading", {
+				cause: headingError,
+			});
+		}
 		const elementPath = `${currentSession}/element/${encodeURIComponent(heading[elementKey])}`;
 		strictEqual(
 			await webdriver(origin, `${elementPath}/displayed`, z.boolean()),
@@ -262,7 +281,7 @@ function webDriverListener(
 ): "owned" | "port-in-use" | undefined {
 	const listener = spawnSync(
 		"/usr/sbin/lsof",
-		["-nP", `-i4TCP:${port}`, "-sTCP:LISTEN", "-Fpn"],
+		["-nP", "-w", `-i4TCP:${port}`, "-sTCP:LISTEN", "-Fpn"],
 		{ encoding: "utf8" },
 	);
 	if (listener.status === 1 && listener.stderr === "") return undefined;
@@ -311,11 +330,11 @@ async function webdriver<T>(
 					body: JSON.stringify(body),
 					signal,
 				});
-	const result: unknown = await response.json();
 	if (!response.ok) {
 		throw new Error(
-			`WebDriver ${path} returned ${response.status}: ${JSON.stringify(result)}`,
+			`WebDriver ${path} returned ${response.status}: ${await response.text()}`,
 		);
 	}
+	const result: unknown = await response.json();
 	return z.object({ value: payload }).parse(result).value;
 }

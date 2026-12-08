@@ -19,6 +19,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+    outputs:
+      should_build: ${{ steps.existing-release.outputs.should_build }}
     steps:
       - &checkout-release-source
         name: Checkout release source
@@ -53,9 +55,39 @@ jobs:
 
           printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
 
+      - &check-existing-release
+        name: Check existing release before building
+        id: existing-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
+        run: |
+          set -euo pipefail
+          version_tag=$(jq -er '"v" + .version' package.json)
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$version_tag" ]]; then
+            echo "::error::Git tag $GITHUB_REF_NAME does not match manifest version $version_tag."
+            exit 1
+          fi
+          releases=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")
+          if jq -e --arg tag "$version_tag" 'any(.[][]; .tag_name == $tag and (.draft | not))' <<< "$releases" > /dev/null; then
+            echo "Release $version_tag is already published. Skipping the build."
+            printf 'should_build=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! git show-ref --verify --quiet "refs/tags/$version_tag" &&
+            jq -e --arg tag "$version_tag" --arg commit "$RELEASE_COMMIT" \
+              'any(.[][]; .tag_name == $tag and .draft and .target_commitish != $commit)' <<< "$releases" > /dev/null; then
+            echo "::error::Draft $version_tag already targets a different commit."
+            exit 1
+          fi
+
+          printf 'should_build=true\n' >> "$GITHUB_OUTPUT"
+
   release:
     name: Build and draft macOS release (Apple Silicon)
     needs: validate-ref
+    if: needs.validate-ref.outputs.should_build == 'true'
     environment: release
     runs-on: macos-15
     timeout-minutes: 30
@@ -68,14 +100,17 @@ jobs:
     steps:
       - *checkout-release-source
       - *validate-release-source
+      - *check-existing-release
 
       - name: Setup Moon and Bun
+        if: steps.existing-release.outputs.should_build == 'true'
         uses: ./.github/actions/setup-bun
         with:
           token: ${{ github.token }}
 
       - name: Validate manifest versions and release tag
         id: version
+        if: steps.existing-release.outputs.should_build == 'true'
         env:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
@@ -121,16 +156,19 @@ jobs:
           JS
 
       - name: Expose local JS binaries on PATH
+        if: steps.existing-release.outputs.should_build == 'true'
         # Lets `tauriScript: tauri` and `beforeBuildCommand: "vite build"` resolve local CLIs directly.
         run: echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
 
       - name: Install pinned Rust toolchain and target
+        if: steps.existing-release.outputs.should_build == 'true'
         run: |
           set -euo pipefail
           rustup toolchain install --no-self-update
           rustup target add aarch64-apple-darwin
 
       - name: Configure Apple signing and notarization (optional)
+        if: steps.existing-release.outputs.should_build == 'true'
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -167,24 +205,22 @@ jobs:
           fi
 
       - name: Build macOS DMG
+        if: steps.existing-release.outputs.should_build == 'true'
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
         with:
           tauriScript: tauri
           args: --target aarch64-apple-darwin --bundles dmg
 
       - name: Clear Apple signing material
-        if: always()
+        if: always() && steps.existing-release.outputs.should_build == 'true'
         run: |
           rm -f "$RUNNER_TEMP/AuthKey.p8"
           printf '%s\n' APPLE_CERTIFICATE= APPLE_CERTIFICATE_PASSWORD= APPLE_SIGNING_IDENTITY= \
             APPLE_API_KEY_PATH= APPLE_API_ISSUER= APPLE_API_KEY= >> "$GITHUB_ENV"
 
-      - name: Attest macOS DMG build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
-
       - name: Upload DMG and checksums to the verified draft
+        id: upload
+        if: steps.existing-release.outputs.should_build == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
@@ -214,6 +250,10 @@ jobs:
           fi
 
           draft=$(gh api "$repo/releases/$release_id")
+          if jq -e --arg tag "$RELEASE_TAG" '.tag_name == $tag and (.draft | not)' <<< "$draft" > /dev/null; then
+            echo "Release $RELEASE_TAG was published during the build. Skipping upload."
+            exit 0
+          fi
           if ! jq -e --arg tag "$RELEASE_TAG" --arg commit "$RELEASE_COMMIT" --arg tag_commit "$tag_commit" \
             '.draft and .tag_name == $tag and (.target_commitish == $commit or $tag_commit == $commit)' <<< "$draft" > /dev/null; then
             echo "::error::Release $release_id is not a draft for $RELEASE_TAG at $RELEASE_COMMIT."
@@ -223,13 +263,17 @@ jobs:
           assets=$(gh api --paginate --slurp "$repo/releases/$release_id/assets")
           for file in ./*.dmg "$checksums"; do
             name=$(basename "$file")
+            content_type=application/octet-stream
+            if [[ "$file" == "$checksums" ]]; then
+              content_type=text/plain
+            fi
             existing_id=$(jq -r --arg name "$name" '[.[][] | select(.name == $name)][0].id // empty' <<< "$assets")
             if [[ -n "$existing_id" ]]; then
               gh api -X DELETE "$repo/releases/assets/$existing_id"
             fi
             curl --fail-with-body -sS -X POST \
               -H "Authorization: Bearer $GH_TOKEN" \
-              -H "Content-Type: application/octet-stream" \
+              -H "Content-Type: $content_type" \
               --data-binary "@$file" --url-query "name=$name" \
               "https://uploads.github.com/$repo/releases/$release_id/assets" > /dev/null
           done
@@ -240,3 +284,10 @@ jobs:
             cat "$checksums"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          printf 'uploaded=true\n' >> "$GITHUB_OUTPUT"
+
+      - name: Attest macOS DMG build provenance
+        if: steps.upload.outputs.uploaded == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg

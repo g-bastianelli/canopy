@@ -13,13 +13,14 @@ async function startDev(): Promise<void> {
 	const root = await realpath(fileURLToPath(new URL("../", import.meta.url)));
 	const worktree = createHash("sha256").update(root).digest("hex").slice(0, 16);
 	const identifier = `${config.identifier}.dev-${worktree}`;
+	const port = 20_000 + (Number.parseInt(worktree.slice(0, 8), 16) % 20_000);
 	const vite = await createServer({
 		root,
-		server: { host: "127.0.0.1", port: 0 },
+		server: { host: "127.0.0.1", port, strictPort: false },
 	});
 
 	try {
-		// Keep the kernel-assigned port bound while Tauri starts.
+		// Keep the bound port reserved while Tauri starts.
 		await vite.listen();
 		const devUrl = vite.resolvedUrls?.local[0];
 		if (!devUrl) throw new Error("Vite did not report a loopback URL");
@@ -45,16 +46,19 @@ async function runTauri(root: string, configOverride: string): Promise<void> {
 	];
 	const tauri = spawn(process.execPath, args, {
 		cwd: root,
-		// A separate process group lets Moon stop the CLI, Cargo, and the app together.
+		// Forward terminal signals to the CLI, Cargo and app as a group.
 		detached: true,
 		stdio: "inherit",
 	});
 
+	let stopping = false;
 	function stop(signal: NodeJS.Signals): void {
-		process.exitCode = 128 + constants.signals[signal];
+		process.exitCode ??= 128 + constants.signals[signal];
 		if (tauri.pid === undefined) return;
+		const forwardedSignal = stopping ? "SIGKILL" : signal;
+		stopping = true;
 		try {
-			process.kill(-tauri.pid, signal);
+			process.kill(-tauri.pid, forwardedSignal);
 		} catch (error) {
 			if (!(
 				error instanceof Error &&
@@ -66,7 +70,7 @@ async function runTauri(root: string, configOverride: string): Promise<void> {
 	}
 
 	const signals: NodeJS.Signals[] = ["SIGHUP", "SIGINT", "SIGTERM"];
-	for (const signal of signals) process.once(signal, stop);
+	for (const signal of signals) process.on(signal, stop);
 	try {
 		const status = await new Promise<number>((resolve, reject) => {
 			tauri.once("error", reject);

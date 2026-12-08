@@ -14,10 +14,13 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
 
     let mut context = tauri::generate_context!();
-    if tauri::is_dev() {
-        // Isolate WebKit storage without overriding the window list that Tauri reloads.
+    if tauri::is_dev()
+        && let Some((_, worktree)) = context.config().identifier.rsplit_once(".dev-")
+        && let Ok(profile) = <[u8; 16]>::try_from(worktree.as_bytes())
+    {
+        // Keep WebKit data per worktree across reloads and restarts.
         for window in &mut context.config_mut().app.windows {
-            window.incognito = true;
+            window.profile_identifier.get_or_insert(profile);
         }
     }
 
