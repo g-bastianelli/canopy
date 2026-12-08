@@ -93,8 +93,26 @@ TypeScript:
 Rust:
 
 - Clippy `pedantic` with warnings denied; `unsafe` is forbidden.
-- Commands return `Result` with a typed, serializable error the UI can render.
-  No `unwrap`/`expect` outside startup.
+- Keep modules private by default and use the narrowest visibility needed.
+  Start with concrete types and functions. Introduce a trait when callers
+  need interchangeable behavior.
+- Model distinct identifiers with newtypes (for example `RepositoryId`) and
+  mutually exclusive states with enum variants carrying their own data. Match
+  domain enums exhaustively. Borrow inputs such as `&Path` and `&[u8]` when a
+  borrow suffices. Use `PathBuf` for owned paths and preserve Git's path bytes
+  until an explicit conversion is needed for display or IPC.
+- Use `let-else` for early exits and Rust 2024 let chains when they make a
+  guard easier to read. Prefer `?` for propagation and use a `match` or a loop
+  when it makes branching or state changes clearer than a chain of combinators.
+- Return `Result` for recoverable failures and retain the original cause when
+  adding context. Tauri commands return typed, serializable errors the UI can
+  act on. No `unwrap`/`expect` outside startup.
+- Keep Tauri commands focused on input handling, dispatch and IPC results.
+  Keep Git operations callable from Rust tests and parse CLI output in pure
+  functions. In async commands, use `tauri::async_runtime::spawn_blocking` for
+  blocking process or filesystem work. Release repository registry guards
+  before awaiting or running a subprocess. Serialize mutations with the
+  per-repository operation lock.
 
 ## Testing
 
