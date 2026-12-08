@@ -6,11 +6,15 @@
 	--color-text-muted: #a6bcb0;
 	--color-accent: #79e6ac;
 	--color-on-accent: #081e1e;
+	--color-danger: #f28b82;
 
 	--font-ui: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
 	--font-size-body: 0.875rem;
 	--font-size-title: 1.75rem;
 
+	--space-1: 0.25rem;
 	--space-2: 0.5rem;
+	--space-3: 0.75rem;
+	--space-4: 1rem;
 	--space-6: 1.5rem;
 }

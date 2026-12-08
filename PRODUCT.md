@@ -75,15 +75,15 @@ In scope:
 Constraints:
 
 - No AI features, no telemetry, no account.
-- Network access only through `git`, the GitHub pull request lookup and the
-  Paradev workspace lookup.
+- Network access only through `git`, the GitHub pull request lookup, the
+  Paradev workspace lookup and signed app updates from GitHub Releases.
 - Git operations run through the installed `git` CLI.
 - An operation that can discard work asks for explicit confirmation.
 
 Undecided:
 
 - Submodules, Git LFS.
-- License and distribution (signing, notarization, updates) for the open-source
+- License and distribution (signing, notarization) for the open-source
   release.
 
 ## Brand Commitments

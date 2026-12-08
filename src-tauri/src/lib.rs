@@ -1,3 +1,8 @@
+use tauri::Emitter;
+
+mod menu;
+mod updater;
+
 /// Starts the Canopy desktop app and blocks until it exits.
 ///
 /// # Panics
@@ -9,7 +14,20 @@
     reason = "fatal startup failure when the Tauri runtime cannot initialize"
 )]
 pub fn run() {
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default()
+        .manage(updater::UpdaterStore::default())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .menu(menu::build)
+        .on_menu_event(|app, event| {
+            if event.id() == menu::CHECK_FOR_UPDATES_MENU_ID {
+                let _ = app.emit(updater::MENU_CHECK_EVENT, ());
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            updater::check_for_update,
+            updater::install_update,
+        ]);
+
     #[cfg(all(feature = "macos-smoke", target_os = "macos", debug_assertions))]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
 

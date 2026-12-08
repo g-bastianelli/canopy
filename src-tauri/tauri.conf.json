@@ -36,5 +36,14 @@
 			"icons/icon.icns",
 			"icons/icon.ico"
 		]
+	},
+	"plugins": {
+		"updater": {
+			"pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVBM0U4MUJCRjQ2RTlBNzUKUldSMW1tNzB1NEUrV2x6RFlIQVpCTS9MamFuam5qeXFDQnJ4QzAxQmlUOERzME9RN1dSTnBvbkwK",
+			"requireSignedVersion": true,
+			"endpoints": [
+				"https://github.com/g-bastianelli/canopy/releases/latest/download/latest.json"
+			]
+		}
 	}
 }

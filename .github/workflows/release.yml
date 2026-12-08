@@ -92,7 +92,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 30
     permissions:
-      contents: write # Create draft GitHub Releases and upload DMG and SHA256SUMS.txt assets.
+      contents: write # Create draft GitHub Releases and upload DMG, updater artifacts, and SHA256SUMS.txt assets.
       id-token: write # Request OIDC token for Sigstore/SLSA build provenance attestation.
       attestations: write # Publish build provenance attestations to GitHub.
     env:
@@ -151,7 +151,10 @@ jobs:
             process.exit(1);
           }
 
-          appendFileSync(process.env.GITHUB_OUTPUT, `tag=${releaseTag}\n`);
+          appendFileSync(
+            process.env.GITHUB_OUTPUT,
+            `tag=${releaseTag}\nversion=${pkg.version}\n`,
+          );
           console.log(`Release version validated: ${releaseTag}`);
           JS
 
@@ -204,32 +207,118 @@ jobs:
             echo "Apple notarization secrets not set; skipping notarization."
           fi
 
-      - name: Build macOS DMG
+      - name: Configure Tauri updater signing
+        id: updater-signing
+        if: steps.existing-release.outputs.should_build == 'true'
+        env:
+          UPDATER_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          UPDATER_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p src-tauri/target
+          conf_path="src-tauri/target/tauri-release.conf.json"
+          umask 077
+          has_pubkey=false
+          if jq -er '.plugins.updater.pubkey | select(type == "string" and (gsub("^\\s+|\\s+$"; "") | length > 0))' src-tauri/tauri.conf.json > /dev/null; then
+            has_pubkey=true
+          fi
+
+          if [[ "$has_pubkey" == "true" && -z "$UPDATER_PRIVATE_KEY" ]]; then
+            echo "::error::plugins.updater.pubkey is configured in src-tauri/tauri.conf.json, so TAURI_SIGNING_PRIVATE_KEY must be set in the release environment."
+            exit 1
+          fi
+          if [[ -n "$UPDATER_PRIVATE_KEY" && "$has_pubkey" != "true" ]]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY is set, but plugins.updater.pubkey in src-tauri/tauri.conf.json is empty."
+            exit 1
+          fi
+
+          if [[ -n "$UPDATER_PRIVATE_KEY" ]]; then
+            printf '%s\n' '{"bundle":{"createUpdaterArtifacts":true}}' > "$conf_path"
+            {
+              printf 'TAURI_SIGNING_PRIVATE_KEY<<__CANOPY_UPDATER_EOF__\n%s\n__CANOPY_UPDATER_EOF__\n' "$UPDATER_PRIVATE_KEY"
+              printf 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD<<__CANOPY_UPDATER_EOF__\n%s\n__CANOPY_UPDATER_EOF__\n' "$UPDATER_PRIVATE_KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+            printf 'enabled=true\n' >> "$GITHUB_OUTPUT"
+            echo "Tauri updater artifact signing enabled."
+          else
+            printf '%s\n' '{"bundle":{"createUpdaterArtifacts":false}}' > "$conf_path"
+            printf 'enabled=false\n' >> "$GITHUB_OUTPUT"
+            echo "Updater pubkey and TAURI_SIGNING_PRIVATE_KEY not set; skipping updater archive and latest.json."
+          fi
+
+      - name: Build macOS release bundles
         if: steps.existing-release.outputs.should_build == 'true'
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
         with:
           tauriScript: tauri
-          args: --target aarch64-apple-darwin --bundles dmg
+          args: --target aarch64-apple-darwin --bundles dmg,app --config src-tauri/target/tauri-release.conf.json
 
-      - name: Clear Apple signing material
+      - name: Clear signing material
         if: always() && steps.existing-release.outputs.should_build == 'true'
         run: |
-          rm -f "$RUNNER_TEMP/AuthKey.p8"
+          rm -f "$RUNNER_TEMP/AuthKey.p8" src-tauri/target/tauri-release.conf.json
           printf '%s\n' APPLE_CERTIFICATE= APPLE_CERTIFICATE_PASSWORD= APPLE_SIGNING_IDENTITY= \
-            APPLE_API_KEY_PATH= APPLE_API_ISSUER= APPLE_API_KEY= >> "$GITHUB_ENV"
+            APPLE_API_KEY_PATH= APPLE_API_ISSUER= APPLE_API_KEY= \
+            TAURI_SIGNING_PRIVATE_KEY= TAURI_SIGNING_PRIVATE_KEY_PASSWORD= >> "$GITHUB_ENV"
 
-      - name: Upload DMG and checksums to the verified draft
+      - name: Upload release assets and checksums to the verified draft
         id: upload
         if: steps.existing-release.outputs.should_build == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
           RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
+          UPDATER_ENABLED: ${{ steps.updater-signing.outputs.enabled }}
         run: |
           set -euo pipefail
-          cd src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
+          shopt -s nullglob
+          dmgs=(src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg)
+          if [[ "${#dmgs[@]}" -ne 1 ]]; then
+            echo "::error::Expected exactly 1 DMG bundle, found ${#dmgs[@]}."
+            exit 1
+          fi
+          release_files=("${dmgs[0]}")
+
+          if [[ "$UPDATER_ENABLED" == "true" ]]; then
+            archives=(src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz)
+            sigs=(src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz.sig)
+            if [[ "${#archives[@]}" -ne 1 || "${#sigs[@]}" -ne 1 ]]; then
+              echo "::error::Expected signed updater .app.tar.gz and .sig bundles, found ${#archives[@]} archive(s) and ${#sigs[@]} signature(s)."
+              exit 1
+            fi
+            bun scripts/verify-updater-signature.ts "${archives[0]}" "${sigs[0]}" "$RELEASE_VERSION"
+            archive_name=$(basename "${archives[0]}")
+            download_url="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/$archive_name"
+            signature=$(<"${sigs[0]}")
+            pub_date=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+            latest_json="$RUNNER_TEMP/latest.json"
+            jq -n \
+              --arg version "$RELEASE_VERSION" \
+              --arg notes "Canopy $RELEASE_TAG for macOS (Apple Silicon)." \
+              --arg pub_date "$pub_date" \
+              --arg url "$download_url" \
+              --arg signature "$signature" \
+              '{
+                version: $version,
+                notes: $notes,
+                pub_date: $pub_date,
+                platforms: {
+                  "darwin-aarch64": {
+                    signature: $signature,
+                    url: $url
+                  }
+                }
+              }' > "$latest_json"
+            release_files+=("${archives[0]}" "${sigs[0]}" "$latest_json")
+          fi
+
           checksums="$RUNNER_TEMP/SHA256SUMS.txt"
-          shasum -a 256 ./*.dmg | sed 's|  \./|  |' > "$checksums"
+          : > "$checksums"
+          for asset in "${release_files[@]}"; do
+            digest=$(shasum -a 256 "$asset" | awk '{ print $1 }')
+            printf '%s  %s\n' "$digest" "$(basename "$asset")" >> "$checksums"
+          done
 
           ref="refs/tags/$RELEASE_TAG"
           refs=$(git ls-remote origin "$ref" "$ref^{}")
@@ -261,12 +350,13 @@ jobs:
           fi
 
           assets=$(gh api --paginate --slurp "$repo/releases/$release_id/assets")
-          for file in ./*.dmg "$checksums"; do
+          for file in "${release_files[@]}" "$checksums"; do
             name=$(basename "$file")
-            content_type=application/octet-stream
-            if [[ "$file" == "$checksums" ]]; then
-              content_type=text/plain
-            fi
+            case "$name" in
+              *.json) content_type=application/json ;;
+              *.txt | *.sig) content_type=text/plain ;;
+              *) content_type=application/octet-stream ;;
+            esac
             existing_id=$(jq -r --arg name "$name" '[.[][] | select(.name == $name)][0].id // empty' <<< "$assets")
             if [[ -n "$existing_id" ]]; then
               gh api -X DELETE "$repo/releases/assets/$existing_id"
@@ -291,3 +381,9 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+
+      - name: Attest macOS updater archive build provenance
+        if: steps.upload.outputs.uploaded == 'true' && steps.updater-signing.outputs.enabled == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz

@@ -92,6 +92,12 @@ export default defineConfig({
 						additionalTestBlockFunctions: ["it.effect"],
 					},
 				],
+				"vitest/no-standalone-expect": [
+					"error",
+					{
+						additionalTestBlockFunctions: ["it.effect"],
+					},
+				],
 				"typescript/no-non-null-assertion": "off",
 				"typescript/no-unsafe-type-assertion": "off",
 				"typescript/consistent-type-assertions": "off",
