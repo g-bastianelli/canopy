@@ -35,9 +35,13 @@ work. Design decisions live in `DESIGN.md`, feature specs in `docs/acid-prophet/
 
 1. **Surface assumptions.** If a request has several valid readings, list them
    and ask. Name what is unclear instead of guessing.
-2. **Verify recent tech.** Check the official docs for Tauri 2, React 19,
+2. **Verify recent tech.** Check the official docs for Tauri 2, Effect UI,
    Vite 8, TypeScript 7, Moon 2, Bun and Oxlint before relying on an API, flag
    or config key. Stable fundamentals (git, POSIX, HTTP) need no re-check.
+   For Effect, read `node_modules/effect/AGENTS.md` and the guides under
+   `node_modules/effect/ai-docs/src/90_ui/` first: they match the installed
+   version, while `effect/ui` is too recent and unstable for memory or online
+   docs to be trusted.
 3. **Simplicity first.** Minimum code that solves the problem. No speculative
    options, no abstraction for a single use.
 4. **Surgical changes.** Touch only what the task needs. Mention unrelated
@@ -51,7 +55,7 @@ work. Design decisions live in `DESIGN.md`, feature specs in `docs/acid-prophet/
 
 | Path                  | Content                                                    |
 | --------------------- | ---------------------------------------------------------- |
-| `src/`                | React 19 + TypeScript 7 frontend, bundled by Vite 8        |
+| `src/`                | Effect UI + TypeScript 7 frontend, bundled by Vite 8       |
 | `src-tauri/`          | Rust backend (edition 2024) and Tauri 2 configuration      |
 | `.prototools`         | Pinned Moon and Bun versions, installed by proto           |
 | `rust-toolchain.toml` | Pinned Rust toolchain with clippy and rustfmt              |
@@ -81,8 +85,9 @@ change, run the affected checks and state which ran and which did not.
 TypeScript:
 
 - Named exports only; tool config files that require a default export are the
-  exception. Top-level functions and components are `function` declarations;
-  callbacks are arrows.
+  exception. Top-level functions are `function` declarations; callbacks are
+  arrows. Components are values built with `Html.component` from
+  `effect/ui/html`.
 - No `any`, `as` casts or non-null `!`. No `enum`: use string-literal unions or
   `as const` objects. Match unions exhaustively.
 - Kebab-case file names, one responsibility per file, no `utils`/`helpers`
@@ -91,6 +96,21 @@ TypeScript:
   module per command family and type the result there, once.
 - Comments explain a non-obvious why in one or two lines, never what the code
   does.
+
+Effect UI (`src/`):
+
+- Follow the guides shipped with the installed version: naming in
+  `90_ui/01_basics/20_naming.ts`, folder layout in
+  `90_ui/02_composition/70_project-structure.ts`. File names stay kebab-case
+  (`note-editor.ts`, not `NoteEditor.ts`).
+- `init`, `update` and `view` are pure. I/O goes in a `Command.Service` or a
+  query. A component provides its own domain Layers; `main.ts` provides
+  platform Layers only.
+- `canopy:typecheck` runs `effect-tsgo`: `tsc` plus Effect diagnostics,
+  reported as `effect(<rule>)`. Fix the code they point at instead of lowering
+  a severity in `tsconfig.json`. The compiler version named in `moon.yml`
+  equals `typescript` in `package.json`; when `effect-tsgo` rejects it, bump
+  `@effect/tsgo` first.
 
 Rust:
 
@@ -119,8 +139,10 @@ Rust:
 ## Testing
 
 - Pure TypeScript logic (graph layout, parsers, state transitions): Vitest in
-  the node environment, colocated `*.test.ts`. Component tests (`*.test.tsx`)
-  are rejected by lint.
+  the node environment, colocated `*.test.ts`. Components are tested the same
+  way, with `Story` and `Scene` from `effect/ui/testing` and
+  `effect/ui/html/testing`, which need no DOM. Tests that run an Effect use
+  `it.effect` from `@effect/vitest`. No DOM test environment.
 - Rust: unit tests next to the code. Git integration tests create throwaway
   repositories in a temp directory, never touch the user's repositories.
 - A bug fix starts with a test that reproduces it.

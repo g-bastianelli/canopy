@@ -3,15 +3,7 @@ import { defineConfig } from "oxlint";
 // Same baseline as notom-platform: correctness and suspicious as errors, `style`
 // left to oxfmt, and type-aware rules picked one by one from stricter categories.
 export default defineConfig({
-	plugins: [
-		"typescript",
-		"unicorn",
-		"oxc",
-		"react",
-		"jsx-a11y",
-		"import",
-		"promise",
-	],
+	plugins: ["typescript", "unicorn", "oxc", "import", "promise"],
 	jsPlugins: ["oxlint-plugin-code-rules"],
 	categories: {
 		correctness: "error",
@@ -27,23 +19,15 @@ export default defineConfig({
 		es2024: true,
 		builtin: true,
 	},
-	settings: {
-		react: {
-			version: "19.3",
-		},
-	},
 	rules: {
 		"code-rules/declarative-entry": "error",
 		"code-rules/no-enum": "error",
 		"code-rules/test-colocation": "error",
-		"code-rules/component-ownership": "error",
 		"code-rules/module-ownership": "error",
 		"code-rules/no-deep-import": "error",
-		"code-rules/no-nested-jsx-map": "error",
 		"code-rules/no-catch-all-module": "error",
 		"import/no-default-export": "error",
 		"func-style": ["error", "declaration", { allowArrowFunctions: true }],
-		"react/function-component-definition": "error",
 		"typescript/switch-exhaustiveness-check": "error",
 		"typescript/no-explicit-any": ["error", { fixToUnknown: true }],
 		"typescript/no-non-null-assertion": "error",
@@ -73,7 +57,6 @@ export default defineConfig({
 		"typescript/no-unnecessary-condition": "error",
 		"import/no-cycle": "error",
 		"no-console": "error",
-		"react/rules-of-hooks": "error",
 		"max-lines": [
 			"error",
 			{ max: 350, skipBlankLines: true, skipComments: true },
@@ -89,19 +72,25 @@ export default defineConfig({
 		"unicorn/no-lonely-if": "error",
 		"unicorn/prefer-at": "error",
 		"unicorn/prefer-string-replace-all": "error",
-		"react/jsx-no-useless-fragment": "error",
-		"react/react-in-jsx-scope": "off",
 		"import/no-unassigned-import": ["error", { allow: ["**/*.css"] }],
 	},
 	overrides: [
 		{
-			files: ["**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx"],
+			files: ["**/*.test.ts", "**/*.spec.ts"],
 			plugins: ["vitest"],
 			rules: {
-				// Tests cover pure logic only; component tests are not allowed (AGENTS.md § Testing).
+				// Tests run in node without a DOM (AGENTS.md § Testing).
 				"vitest/consistent-test-filename": [
 					"error",
 					{ pattern: ".*\\.test\\.ts$" },
+				],
+				// Effect UI stories and scenes assert through their own cursor, not vitest's `expect`.
+				"vitest/expect-expect": [
+					"error",
+					{
+						assertFunctionNames: ["expect", "**.expect*"],
+						additionalTestBlockFunctions: ["it.effect"],
+					},
 				],
 				"typescript/no-non-null-assertion": "off",
 				"typescript/no-unsafe-type-assertion": "off",

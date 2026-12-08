@@ -5,10 +5,10 @@
 		"module": "ESNext",
 		"moduleResolution": "bundler",
 		"moduleDetection": "force",
-		"jsx": "react-jsx",
 		"types": ["vite/client"],
 		"isolatedModules": true,
 		"strict": true,
+		"exactOptionalPropertyTypes": true,
 		"noEmit": true,
 		"skipLibCheck": true,
 		"verbatimModuleSyntax": true,
@@ -20,7 +20,14 @@
 		"allowUnusedLabels": false,
 		"allowUnreachableCode": false,
 		"noUnusedLocals": true,
-		"noUnusedParameters": true
+		"noUnusedParameters": true,
+		"plugins": [
+			{
+				"name": "@effect/language-service",
+				"allowedUnstableApis": ["effect/ui", "@effect/vitest"],
+				"allowedExperimentalApis": ["effect/ui"]
+			}
+		]
 	},
 	"include": ["src"]
 }

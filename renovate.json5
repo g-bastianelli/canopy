@@ -11,11 +11,27 @@
 	// Immutable SHAs for GitHub Actions instead of mutable tags.
 	pinDigests: true,
 	lockFileMaintenance: { enabled: true },
+	customManagers: [
+		{
+			// The compiler version moon.yml asks effect-tsgo for follows `typescript`.
+			customType: "regex",
+			managerFilePatterns: ["/^moon\\.yml$/"],
+			matchStrings: ['effect-tsgo tsc@(?<currentValue>[^\\s"]+)'],
+			depNameTemplate: "typescript",
+			datasourceTemplate: "npm",
+			versioningTemplate: "npm",
+		},
+	],
 	packageRules: [
 		{
 			// Exact npm versions: every upgrade shows up as its own diff.
 			matchManagers: ["npm"],
 			rangeStrategy: "pin",
+		},
+		{
+			// Released together: @effect/vitest peers on the matching effect version.
+			groupName: "effect",
+			matchPackageNames: ["effect", "@effect/vitest"],
 		},
 		{
 			groupName: "tauri",
@@ -33,15 +49,6 @@
 				"oxfmt",
 				"oxlint-tsgolint",
 				"oxlint-plugin-code-rules",
-			],
-		},
-		{
-			groupName: "react",
-			matchPackageNames: [
-				"react",
-				"react-dom",
-				"@types/react",
-				"@types/react-dom",
 			],
 		},
 		{

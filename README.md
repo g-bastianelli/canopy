@@ -8,7 +8,7 @@ A fast desktop git client built around one view of your whole repository: every
 branch, every merge, on a graph you actually want to look at. No AI, no
 account, no telemetry.
 
-Built with Tauri 2, React 19 and Rust. Git operations run through the `git` you
+Built with Tauri 2, Effect UI and Rust. Git operations run through the `git` you
 already have installed, so your SSH keys, credentials and hooks just work.
 
 ## Development
