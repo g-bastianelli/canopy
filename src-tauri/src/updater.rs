@@ -239,7 +239,11 @@ pub(crate) fn is_plugin_configured(plugin_config: Option<&serde_json::Value>) ->
     plugin_config
         .cloned()
         .and_then(|value| serde_json::from_value::<UpdaterConfig>(value).ok())
-        .is_some_and(|config| !config.pubkey.trim().is_empty() && !config.endpoints.is_empty())
+        .is_some_and(|config| {
+            !config.pubkey.trim().is_empty()
+                && !config.endpoints.is_empty()
+                && config.endpoints.iter().all(is_allowed_release_manifest_url)
+        })
 }
 
 // `tauri-plugin-updater` falls back to `executable_path.parent()` on macOS when
@@ -286,6 +290,13 @@ fn is_clean_https_url(url: &Url) -> bool {
         && url.port().is_none()
 }
 
+fn is_allowed_release_manifest_url(url: &Url) -> bool {
+    is_clean_https_url(url)
+        && url.host_str() == Some("github.com")
+        && url.path().starts_with(ALLOWED_RELEASE_PATH_PREFIX)
+        && !url.path().contains("..")
+}
+
 fn is_allowed_release_asset_url(url: &Url) -> bool {
     is_clean_https_url(url)
         && url.host_str() == Some("github.com")
@@ -310,7 +321,7 @@ fn is_allowed_release_redirect_url(url: &Url) -> bool {
 
 fn github_releases_redirect_policy() -> redirect::Policy {
     redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= MAX_RELEASE_REDIRECTS {
+        if attempt.previous().len() > MAX_RELEASE_REDIRECTS {
             return attempt.error("too many updater redirects");
         }
         if !is_allowed_release_redirect_url(attempt.url()) {
@@ -348,7 +359,7 @@ fn should_emit_progress(
 fn classify_check_error(error: &PluginError) -> UpdateCommandError {
     let message = error.to_string();
     match error {
-        PluginError::Reqwest(req_err) if req_err.is_decode() => {
+        PluginError::Reqwest(req_err) if req_err.is_decode() || req_err.is_redirect() => {
             UpdateCommandError::InvalidRelease { message }
         }
         PluginError::Reqwest(_) | PluginError::Network(_) | PluginError::ReleaseNotFound => {
@@ -368,6 +379,9 @@ fn classify_check_error(error: &PluginError) -> UpdateCommandError {
 fn classify_install_error(error: &PluginError) -> UpdateCommandError {
     let message = error.to_string();
     match error {
+        PluginError::Reqwest(req_err) if req_err.is_redirect() => {
+            UpdateCommandError::InvalidRelease { message }
+        }
         PluginError::Reqwest(_) | PluginError::Network(_) | PluginError::ReleaseNotFound => {
             UpdateCommandError::Network { message }
         }
@@ -380,6 +394,14 @@ fn classify_install_error(error: &PluginError) -> UpdateCommandError {
         }
         _ => UpdateCommandError::InstallFailed { message },
     }
+}
+
+fn requires_fresh_release_check(error: &UpdateCommandError) -> bool {
+    matches!(
+        error,
+        UpdateCommandError::SignatureVerification { .. }
+            | UpdateCommandError::InvalidRelease { .. }
+    )
 }
 
 /// Checks GitHub Releases for a newer signed Canopy version without exposing
@@ -512,7 +534,7 @@ pub(crate) async fn install_update(
         Ok(bytes) => bytes,
         Err(error) => {
             let classified = classify_install_error(&error);
-            if matches!(classified, UpdateCommandError::SignatureVerification { .. }) {
+            if requires_fresh_release_check(&classified) {
                 guard.finish_check_none();
             }
             return Err(classified);
@@ -527,7 +549,7 @@ pub(crate) async fn install_update(
 
     if let Err(error) = install_result {
         let classified = classify_install_error(&error);
-        if matches!(classified, UpdateCommandError::SignatureVerification { .. }) {
+        if requires_fresh_release_check(&classified) {
             guard.finish_check_none();
         }
         return Err(classified);
@@ -583,6 +605,14 @@ mod tests {
         assert!(!is_plugin_configured(Some(
             &json!({ "pubkey": "dW50cnVzdGVk", "endpoints": [] })
         )));
+        assert!(!is_plugin_configured(Some(&json!({
+            "pubkey": "dW50cnVzdGVk",
+            "endpoints": ["https://evil.example.com/latest.json"]
+        }))));
+        assert!(!is_plugin_configured(Some(&json!({
+            "pubkey": "dW50cnVzdGVk",
+            "endpoints": ["https://github.com/other-owner/canopy/releases/latest/download/latest.json"]
+        }))));
         assert!(is_plugin_configured(Some(&valid)));
     }
 

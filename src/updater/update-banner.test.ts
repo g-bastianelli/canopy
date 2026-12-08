@@ -102,7 +102,11 @@ describe("UpdateBanner Story", () => {
 					}),
 				);
 
-				for (const kind of ["staleUpdate", "signatureVerification"] as const) {
+				for (const kind of [
+					"staleUpdate",
+					"signatureVerification",
+					"invalidRelease",
+				] as const) {
 					s.given(
 						UpdateBannerModel.Available({
 							version: "0.2.0",
@@ -121,12 +125,15 @@ describe("UpdateBanner Story", () => {
 							}),
 						);
 					expect(s.model).toEqual(
-						UpdateBannerModel.CheckFailed({
+						UpdateBannerModel.InstallFailed({
+							version: "0.2.0",
+							notes: null,
 							reason: `Failure (${kind})`,
+							retryMode: "check",
 						}),
 					);
 
-					// Retry runs CheckForUpdate to fetch fresh release metadata.
+					// Retry runs CheckForUpdate to fetch fresh release metadata while keeping install-failure copy.
 					s.send(UpdateBannerMessage.ClickedRetryCheck())
 						.expectExact(CheckForUpdate)
 						.resolve(
@@ -228,6 +235,7 @@ describe("UpdateBanner Story", () => {
 						version: "0.2.0",
 						notes: "Signed auto-updates",
 						reason: "Read timed out",
+						retryMode: "install",
 					}),
 				);
 

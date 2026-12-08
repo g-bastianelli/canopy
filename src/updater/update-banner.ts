@@ -205,11 +205,13 @@ function renderBanner(
 				`Update check failed: ${reason}`,
 				UpdateBannerMessage.ClickedRetryCheck(),
 			),
-		InstallFailed: ({ version, reason }) =>
+		InstallFailed: ({ version, reason, retryMode }) =>
 			errorNotice(
 				h,
 				`Could not install Canopy v${version}: ${reason}`,
-				UpdateBannerMessage.ClickedRetryInstall(),
+				retryMode === "check"
+					? UpdateBannerMessage.ClickedRetryCheck()
+					: UpdateBannerMessage.ClickedRetryInstall(),
 			),
 	});
 }
@@ -236,6 +238,12 @@ export const UpdateBannerNoDeps = Html.component({
 					$.set(UpdateBannerModel.Checking({ visible: true })).run(
 						CheckForUpdate.make({}),
 					),
+				InstallFailed: ({ retryMode }) =>
+					retryMode === "check"
+						? $.set(UpdateBannerModel.Checking({ visible: true })).run(
+								CheckForUpdate.make({}),
+							)
+						: $.model,
 				Idle: () => $.model,
 				Checking: () => $.model,
 				Available: () => $.model,
@@ -243,7 +251,6 @@ export const UpdateBannerNoDeps = Html.component({
 				Restarting: () => $.model,
 				UpToDate: () => $.model,
 				Unavailable: () => $.model,
-				InstallFailed: () => $.model,
 			}),
 		ClickedInstall: ($) =>
 			UpdateBannerModel.match($.model, {
@@ -268,16 +275,18 @@ export const UpdateBannerNoDeps = Html.component({
 			}),
 		ClickedRetryInstall: ($) =>
 			UpdateBannerModel.match($.model, {
-				InstallFailed: ({ version, notes }) =>
-					$.set(
-						UpdateBannerModel.Installing({
-							version,
-							notes,
-							downloadedBytes: 0,
-							totalBytes: null,
-							hidden: false,
-						}),
-					).run(InstallUpdate.make({ version })),
+				InstallFailed: ({ version, notes, retryMode }) =>
+					retryMode === "install"
+						? $.set(
+								UpdateBannerModel.Installing({
+									version,
+									notes,
+									downloadedBytes: 0,
+									totalBytes: null,
+									hidden: false,
+								}),
+							).run(InstallUpdate.make({ version }))
+						: $.model,
 				Idle: () => $.model,
 				Checking: () => $.model,
 				Available: () => $.model,

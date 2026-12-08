@@ -6,6 +6,8 @@ import {
 	UpdaterErrorKind,
 } from "./updater-ipc";
 
+const InstallRetryMode = Schema.Literals(["install", "check"]);
+
 export const UpdateBannerModel = UiSchema.TaggedEnum({
 	Idle: {},
 	Checking: {
@@ -40,6 +42,7 @@ export const UpdateBannerModel = UiSchema.TaggedEnum({
 		version: Schema.String,
 		notes: Schema.NullOr(Schema.String),
 		reason: Schema.String,
+		retryMode: InstallRetryMode,
 	},
 });
 export type UpdateBannerModel = typeof UpdateBannerModel.Type;
@@ -247,21 +250,20 @@ export function resolveInstallFailure(
 	},
 ): UpdateBannerModel {
 	const requiresFreshCheck =
-		failure.kind === "staleUpdate" || failure.kind === "signatureVerification";
+		failure.kind === "staleUpdate" ||
+		failure.kind === "signatureVerification" ||
+		failure.kind === "invalidRelease";
 
 	return UpdateBannerModel.match(current, {
-		Installing: (active) => {
-			if (active.version !== failure.version) {
-				return current;
-			}
-			return requiresFreshCheck
-				? UpdateBannerModel.CheckFailed({ reason: failure.reason })
-				: UpdateBannerModel.InstallFailed({
+		Installing: (active) =>
+			active.version === failure.version
+				? UpdateBannerModel.InstallFailed({
 						version: failure.version,
 						notes: active.notes,
 						reason: failure.reason,
-					});
-		},
+						retryMode: requiresFreshCheck ? "check" : "install",
+					})
+				: current,
 		Idle: () => current,
 		CheckFailed: () => current,
 		Checking: () => current,
