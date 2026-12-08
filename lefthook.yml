@@ -2,7 +2,7 @@ pre-commit:
   parallel: true
   commands:
     lint-typecheck:
-      glob: "*.ts"
+      glob: "*.{ts,tsx}"
       run: moon run canopy:lint canopy:typecheck
     oxfmt:
       glob: "*.{js,ts,mjs,cjs,json,jsonc,yaml,yml,md,css,html,toml}"

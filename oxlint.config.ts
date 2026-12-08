@@ -76,7 +76,7 @@ export default defineConfig({
 	},
 	overrides: [
 		{
-			files: ["**/*.test.ts", "**/*.spec.ts"],
+			files: ["**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx"],
 			plugins: ["vitest"],
 			rules: {
 				// Tests run in node without a DOM (AGENTS.md § Testing).
