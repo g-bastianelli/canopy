@@ -76,6 +76,7 @@ jobs:
 
       - name: Validate manifest versions and release tag
         env:
+          GH_TOKEN: ${{ github.token }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
@@ -95,26 +96,42 @@ jobs:
             process.exit(1);
           }
 
-          const version = pkg.version;
-          if (process.env.REF_TYPE === "tag" && process.env.REF_NAME !== `v${version}`) {
+          const releaseTag = `v${pkg.version}`;
+          if (process.env.REF_TYPE === "tag" && process.env.REF_NAME !== releaseTag) {
             console.error(
-              `::error::Git tag ${process.env.REF_NAME} does not match manifest version v${version}`,
+              `::error::Git tag ${process.env.REF_NAME} does not match manifest version ${releaseTag}`,
             );
             process.exit(1);
           }
 
-          const tag = spawnSync("git", ["rev-parse", "--verify", "--quiet", `refs/tags/v${version}^{commit}`], {
+          const tag = spawnSync("git", ["rev-parse", "--verify", "--quiet", `refs/tags/${releaseTag}^{commit}`], {
             encoding: "utf8",
           });
           if (tag.status !== 0 && tag.status !== 1) {
             throw tag.error ?? new Error("Could not resolve the release version tag");
           }
           if (tag.status === 0 && tag.stdout.trim() !== process.env.RELEASE_COMMIT) {
-            console.error(`::error::Tag v${version} already points to a different commit.`);
+            console.error(`::error::Tag ${releaseTag} already points to a different commit.`);
             process.exit(1);
           }
 
-          console.log(`Release version validated: v${version}`);
+          if (tag.status === 1) {
+            // Until the tag exists, the draft target determines the source when it is published.
+            const releaseCommit = JSON.stringify(process.env.RELEASE_COMMIT);
+            const mismatchedDrafts = spawnSync("gh", [
+              "api", "--paginate", `repos/${process.env.GITHUB_REPOSITORY}/releases?per_page=100`,
+              "--jq", `.[] | select(.draft and .tag_name == ${JSON.stringify(releaseTag)} and .target_commitish != ${releaseCommit}) | .id`,
+            ], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+            if (mismatchedDrafts.status !== 0) {
+              throw mismatchedDrafts.error ?? new Error("Could not check existing release drafts");
+            }
+            if (mismatchedDrafts.stdout.trim()) {
+              console.error(`::error::Draft ${releaseTag} already targets a different commit.`);
+              process.exit(1);
+            }
+          }
+
+          console.log(`Release version validated: ${releaseTag}`);
           JS
 
       - name: Expose local JS binaries on PATH

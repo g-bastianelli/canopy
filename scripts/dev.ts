@@ -65,8 +65,8 @@ async function runTauri(root: string, configOverride: string): Promise<void> {
 		}
 	}
 
-	process.once("SIGINT", stop);
-	process.once("SIGTERM", stop);
+	const signals: NodeJS.Signals[] = ["SIGHUP", "SIGINT", "SIGTERM"];
+	for (const signal of signals) process.once(signal, stop);
 	try {
 		const status = await new Promise<number>((resolve, reject) => {
 			tauri.once("error", reject);
@@ -76,7 +76,6 @@ async function runTauri(root: string, configOverride: string): Promise<void> {
 		});
 		process.exitCode ??= status;
 	} finally {
-		process.off("SIGINT", stop);
-		process.off("SIGTERM", stop);
+		for (const signal of signals) process.off(signal, stop);
 	}
 }

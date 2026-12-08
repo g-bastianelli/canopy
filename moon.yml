@@ -62,6 +62,7 @@ tasks:
       - "/bun.lock"
     options:
       cache: false
+      os: "macos"
       outputStyle: "stream"
 
   typecheck:

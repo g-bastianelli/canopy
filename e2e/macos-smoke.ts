@@ -1,5 +1,5 @@
 import { ok, strictEqual } from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { closeSync, openSync } from "node:fs";
 import { appendFile, mkdir, mkdtemp, writeFile } from "node:fs/promises";
@@ -14,7 +14,9 @@ import tauriConfig from "../src-tauri/tauri.conf.json" with { type: "json" };
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const target = join(root, "src-tauri", "target", "macos-smoke");
-const binary = join(target, "debug", "canopy");
+const buildTarget =
+	process.arch === "arm64" ? "aarch64-apple-darwin" : "x86_64-apple-darwin";
+const binary = join(target, buildTarget, "debug", "canopy");
 const loopback = "127.0.0.1";
 const elementKey = "element-6066-11e4-a52e-4f735466cecf";
 const elements = z.array(z.object({ [elementKey]: z.string() }));
@@ -33,6 +35,17 @@ async function smoke() {
 
 	const artifactsRoot = join(target, "artifacts");
 	await mkdir(artifactsRoot, { recursive: true });
+	if ((await smokeWindow(artifactsRoot)) === "passed") return;
+	if ((await smokeWindow(artifactsRoot)) === "port-in-use") {
+		throw new Error(
+			`Both WebDriver ports were claimed. Diagnostics: ${artifactsRoot}`,
+		);
+	}
+}
+
+async function smokeWindow(
+	artifactsRoot: string,
+): Promise<"passed" | "port-in-use"> {
 	const artifacts = await mkdtemp(join(artifactsRoot, "run-"));
 	const port = await selectPort();
 	const origin = `http://${loopback}:${port}`;
@@ -49,7 +62,13 @@ async function smoke() {
 	let sessionPath: string | undefined;
 	try {
 		await once(app, "spawn");
-		await waitForWebDriver(origin, app);
+		if ((await waitForWebDriver(origin, port, app)) === "port-in-use") {
+			await writeFile(
+				join(artifacts, "failure.log"),
+				`WebDriver port ${port} belongs to another process.\n`,
+			);
+			return "port-in-use";
+		}
 		const { sessionId } = await webdriver(origin, "/session", session, {
 			capabilities: { alwaysMatch: {} },
 		});
@@ -80,6 +99,7 @@ async function smoke() {
 		process.stdout.write(
 			"Canopy rendered its main heading in the macOS window.\n",
 		);
+		return "passed";
 	} catch (error) {
 		const failureLog = join(artifacts, "failure.log");
 		await writeFile(failureLog, `${inspect(error)}\n`);
@@ -131,6 +151,8 @@ async function buildApp() {
 			"build",
 			"--debug",
 			"--no-bundle",
+			"--target",
+			buildTarget,
 			"--features",
 			"macos-smoke",
 			"--config",
@@ -193,8 +215,11 @@ function startApp(port: number, logPath: string) {
 
 async function waitForWebDriver(
 	origin: string,
+	port: number,
 	app: ReturnType<typeof startApp>,
-) {
+): Promise<"ready" | "port-in-use"> {
+	const pid = app.pid;
+	ok(pid !== undefined, "Canopy did not start");
 	let cause: unknown;
 	const ready = await pollUntil(Date.now() + 15_000, async () => {
 		if (app.exitCode !== null || app.signalCode !== null) {
@@ -202,8 +227,23 @@ async function waitForWebDriver(
 				`Canopy closed before its WebDriver was ready (${app.exitCode ?? app.signalCode})`,
 			);
 		}
+		const listener = spawnSync(
+			"/usr/sbin/lsof",
+			["-nP", "-t", `-i4TCP:${port}`, "-sTCP:LISTEN"],
+			{ encoding: "utf8" },
+		);
+		if (listener.status === 1 && listener.stderr === "") return undefined;
+		if (listener.status !== 0) {
+			throw (
+				listener.error ??
+				new Error(`Could not check WebDriver port ${port}: ${listener.stderr}`)
+			);
+		}
+		if (!listener.stdout.trim().split("\n").includes(String(pid))) {
+			return "port-in-use";
+		}
 		try {
-			if ((await webdriver(origin, "/status", status)).ready) return true;
+			if ((await webdriver(origin, "/status", status)).ready) return "ready";
 		} catch (error) {
 			cause = error;
 		}
@@ -211,6 +251,7 @@ async function waitForWebDriver(
 	});
 	if (!ready)
 		throw new Error("Canopy WebDriver did not become ready", { cause });
+	return ready;
 }
 
 async function pollUntil<T>(
