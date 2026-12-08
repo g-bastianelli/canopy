@@ -3,12 +3,17 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use reqwest::redirect;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
-use tauri_plugin_updater::{Error as PluginError, Update, UpdaterExt};
+use tauri_plugin_updater::{Config as UpdaterConfig, Error as PluginError, Update, UpdaterExt};
+use url::Url;
 
 pub(crate) const MENU_CHECK_EVENT: &str = "canopy://menu-check-for-updates";
 const DOWNLOAD_PROGRESS_EVENT: &str = "canopy://update-download-progress";
+const ALLOWED_RELEASE_PATH_PREFIX: &str = "/g-bastianelli/canopy/releases/";
+const ALLOWED_DOWNLOAD_PATH_PREFIX: &str = "/g-bastianelli/canopy/releases/download/";
+const MAX_RELEASE_REDIRECTS: usize = 5;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const DOWNLOAD_READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -230,12 +235,11 @@ impl<T: Clone> Drop for ActivityGuard<'_, T> {
     }
 }
 
-fn configured_pubkey(plugin_config: Option<&serde_json::Value>) -> Option<&str> {
-    plugin_config?
-        .get("pubkey")?
-        .as_str()
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
+pub(crate) fn is_plugin_configured(plugin_config: Option<&serde_json::Value>) -> bool {
+    plugin_config
+        .cloned()
+        .and_then(|value| serde_json::from_value::<UpdaterConfig>(value).ok())
+        .is_some_and(|config| !config.pubkey.trim().is_empty() && !config.endpoints.is_empty())
 }
 
 // `tauri-plugin-updater` falls back to `executable_path.parent()` on macOS when
@@ -269,10 +273,51 @@ fn runtime_unavailability_reason(
     if is_dev || !executable_path.is_some_and(is_bundled_macos_executable) {
         return Some(UnavailableReason::NotBundled);
     }
-    if configured_pubkey(plugin_config).is_none() {
+    if !is_plugin_configured(plugin_config) {
         return Some(UnavailableReason::Unconfigured);
     }
     None
+}
+
+fn is_clean_https_url(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+}
+
+fn is_allowed_release_asset_url(url: &Url) -> bool {
+    is_clean_https_url(url)
+        && url.host_str() == Some("github.com")
+        && url.path().starts_with(ALLOWED_DOWNLOAD_PATH_PREFIX)
+        && !url.path().contains("..")
+}
+
+fn is_allowed_release_redirect_url(url: &Url) -> bool {
+    if !is_clean_https_url(url) || url.path().contains("..") {
+        return false;
+    }
+    match url.host_str() {
+        Some("github.com") => url.path().starts_with(ALLOWED_RELEASE_PATH_PREFIX),
+        Some(
+            "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+            | "github-releases.githubusercontent.com",
+        ) => true,
+        _ => false,
+    }
+}
+
+fn github_releases_redirect_policy() -> redirect::Policy {
+    redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= MAX_RELEASE_REDIRECTS {
+            return attempt.error("too many updater redirects");
+        }
+        if !is_allowed_release_redirect_url(attempt.url()) {
+            return attempt.error("refusing redirect outside GitHub Releases");
+        }
+        attempt.follow()
+    })
 }
 
 fn normalize_notes(notes: Option<String>) -> Option<String> {
@@ -339,7 +384,7 @@ fn classify_install_error(error: &PluginError) -> UpdateCommandError {
 
 /// Checks GitHub Releases for a newer signed Canopy version without exposing
 /// generic `updater:default` capabilities to the webview, enforcing `.app`
-/// bundle path safety and serializing checks in Rust.
+/// bundle path safety, GitHub-only download URLs, and serialized checks in Rust.
 #[tauri::command]
 pub(crate) async fn check_for_update(
     app: AppHandle,
@@ -367,6 +412,7 @@ pub(crate) async fn check_for_update(
             client
                 .connect_timeout(CONNECT_TIMEOUT)
                 .read_timeout(DOWNLOAD_READ_TIMEOUT)
+                .redirect(github_releases_redirect_policy())
         })
         .build()
     {
@@ -390,6 +436,16 @@ pub(crate) async fn check_for_update(
         guard.finish_check_none();
         return Ok(UpdateCheckOutcome::UpToDate { current_version });
     };
+
+    if !is_allowed_release_asset_url(&update.download_url) {
+        guard.finish_check_none();
+        return Err(UpdateCommandError::InvalidRelease {
+            message: format!(
+                "Refusing non-GitHub release asset URL: {}",
+                update.download_url
+            ),
+        });
+    }
 
     let version = update.version.clone();
     let notes = normalize_notes(update.body.clone());
@@ -432,7 +488,7 @@ pub(crate) async fn install_update(
     let progress_app = app.clone();
     let progress_version = version.clone();
 
-    let bytes = update
+    let bytes = match update
         .download(
             move |chunk_length, total_bytes| {
                 let chunk_u64 = u64::try_from(chunk_length).unwrap_or(u64::MAX);
@@ -452,14 +508,30 @@ pub(crate) async fn install_update(
             || {},
         )
         .await
-        .map_err(|error| classify_install_error(&error))?;
+    {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let classified = classify_install_error(&error);
+            if matches!(classified, UpdateCommandError::SignatureVerification { .. }) {
+                guard.finish_check_none();
+            }
+            return Err(classified);
+        }
+    };
 
-    tauri::async_runtime::spawn_blocking(move || update.install(bytes))
+    let install_result = tauri::async_runtime::spawn_blocking(move || update.install(bytes))
         .await
         .map_err(|join_error| UpdateCommandError::InstallFailed {
             message: format!("Updater installer task failed: {join_error}"),
-        })?
-        .map_err(|error| classify_install_error(&error))?;
+        })?;
+
+    if let Err(error) = install_result {
+        let classified = classify_install_error(&error);
+        if matches!(classified, UpdateCommandError::SignatureVerification { .. }) {
+            guard.finish_check_none();
+        }
+        return Err(classified);
+    }
 
     guard.finish_install();
     app.request_restart();
@@ -498,8 +570,28 @@ mod tests {
     }
 
     #[test]
+    fn plugin_configuration_requires_valid_config_with_pubkey_and_endpoints() {
+        let valid = json!({
+            "pubkey": "dW50cnVzdGVk",
+            "requireSignedVersion": true,
+            "endpoints": ["https://github.com/g-bastianelli/canopy/releases/latest/download/latest.json"]
+        });
+
+        assert!(!is_plugin_configured(None));
+        assert!(!is_plugin_configured(Some(&json!({}))));
+        assert!(!is_plugin_configured(Some(&json!({ "pubkey": "" }))));
+        assert!(!is_plugin_configured(Some(
+            &json!({ "pubkey": "dW50cnVzdGVk", "endpoints": [] })
+        )));
+        assert!(is_plugin_configured(Some(&valid)));
+    }
+
+    #[test]
     fn runtime_unavailability_checks_dev_and_bundle_before_pubkey() {
-        let configured = json!({ "pubkey": "dW50cnVzdGVk" });
+        let configured = json!({
+            "pubkey": "dW50cnVzdGVk",
+            "endpoints": ["https://github.com/g-bastianelli/canopy/releases/latest/download/latest.json"]
+        });
         let bundled_exe = Path::new("/Applications/Canopy.app/Contents/MacOS/canopy");
         let debug_exe = Path::new("/Users/dev/canopy/src-tauri/target/debug/canopy");
 
@@ -520,24 +612,54 @@ mod tests {
             Some(UnavailableReason::Unconfigured)
         );
         assert_eq!(
+            runtime_unavailability_reason(false, Some(bundled_exe), None),
+            Some(UnavailableReason::Unconfigured)
+        );
+        assert_eq!(
             runtime_unavailability_reason(false, Some(bundled_exe), Some(&configured)),
             None
         );
     }
 
     #[test]
-    fn configured_pubkey_rejects_missing_or_blank_keys() {
-        assert_eq!(configured_pubkey(None), None);
-        assert_eq!(configured_pubkey(Some(&json!({}))), None);
-        assert_eq!(configured_pubkey(Some(&json!({ "pubkey": "" }))), None);
-        assert_eq!(
-            configured_pubkey(Some(&json!({ "pubkey": "   \n " }))),
-            None
-        );
-        assert_eq!(
-            configured_pubkey(Some(&json!({ "pubkey": "  dW50cnVzdGVk  " }))),
-            Some("dW50cnVzdGVk")
-        );
+    fn release_asset_and_redirect_allowlists_enforce_github_releases_boundary()
+    -> Result<(), url::ParseError> {
+        let valid_asset = Url::parse(
+            "https://github.com/g-bastianelli/canopy/releases/download/v0.2.0/Canopy.app.tar.gz",
+        )?;
+        assert!(is_allowed_release_asset_url(&valid_asset));
+        assert!(is_allowed_release_redirect_url(&valid_asset));
+
+        let cdn_redirect = Url::parse(
+            "https://release-assets.githubusercontent.com/github-production-release-asset/123?sp=r",
+        )?;
+        assert!(!is_allowed_release_asset_url(&cdn_redirect));
+        assert!(is_allowed_release_redirect_url(&cdn_redirect));
+
+        let objects_redirect = Url::parse(
+            "https://objects.githubusercontent.com/github-production-release-asset-2e65be/123",
+        )?;
+        assert!(is_allowed_release_redirect_url(&objects_redirect));
+
+        for rejected in [
+            "http://github.com/g-bastianelli/canopy/releases/download/v0.2.0/Canopy.app.tar.gz",
+            "https://github.com/other-owner/canopy/releases/download/v0.2.0/Canopy.app.tar.gz",
+            "https://github.com/g-bastianelli/canopy/releases/download/../../other",
+            "https://user@github.com/g-bastianelli/canopy/releases/download/v0.2.0/Canopy.app.tar.gz",
+            "https://github.com:8443/g-bastianelli/canopy/releases/download/v0.2.0/Canopy.app.tar.gz",
+            "https://evil.example.com/g-bastianelli/canopy/releases/download/v0.2.0/Canopy.app.tar.gz",
+        ] {
+            let parsed = Url::parse(rejected)?;
+            assert!(
+                !is_allowed_release_asset_url(&parsed),
+                "expected asset rejection for {rejected}"
+            );
+            assert!(
+                !is_allowed_release_redirect_url(&parsed),
+                "expected redirect rejection for {rejected}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

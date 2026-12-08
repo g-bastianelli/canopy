@@ -136,10 +136,8 @@ function renderBanner(
 ): View.Content<UpdateBannerMessage> {
 	return UpdateBannerModel.match(model, {
 		Idle: () => View.text(""),
-		Checking: ({ trigger }) =>
-			trigger === "startup"
-				? View.text("")
-				: statusNotice(h, "Checking for updates\u2026"),
+		Checking: ({ visible }) =>
+			visible ? statusNotice(h, "Checking for updates\u2026") : View.text(""),
 		Available: ({ version, notes }) =>
 			h.aside
 				.class("update-banner", "update-banner-accent")
@@ -163,25 +161,29 @@ function renderBanner(
 							dismissButton(h, "Later"),
 						),
 				),
-		Installing: ({ version, downloadedBytes, totalBytes }) =>
-			h.aside
-				.class("update-banner", "update-banner-accent")
-				.attrs({ role: "status", "aria-live": "polite" })
-				.children(
-					h.span
-						.class("update-banner-copy")
-						.children(formatInstallLabel(version, downloadedBytes, totalBytes)),
-					h.div.class("update-banner-actions").children(
-						totalBytes !== null &&
-							totalBytes > 0 &&
-							h.progress.class("update-progress").attrs({
-								"aria-label": "Update download progress",
-								max: String(totalBytes),
-								value: String(Math.min(downloadedBytes, totalBytes)),
-							}),
-						dismissButton(h),
-					),
-				),
+		Installing: ({ version, downloadedBytes, totalBytes, hidden }) =>
+			hidden
+				? View.text("")
+				: h.aside
+						.class("update-banner", "update-banner-accent")
+						.attrs({ role: "status", "aria-live": "polite" })
+						.children(
+							h.span
+								.class("update-banner-copy")
+								.children(
+									formatInstallLabel(version, downloadedBytes, totalBytes),
+								),
+							h.div.class("update-banner-actions").children(
+								totalBytes !== null &&
+									totalBytes > 0 &&
+									h.progress.class("update-progress").attrs({
+										"aria-label": "Update download progress",
+										max: String(totalBytes),
+										value: String(Math.min(downloadedBytes, totalBytes)),
+									}),
+								dismissButton(h),
+							),
+						),
 		Restarting: ({ version }) =>
 			h.aside
 				.class("update-banner", "update-banner-accent")
@@ -218,7 +220,7 @@ export const UpdateBannerNoDeps = Html.component({
 	message: UpdateBannerMessage,
 }).make({
 	init: ($) =>
-		$.set(UpdateBannerModel.Checking({ trigger: "startup" })).run(
+		$.set(UpdateBannerModel.Checking({ visible: false })).run(
 			CheckForUpdate.make({}),
 		),
 	update: {
@@ -231,7 +233,7 @@ export const UpdateBannerNoDeps = Html.component({
 		ClickedRetryCheck: ($) =>
 			UpdateBannerModel.match($.model, {
 				CheckFailed: () =>
-					$.set(UpdateBannerModel.Checking({ trigger: "manual" })).run(
+					$.set(UpdateBannerModel.Checking({ visible: true })).run(
 						CheckForUpdate.make({}),
 					),
 				Idle: () => $.model,
@@ -252,6 +254,7 @@ export const UpdateBannerNoDeps = Html.component({
 							notes,
 							downloadedBytes: 0,
 							totalBytes: null,
+							hidden: false,
 						}),
 					).run(InstallUpdate.make({ version })),
 				Idle: () => $.model,
@@ -272,6 +275,7 @@ export const UpdateBannerNoDeps = Html.component({
 							notes,
 							downloadedBytes: 0,
 							totalBytes: null,
+							hidden: false,
 						}),
 					).run(InstallUpdate.make({ version })),
 				Idle: () => $.model,

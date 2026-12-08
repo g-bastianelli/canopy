@@ -16,9 +16,7 @@ describe("UpdateBanner Story", () => {
 		() =>
 			Effect.gen(function* () {
 				const s = yield* Story.make(UpdateBannerNoDeps, {});
-				expect(s.model).toEqual(
-					UpdateBannerModel.Checking({ trigger: "startup" }),
-				);
+				expect(s.model).toEqual(UpdateBannerModel.Checking({ visible: false }));
 				expect(s.subscriptions).toEqual(["menu-check"]);
 
 				s.expectExact(CheckForUpdate).resolve(
@@ -29,7 +27,7 @@ describe("UpdateBanner Story", () => {
 				);
 				expect(s.model).toEqual(UpdateBannerModel.Idle());
 
-				s.given(UpdateBannerModel.Checking({ trigger: "startup" })).send(
+				s.given(UpdateBannerModel.Checking({ visible: false })).send(
 					UpdateBannerMessage.FailedCheckForUpdate({
 						kind: "network",
 						reason: "Offline",
@@ -40,7 +38,7 @@ describe("UpdateBanner Story", () => {
 	);
 
 	it.effect(
-		"upgrades an in-flight startup check to manual when the menu item is clicked",
+		"reveals an in-flight check when the menu item is clicked, even after dismissal",
 		() =>
 			Effect.gen(function* () {
 				const s = yield* Story.make(UpdateBannerNoDeps, {});
@@ -48,9 +46,19 @@ describe("UpdateBanner Story", () => {
 					.keepPending(CheckForUpdate)
 					.send(UpdateBannerMessage.ReceivedMenuCheckRequest());
 
-				expect(s.model).toEqual(
-					UpdateBannerModel.Checking({ trigger: "manual" }),
+				expect(s.model).toEqual(UpdateBannerModel.Checking({ visible: true }));
+				expect(s.pending.length).toBe(1);
+
+				// Dismissing hides the check without losing the running state or issuing a duplicate command on re-open.
+				s.keepPending(CheckForUpdate).send(
+					UpdateBannerMessage.ClickedDismiss(),
 				);
+				expect(s.model).toEqual(UpdateBannerModel.Checking({ visible: false }));
+
+				s.keepPending(CheckForUpdate).send(
+					UpdateBannerMessage.ReceivedMenuCheckRequest(),
+				);
+				expect(s.model).toEqual(UpdateBannerModel.Checking({ visible: true }));
 				expect(s.pending.length).toBe(1);
 
 				s.resolve(
@@ -66,7 +74,7 @@ describe("UpdateBanner Story", () => {
 	);
 
 	it.effect(
-		"does not stay stuck in Checking or Installing on busy errors and re-checks on staleUpdate",
+		"recovers from busy errors and refreshes release metadata on staleUpdate or signatureVerification",
 		() =>
 			Effect.gen(function* () {
 				const s = yield* Story.make(UpdateBannerNoDeps, {});
@@ -94,66 +102,50 @@ describe("UpdateBanner Story", () => {
 					}),
 				);
 
-				s.given(
-					UpdateBannerModel.Available({
-						version: "0.2.0",
-						currentVersion: "0.1.0",
-						notes: null,
-					}),
-				)
-					.send(UpdateBannerMessage.ClickedInstall())
-					.expectExact(InstallUpdate)
-					.resolve(
-						InstallUpdate,
-						UpdateBannerMessage.FailedInstallUpdate({
+				for (const kind of ["staleUpdate", "signatureVerification"] as const) {
+					s.given(
+						UpdateBannerModel.Available({
 							version: "0.2.0",
-							kind: "busy",
-							reason: "An update installation is already running.",
+							currentVersion: "0.1.0",
+							notes: null,
+						}),
+					)
+						.send(UpdateBannerMessage.ClickedInstall())
+						.expectExact(InstallUpdate)
+						.resolve(
+							InstallUpdate,
+							UpdateBannerMessage.FailedInstallUpdate({
+								version: "0.2.0",
+								kind,
+								reason: `Failure (${kind})`,
+							}),
+						);
+					expect(s.model).toEqual(
+						UpdateBannerModel.CheckFailed({
+							reason: `Failure (${kind})`,
 						}),
 					);
-				expect(s.model).toEqual(
-					UpdateBannerModel.InstallFailed({
-						version: "0.2.0",
-						notes: null,
-						reason: "An update installation is already running.",
-					}),
-				);
 
-				s.send(UpdateBannerMessage.ClickedRetryInstall())
-					.expectExact(InstallUpdate)
-					.resolve(
-						InstallUpdate,
-						UpdateBannerMessage.FailedInstallUpdate({
-							version: "0.2.0",
-							kind: "staleUpdate",
-							reason:
-								"Version v0.2.0 is no longer queued. Check for updates again.",
-						}),
+					// Retry runs CheckForUpdate to fetch fresh release metadata.
+					s.send(UpdateBannerMessage.ClickedRetryCheck())
+						.expectExact(CheckForUpdate)
+						.resolve(
+							CheckForUpdate,
+							UpdateBannerMessage.SucceededCheckForUpdate({
+								outcome: UpdateCheckOutcome.UpToDate({
+									currentVersion: "0.2.0",
+								}),
+							}),
+						);
+					expect(s.model).toEqual(
+						UpdateBannerModel.UpToDate({ currentVersion: "0.2.0" }),
 					);
-				expect(s.model).toEqual(
-					UpdateBannerModel.CheckFailed({
-						reason:
-							"Version v0.2.0 is no longer queued. Check for updates again.",
-					}),
-				);
-
-				// Clicking Retry after staleUpdate runs CheckForUpdate, not InstallUpdate.
-				s.send(UpdateBannerMessage.ClickedRetryCheck())
-					.expectExact(CheckForUpdate)
-					.resolve(
-						CheckForUpdate,
-						UpdateBannerMessage.SucceededCheckForUpdate({
-							outcome: UpdateCheckOutcome.UpToDate({ currentVersion: "0.2.0" }),
-						}),
-					);
-				expect(s.model).toEqual(
-					UpdateBannerModel.UpToDate({ currentVersion: "0.2.0" }),
-				);
+				}
 			}),
 	);
 
 	it.effect(
-		"allows dismissing during download and still surfaces a later install failure",
+		"keeps progress tracking and reveals live download on menu click when dismissed during install",
 		() =>
 			Effect.gen(function* () {
 				const s = yield* Story.make(UpdateBannerNoDeps, {});
@@ -174,23 +166,23 @@ describe("UpdateBanner Story", () => {
 					'download-progress:"0.2.0"',
 				]);
 
-				// Ignore stale progress from another version while InstallUpdate is running.
-				s.keepPending(InstallUpdate).send(
-					UpdateBannerMessage.ReceivedDownloadProgress({
-						version: "0.1.9",
-						downloadedBytes: 50,
-						totalBytes: 100,
-					}),
-				);
+				// Dismissing during download hides the banner but keeps Installing state and progress subscription active.
+				s.keepPending(InstallUpdate).send(UpdateBannerMessage.ClickedDismiss());
 				expect(s.model).toEqual(
 					UpdateBannerModel.Installing({
 						version: "0.2.0",
 						notes: "Signed auto-updates",
 						downloadedBytes: 0,
 						totalBytes: null,
+						hidden: true,
 					}),
 				);
+				expect(s.subscriptions).toEqual([
+					"menu-check",
+					'download-progress:"0.2.0"',
+				]);
 
+				// Progress continues updating while hidden.
 				s.keepPending(InstallUpdate).send(
 					UpdateBannerMessage.ReceivedDownloadProgress({
 						version: "0.2.0",
@@ -204,12 +196,24 @@ describe("UpdateBanner Story", () => {
 						notes: "Signed auto-updates",
 						downloadedBytes: 50,
 						totalBytes: 100,
+						hidden: true,
 					}),
 				);
 
-				// Dismiss while download is still running.
-				s.keepPending(InstallUpdate).send(UpdateBannerMessage.ClickedDismiss());
-				expect(s.model).toEqual(UpdateBannerModel.Idle());
+				// Clicking Check for Updates in the menu reveals the live download without starting a new command.
+				s.keepPending(InstallUpdate).send(
+					UpdateBannerMessage.ReceivedMenuCheckRequest(),
+				);
+				expect(s.model).toEqual(
+					UpdateBannerModel.Installing({
+						version: "0.2.0",
+						notes: "Signed auto-updates",
+						downloadedBytes: 50,
+						totalBytes: 100,
+						hidden: false,
+					}),
+				);
+				expect(s.pending.length).toBe(1);
 
 				s.resolve(
 					InstallUpdate,
@@ -222,7 +226,7 @@ describe("UpdateBanner Story", () => {
 				expect(s.model).toEqual(
 					UpdateBannerModel.InstallFailed({
 						version: "0.2.0",
-						notes: null,
+						notes: "Signed auto-updates",
 						reason: "Read timed out",
 					}),
 				);
@@ -268,7 +272,7 @@ describe("UpdateBanner Scene", () => {
 	);
 
 	it.effect(
-		"starts installation from the banner button, offers Dismiss, and reports restart",
+		"starts installation from the banner button, hides on Dismiss, and reports restart",
 		() =>
 			Effect.gen(function* () {
 				const scene = yield* HtmlScene.make(UpdateBannerNoDeps, {});
@@ -287,8 +291,10 @@ describe("UpdateBanner Scene", () => {
 					.expectExact(InstallUpdate)
 					.expect(HtmlLocator.role("status"))
 					.toHaveText(/Downloading Canopy v0\.2\.0\u2026/u)
-					.expect(HtmlLocator.role("button", { name: "Dismiss" }))
-					.toExist()
+					.keepPending(InstallUpdate)
+					.click(HtmlLocator.role("button", { name: "Dismiss" }))
+					.expect(HtmlLocator.role("status"))
+					.toBeAbsent()
 					.resolve(
 						InstallUpdate,
 						UpdateBannerMessage.SucceededInstallUpdate({ version: "0.2.0" }),

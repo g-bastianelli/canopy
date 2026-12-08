@@ -6,12 +6,10 @@ import {
 	UpdaterErrorKind,
 } from "./updater-ipc";
 
-const CheckTrigger = Schema.Literals(["startup", "manual"]);
-
 export const UpdateBannerModel = UiSchema.TaggedEnum({
 	Idle: {},
 	Checking: {
-		trigger: CheckTrigger,
+		visible: Schema.Boolean,
 	},
 	Available: {
 		version: Schema.String,
@@ -23,6 +21,7 @@ export const UpdateBannerModel = UiSchema.TaggedEnum({
 		notes: Schema.NullOr(Schema.String),
 		downloadedBytes: Schema.Finite,
 		totalBytes: Schema.NullOr(Schema.Finite),
+		hidden: Schema.Boolean,
 	},
 	Restarting: {
 		version: Schema.String,
@@ -122,18 +121,20 @@ export function decideMenuCheck(current: UpdateBannerModel): {
 	readonly runCheck: boolean;
 } {
 	const startManualCheck = {
-		model: UpdateBannerModel.Checking({ trigger: "manual" }),
+		model: UpdateBannerModel.Checking({ visible: true }),
 		runCheck: true,
 	};
 	return UpdateBannerModel.match(current, {
-		Checking: ({ trigger }) => ({
-			model:
-				trigger === "startup"
-					? UpdateBannerModel.Checking({ trigger: "manual" })
-					: current,
+		Checking: () => ({
+			model: UpdateBannerModel.Checking({ visible: true }),
 			runCheck: false,
 		}),
-		Installing: () => ({ model: current, runCheck: false }),
+		Installing: (active) => ({
+			model: active.hidden
+				? UpdateBannerModel.Installing({ ...active, hidden: false })
+				: current,
+			runCheck: false,
+		}),
 		Restarting: () => ({ model: current, runCheck: false }),
 		Idle: () => startManualCheck,
 		Available: () => startManualCheck,
@@ -148,10 +149,13 @@ export function decideDismiss(current: UpdateBannerModel): UpdateBannerModel {
 	return UpdateBannerModel.match(current, {
 		Restarting: () => current,
 		Idle: () => current,
-		Checking: ({ trigger }) =>
-			trigger === "startup" ? current : UpdateBannerModel.Idle(),
+		Checking: ({ visible }) =>
+			visible ? UpdateBannerModel.Checking({ visible: false }) : current,
+		Installing: (active) =>
+			active.hidden
+				? current
+				: UpdateBannerModel.Installing({ ...active, hidden: true }),
 		Available: () => UpdateBannerModel.Idle(),
-		Installing: () => UpdateBannerModel.Idle(),
 		UpToDate: () => UpdateBannerModel.Idle(),
 		Unavailable: () => UpdateBannerModel.Idle(),
 		CheckFailed: () => UpdateBannerModel.Idle(),
@@ -184,8 +188,7 @@ export function resolveCheckOutcome(
 	return UpdateBannerModel.match(current, {
 		Installing: () => current,
 		Restarting: () => current,
-		Checking: ({ trigger }) =>
-			outcomeToBannerModel(outcome, trigger === "manual"),
+		Checking: ({ visible }) => outcomeToBannerModel(outcome, visible),
 		Idle: () => outcomeToBannerModel(outcome, false),
 		Available: () => outcomeToBannerModel(outcome, false),
 		UpToDate: () => outcomeToBannerModel(outcome, true),
@@ -202,8 +205,8 @@ export function resolveCheckFailure(
 	return UpdateBannerModel.match(current, {
 		Installing: () => current,
 		Restarting: () => current,
-		Checking: ({ trigger }) =>
-			trigger === "manual"
+		Checking: ({ visible }) =>
+			visible
 				? UpdateBannerModel.CheckFailed({ reason })
 				: UpdateBannerModel.Idle(),
 		Idle: () => UpdateBannerModel.Idle(),
@@ -224,8 +227,8 @@ export function resolveInstallSuccess(
 			active.version === version
 				? UpdateBannerModel.Restarting({ version })
 				: current,
-		Idle: () => UpdateBannerModel.Restarting({ version }),
-		CheckFailed: () => UpdateBannerModel.Restarting({ version }),
+		Idle: () => current,
+		CheckFailed: () => current,
 		Checking: () => current,
 		Available: () => current,
 		Restarting: () => current,
@@ -243,22 +246,24 @@ export function resolveInstallFailure(
 		readonly reason: string;
 	},
 ): UpdateBannerModel {
-	const toFailureModel = (notes: string | null): UpdateBannerModel =>
-		failure.kind === "staleUpdate"
-			? UpdateBannerModel.CheckFailed({ reason: failure.reason })
-			: UpdateBannerModel.InstallFailed({
-					version: failure.version,
-					notes,
-					reason: failure.reason,
-				});
+	const requiresFreshCheck =
+		failure.kind === "staleUpdate" || failure.kind === "signatureVerification";
 
 	return UpdateBannerModel.match(current, {
-		Installing: (active) =>
-			active.version === failure.version
-				? toFailureModel(active.notes)
-				: current,
-		Idle: () => toFailureModel(null),
-		CheckFailed: () => toFailureModel(null),
+		Installing: (active) => {
+			if (active.version !== failure.version) {
+				return current;
+			}
+			return requiresFreshCheck
+				? UpdateBannerModel.CheckFailed({ reason: failure.reason })
+				: UpdateBannerModel.InstallFailed({
+						version: failure.version,
+						notes: active.notes,
+						reason: failure.reason,
+					});
+		},
+		Idle: () => current,
+		CheckFailed: () => current,
 		Checking: () => current,
 		Available: () => current,
 		Restarting: () => current,

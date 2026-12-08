@@ -14,9 +14,19 @@ mod updater;
     reason = "fatal startup failure when the Tauri runtime cannot initialize"
 )]
 pub fn run() {
+    let mut context = tauri::generate_context!();
+    if tauri::is_dev()
+        && let Some((_, worktree)) = context.config().identifier.rsplit_once(".dev-")
+        && let Ok(profile) = <[u8; 16]>::try_from(worktree.as_bytes())
+    {
+        // Keep WebKit data per worktree across reloads and restarts.
+        for window in &mut context.config_mut().app.windows {
+            window.profile_identifier.get_or_insert(profile);
+        }
+    }
+
     let builder = tauri::Builder::default()
         .manage(updater::UpdaterStore::default())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .menu(menu::build)
         .on_menu_event(|app, event| {
             if event.id() == menu::CHECK_FOR_UPDATES_MENU_ID {
@@ -28,19 +38,14 @@ pub fn run() {
             updater::install_update,
         ]);
 
+    let builder = if updater::is_plugin_configured(context.config().plugins.0.get("updater")) {
+        builder.plugin(tauri_plugin_updater::Builder::new().build())
+    } else {
+        builder
+    };
+
     #[cfg(all(feature = "macos-smoke", target_os = "macos", debug_assertions))]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
-
-    let mut context = tauri::generate_context!();
-    if tauri::is_dev()
-        && let Some((_, worktree)) = context.config().identifier.rsplit_once(".dev-")
-        && let Ok(profile) = <[u8; 16]>::try_from(worktree.as_bytes())
-    {
-        // Keep WebKit data per worktree across reloads and restarts.
-        for window in &mut context.config_mut().app.windows {
-            window.profile_identifier.get_or_insert(profile);
-        }
-    }
 
     builder
         .run(context)
