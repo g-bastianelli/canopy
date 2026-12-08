@@ -13,8 +13,82 @@ concurrency:
 permissions: {}
 
 jobs:
+  validate-ref:
+    name: Validate release source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      should_build: ${{ steps.existing-release.outputs.should_build }}
+    steps:
+      - &checkout-release-source
+        name: Checkout release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - &validate-release-source
+        name: Verify release source is on main
+        id: source
+        run: |
+          set -euo pipefail
+
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::Manual releases must run from main."
+            exit 1
+          fi
+
+          commit=$(git rev-parse HEAD)
+          if [[ "$GITHUB_REF_TYPE" == tag ]] &&
+            [[ "$(git rev-parse --verify --quiet "${GITHUB_REF}^{commit}")" != "$commit" ]]; then
+            echo "::error::The release tag no longer points to the triggering commit."
+            exit 1
+          fi
+
+          if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
+            echo "::error::The release commit must be in the history of origin/main."
+            exit 1
+          fi
+
+          printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
+
+      - &check-existing-release
+        name: Check existing release before building
+        id: existing-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
+        run: |
+          set -euo pipefail
+          version_tag=$(jq -er '"v" + .version' package.json)
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$version_tag" ]]; then
+            echo "::error::Git tag $GITHUB_REF_NAME does not match manifest version $version_tag."
+            exit 1
+          fi
+          releases=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")
+          if jq -e --arg tag "$version_tag" 'any(.[][]; .tag_name == $tag and (.draft | not))' <<< "$releases" > /dev/null; then
+            echo "Release $version_tag is already published. Skipping the build."
+            printf 'should_build=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! git show-ref --verify --quiet "refs/tags/$version_tag" &&
+            jq -e --arg tag "$version_tag" --arg commit "$RELEASE_COMMIT" \
+              'any(.[][]; .tag_name == $tag and .draft and .target_commitish != $commit)' <<< "$releases" > /dev/null; then
+            echo "::error::Draft $version_tag already targets a different commit."
+            exit 1
+          fi
+
+          printf 'should_build=true\n' >> "$GITHUB_OUTPUT"
+
   release:
     name: Build and draft macOS release (Apple Silicon)
+    needs: validate-ref
+    if: needs.validate-ref.outputs.should_build == 'true'
+    environment: release
     runs-on: macos-15
     timeout-minutes: 30
     permissions:
@@ -24,22 +98,28 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout-release-source
+      - *validate-release-source
+      - *check-existing-release
 
       - name: Setup Moon and Bun
+        if: steps.existing-release.outputs.should_build == 'true'
         uses: ./.github/actions/setup-bun
         with:
           token: ${{ github.token }}
 
       - name: Validate manifest versions and release tag
+        id: version
+        if: steps.existing-release.outputs.should_build == 'true'
         env:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
+          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
         run: |
           bun - <<'JS'
+          import { spawnSync } from "node:child_process";
+          import { appendFileSync } from "node:fs";
+
           const pkg = await Bun.file("package.json").json();
           const tauri = await Bun.file("src-tauri/tauri.conf.json").json();
           const cargo = Bun.TOML.parse(await Bun.file("src-tauri/Cargo.toml").text());
@@ -52,28 +132,43 @@ jobs:
             process.exit(1);
           }
 
-          const version = pkg.version;
-          if (process.env.REF_TYPE === "tag" && process.env.REF_NAME !== `v${version}`) {
+          const releaseTag = `v${pkg.version}`;
+          if (process.env.REF_TYPE === "tag" && process.env.REF_NAME !== releaseTag) {
             console.error(
-              `::error::Git tag ${process.env.REF_NAME} does not match manifest version v${version}`,
+              `::error::Git tag ${process.env.REF_NAME} does not match manifest version ${releaseTag}`,
             );
             process.exit(1);
           }
 
-          console.log(`Release version validated: v${version}`);
+          const tag = spawnSync("git", ["rev-parse", "--verify", "--quiet", `refs/tags/${releaseTag}^{commit}`], {
+            encoding: "utf8",
+          });
+          if (tag.status !== 0 && tag.status !== 1) {
+            throw tag.error ?? new Error("Could not resolve the release version tag");
+          }
+          if (tag.status === 0 && tag.stdout.trim() !== process.env.RELEASE_COMMIT) {
+            console.error(`::error::Tag ${releaseTag} already points to a different commit.`);
+            process.exit(1);
+          }
+
+          appendFileSync(process.env.GITHUB_OUTPUT, `tag=${releaseTag}\n`);
+          console.log(`Release version validated: ${releaseTag}`);
           JS
 
       - name: Expose local JS binaries on PATH
+        if: steps.existing-release.outputs.should_build == 'true'
         # Lets `tauriScript: tauri` and `beforeBuildCommand: "vite build"` resolve local CLIs directly.
         run: echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
 
       - name: Install pinned Rust toolchain and target
+        if: steps.existing-release.outputs.should_build == 'true'
         run: |
           set -euo pipefail
           rustup toolchain install --no-self-update
           rustup target add aarch64-apple-darwin
 
       - name: Configure Apple signing and notarization (optional)
+        if: steps.existing-release.outputs.should_build == 'true'
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -97,8 +192,8 @@ jobs:
 
           if [ -n "$APPLE_API_KEY_PRIVATE" ] && [ -n "$APPLE_API_ISSUER" ] && [ -n "$APPLE_API_KEY" ]; then
             key_path="$RUNNER_TEMP/AuthKey.p8"
+            umask 077
             printf '%s\n' "$APPLE_API_KEY_PRIVATE" > "$key_path"
-            chmod 600 "$key_path"
             {
               printf 'APPLE_API_KEY_PATH=%s\n' "$key_path"
               printf 'APPLE_API_ISSUER=%s\n' "$APPLE_API_ISSUER"
@@ -109,52 +204,90 @@ jobs:
             echo "Apple notarization secrets not set; skipping notarization."
           fi
 
-      - name: Build macOS DMG and create draft release
-        id: tauri_release
+      - name: Build macOS DMG
+        if: steps.existing-release.outputs.should_build == 'true'
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
         with:
-          tagName: v__VERSION__
-          releaseName: Canopy v__VERSION__
-          releaseBody: See the assets below to download and install Canopy for Apple Silicon (macOS).
-          releaseDraft: true
-          prerelease: false
-          uploadUpdaterJson: false
           tauriScript: tauri
           args: --target aarch64-apple-darwin --bundles dmg
 
-      - name: Attest macOS DMG build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+      - name: Clear Apple signing material
+        if: always() && steps.existing-release.outputs.should_build == 'true'
+        run: |
+          rm -f "$RUNNER_TEMP/AuthKey.p8"
+          printf '%s\n' APPLE_CERTIFICATE= APPLE_CERTIFICATE_PASSWORD= APPLE_SIGNING_IDENTITY= \
+            APPLE_API_KEY_PATH= APPLE_API_ISSUER= APPLE_API_KEY= >> "$GITHUB_ENV"
 
-      - name: Generate and upload SHA-256 checksums
+      - name: Upload DMG and checksums to the verified draft
+        id: upload
+        if: steps.existing-release.outputs.should_build == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          RELEASE_ID: ${{ steps.tauri_release.outputs.releaseId }}
-          UPLOAD_URL: ${{ steps.tauri_release.outputs.releaseUploadUrl }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
         run: |
           set -euo pipefail
           cd src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
-          shasum -a 256 ./*.dmg | sed 's|  \./|  |' > "$RUNNER_TEMP/SHA256SUMS.txt"
+          checksums="$RUNNER_TEMP/SHA256SUMS.txt"
+          shasum -a 256 ./*.dmg | sed 's|  \./|  |' > "$checksums"
 
-          existing_id=$(gh api "repos/$REPO/releases/$RELEASE_ID/assets" --jq '[.[] | select(.name == "SHA256SUMS.txt") | .id][0] // empty')
-          if [ -n "$existing_id" ]; then
-            gh api -X DELETE "repos/$REPO/releases/assets/$existing_id"
+          ref="refs/tags/$RELEASE_TAG"
+          refs=$(git ls-remote origin "$ref" "$ref^{}")
+          tag_commit=$(awk -v ref="$ref" '$2 == ref { tag = $1 } $2 == ref "^{}" { peeled = $1 } END { print peeled ? peeled : tag }' <<< "$refs")
+          if [[ -n "$tag_commit" && "$tag_commit" != "$RELEASE_COMMIT" ]]; then
+            echo "::error::Tag $RELEASE_TAG no longer points to the built commit."
+            exit 1
           fi
 
-          upload_base="${UPLOAD_URL%\{*}"
-          curl --fail-with-body -sS -X POST \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Content-Type: text/plain; charset=utf-8" \
-            --data-binary "@$RUNNER_TEMP/SHA256SUMS.txt" \
-            "${upload_base}?name=SHA256SUMS.txt" > /dev/null
+          repo="repos/$GITHUB_REPOSITORY"
+          releases=$(gh api --paginate --slurp "$repo/releases?per_page=100")
+          release_id=$(jq -r --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)][0].id // empty' <<< "$releases")
+          if [[ -z "$release_id" ]]; then
+            release_id=$(gh api --method POST "$repo/releases" --jq '.id' \
+              -f tag_name="$RELEASE_TAG" -f target_commitish="$RELEASE_COMMIT" -F draft=true \
+              -f name="Canopy $RELEASE_TAG" \
+              -f body='See the assets below to download and install Canopy for Apple Silicon (macOS).')
+          fi
+
+          draft=$(gh api "$repo/releases/$release_id")
+          if jq -e --arg tag "$RELEASE_TAG" '.tag_name == $tag and (.draft | not)' <<< "$draft" > /dev/null; then
+            echo "Release $RELEASE_TAG was published during the build. Skipping upload."
+            exit 0
+          fi
+          if ! jq -e --arg tag "$RELEASE_TAG" --arg commit "$RELEASE_COMMIT" --arg tag_commit "$tag_commit" \
+            '.draft and .tag_name == $tag and (.target_commitish == $commit or $tag_commit == $commit)' <<< "$draft" > /dev/null; then
+            echo "::error::Release $release_id is not a draft for $RELEASE_TAG at $RELEASE_COMMIT."
+            exit 1
+          fi
+
+          assets=$(gh api --paginate --slurp "$repo/releases/$release_id/assets")
+          for file in ./*.dmg "$checksums"; do
+            name=$(basename "$file")
+            content_type=application/octet-stream
+            if [[ "$file" == "$checksums" ]]; then
+              content_type=text/plain
+            fi
+            existing_id=$(jq -r --arg name "$name" '[.[][] | select(.name == $name)][0].id // empty' <<< "$assets")
+            if [[ -n "$existing_id" ]]; then
+              gh api -X DELETE "$repo/releases/assets/$existing_id"
+            fi
+            curl --fail-with-body -sS -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Content-Type: $content_type" \
+              --data-binary "@$file" --url-query "name=$name" \
+              "https://uploads.github.com/$repo/releases/$release_id/assets" > /dev/null
+          done
 
           {
             echo "### Release Checksums (SHA-256)"
             echo '```text'
-            cat "$RUNNER_TEMP/SHA256SUMS.txt"
+            cat "$checksums"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          printf 'uploaded=true\n' >> "$GITHUB_OUTPUT"
+
+      - name: Attest macOS DMG build provenance
+        if: steps.upload.outputs.uploaded == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg

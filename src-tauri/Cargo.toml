@@ -16,6 +16,10 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+tauri-plugin-wdio-webdriver = { version = "=2.0.0-next.1", optional = true }
+
+[features]
+macos-smoke = ["dep:tauri-plugin-wdio-webdriver"]
 
 [lints.rust]
 unsafe_code = "forbid"

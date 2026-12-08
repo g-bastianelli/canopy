@@ -63,6 +63,8 @@ work. Design decisions live in `DESIGN.md`, feature specs in `docs/acid-prophet/
 ```sh
 bun install                        # also installs the lefthook git hooks
 moon run canopy:dev                # run the app with hot reload
+moon run canopy:demo-repo          # create a disposable Git fixture
+moon run canopy:macos-smoke         # check the native macOS window
 moon ci                            # every CI check on affected files
 moon run canopy:lint canopy:typecheck canopy:test canopy:format canopy:knip
 moon run canopy:rust-format canopy:rust-lint canopy:rust-test

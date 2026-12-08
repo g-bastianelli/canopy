@@ -22,7 +22,7 @@ fileGroups:
 
 tasks:
   dev:
-    command: "tauri dev"
+    command: "bun scripts/dev.ts"
     preset: "server"
 
   # Frontend bundle. Rust tasks depend on it: tauri::generate_context! needs dist/.
@@ -45,10 +45,42 @@ tasks:
       cache: false
       runInCI: false
 
-  typecheck:
-    command: "tsc --noEmit -p tsconfig.json"
+  demo-repo:
+    command: "sh scripts/create-demo-repo.sh"
+    options:
+      cache: false
+      runInCI: false
+      outputStyle: "stream"
+
+  macos-smoke:
+    command: "bun e2e/macos-smoke.ts"
     inputs:
       - "@group(sources)"
+      - "@group(rust)"
+      - "e2e/**/*"
+      - "package.json"
+      - "/bun.lock"
+    options:
+      cache: false
+      os: "macos"
+      outputStyle: "stream"
+
+  typecheck:
+    command: "tsc --noEmit -p tsconfig.json"
+    deps: ["~:typecheck-tools"]
+    inputs:
+      - "@group(sources)"
+      - "package.json"
+      - "/bun.lock"
+
+  typecheck-tools:
+    command: "tsc --noEmit -p tsconfig.tools.json"
+    inputs:
+      - "@group(sources)"
+      - "scripts/**/*.ts"
+      - "e2e/**/*.ts"
+      - "tsconfig.tools.json"
+      - "src-tauri/tauri.conf.json"
       - "package.json"
       - "/bun.lock"
 
@@ -56,6 +88,10 @@ tasks:
     command: "oxlint --type-aware --report-unused-disable-directives --deny-warnings --max-warnings=0 ."
     inputs:
       - "@group(sources)"
+      - "scripts/**/*"
+      - "e2e/**/*"
+      - "tsconfig.tools.json"
+      - "src-tauri/tauri.conf.json"
       - "package.json"
       - "/bun.lock"
 
@@ -72,6 +108,8 @@ tasks:
     command: "oxfmt --check ."
     inputs:
       - "@group(sources)"
+      - "scripts/**/*"
+      - "e2e/**/*"
       - "**/*.{json,jsonc,json5,yml,yaml,toml,md,css,html}"
 
   format-write:
@@ -84,6 +122,8 @@ tasks:
     command: "knip"
     inputs:
       - "@group(sources)"
+      - "scripts/**/*"
+      - "e2e/**/*"
       - "package.json"
       - "/bun.lock"
 
