@@ -4,10 +4,10 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use reqwest::redirect;
-use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use rustix::fs::StatVfsMountFlags;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, State, Url};
 use tauri_plugin_updater::{Config as UpdaterConfig, Error as PluginError, Update, UpdaterExt};
-use url::Url;
 
 pub(crate) const MENU_CHECK_EVENT: &str = "canopy://menu-check-for-updates";
 const DOWNLOAD_PROGRESS_EVENT: &str = "canopy://update-download-progress";
@@ -24,6 +24,7 @@ const PROGRESS_STEP_BYTES: u64 = 64 * 1024;
 pub(crate) enum UnavailableReason {
     Unconfigured,
     NotBundled,
+    ReadOnlyLocation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -120,31 +121,20 @@ impl<T: Clone> Coordinator<T> {
         }
     }
 
-    fn finish_check_available(&mut self, version: String, item: T) {
-        self.activity = Activity::Idle;
-        self.pending = Some(PendingEntry { version, item });
-    }
-
-    fn finish_check_none(&mut self) {
-        self.activity = Activity::Idle;
-        self.pending = None;
-    }
-
     fn begin_install(&mut self, requested_version: &str) -> Result<T, UpdateCommandError> {
         match self.activity {
             Activity::Checking => Err(UpdateCommandError::CheckInProgress),
             Activity::Installing => Err(UpdateCommandError::InstallInProgress),
             Activity::Idle => {
-                let Some(entry) = &self.pending else {
+                let Some(entry) = self
+                    .pending
+                    .as_ref()
+                    .filter(|entry| entry.version == requested_version)
+                else {
                     return Err(UpdateCommandError::NoPendingUpdate {
                         requested_version: requested_version.to_owned(),
                     });
                 };
-                if entry.version != requested_version {
-                    return Err(UpdateCommandError::NoPendingUpdate {
-                        requested_version: requested_version.to_owned(),
-                    });
-                }
                 let item = entry.item.clone();
                 self.activity = Activity::Installing;
                 Ok(item)
@@ -152,9 +142,9 @@ impl<T: Clone> Coordinator<T> {
         }
     }
 
-    fn finish_install(&mut self) {
+    fn finish(&mut self, pending: Option<PendingEntry<T>>) {
         self.activity = Activity::Idle;
-        self.pending = None;
+        self.pending = pending;
     }
 
     fn reset_activity(&mut self) {
@@ -211,18 +201,8 @@ struct ActivityGuard<'a, T: Clone> {
 }
 
 impl<T: Clone> ActivityGuard<'_, T> {
-    fn finish_check_available(mut self, version: String, item: T) {
-        self.store.lock().finish_check_available(version, item);
-        self.armed = false;
-    }
-
-    fn finish_check_none(mut self) {
-        self.store.lock().finish_check_none();
-        self.armed = false;
-    }
-
-    fn finish_install(mut self) {
-        self.store.lock().finish_install();
+    fn finish(mut self, pending: Option<PendingEntry<T>>) {
+        self.store.lock().finish(pending);
         self.armed = false;
     }
 }
@@ -237,12 +217,18 @@ impl<T: Clone> Drop for ActivityGuard<'_, T> {
 
 pub(crate) fn is_plugin_configured(plugin_config: Option<&serde_json::Value>) -> bool {
     plugin_config
-        .cloned()
-        .and_then(|value| serde_json::from_value::<UpdaterConfig>(value).ok())
+        .and_then(|value| UpdaterConfig::deserialize(value).ok())
         .is_some_and(|config| {
-            !config.pubkey.trim().is_empty()
+            // The plugin decodes the key as strict base64, so whitespace would break every install.
+            !config.pubkey.is_empty()
+                && !config.pubkey.contains(char::is_whitespace)
+                // Without it a tampered manifest could pair a new version with an older archive.
+                && config.require_signed_version
                 && !config.endpoints.is_empty()
-                && config.endpoints.iter().all(is_allowed_release_manifest_url)
+                && config
+                    .endpoints
+                    .iter()
+                    .all(|url| is_github_release_url(url, ALLOWED_RELEASE_PATH_PREFIX))
         })
 }
 
@@ -283,40 +269,55 @@ fn runtime_unavailability_reason(
     None
 }
 
+// A mounted DMG or an App Translocation mount is read-only: the plugin would
+// download the update and only then fail to swap the bundle.
+fn read_only_location_reason(executable_path: &Path) -> Option<UnavailableReason> {
+    let bundle_dir = executable_path.ancestors().nth(3)?;
+    rustix::fs::statvfs(bundle_dir)
+        .ok()?
+        .f_flag
+        .contains(StatVfsMountFlags::RDONLY)
+        .then_some(UnavailableReason::ReadOnlyLocation)
+}
+
 fn is_clean_https_url(url: &Url) -> bool {
     url.scheme() == "https"
         && url.username().is_empty()
         && url.password().is_none()
         && url.port().is_none()
-}
-
-fn is_allowed_release_manifest_url(url: &Url) -> bool {
-    is_clean_https_url(url)
-        && url.host_str() == Some("github.com")
-        && url.path().starts_with(ALLOWED_RELEASE_PATH_PREFIX)
         && !url.path().contains("..")
 }
 
-fn is_allowed_release_asset_url(url: &Url) -> bool {
-    is_clean_https_url(url)
-        && url.host_str() == Some("github.com")
-        && url.path().starts_with(ALLOWED_DOWNLOAD_PATH_PREFIX)
-        && !url.path().contains("..")
+fn is_github_release_url(url: &Url, path_prefix: &str) -> bool {
+    is_update_e2e_server_url(url)
+        || (is_clean_https_url(url)
+            && url.host_str() == Some("github.com")
+            && url.path().starts_with(path_prefix))
+}
+
+// `e2e/update-e2e.ts` serves its throwaway releases from loopback. Release
+// builds never enable the feature, and debug-only gating keeps a stray flag inert.
+#[cfg(all(feature = "update-e2e", debug_assertions))]
+fn is_update_e2e_server_url(url: &Url) -> bool {
+    url.scheme() == "http" && url.host_str() == Some("127.0.0.1")
+}
+
+#[cfg(not(all(feature = "update-e2e", debug_assertions)))]
+fn is_update_e2e_server_url(_url: &Url) -> bool {
+    false
 }
 
 fn is_allowed_release_redirect_url(url: &Url) -> bool {
-    if !is_clean_https_url(url) || url.path().contains("..") {
-        return false;
-    }
-    match url.host_str() {
-        Some("github.com") => url.path().starts_with(ALLOWED_RELEASE_PATH_PREFIX),
-        Some(
-            "objects.githubusercontent.com"
-            | "release-assets.githubusercontent.com"
-            | "github-releases.githubusercontent.com",
-        ) => true,
-        _ => false,
-    }
+    is_github_release_url(url, ALLOWED_RELEASE_PATH_PREFIX)
+        || (is_clean_https_url(url)
+            && matches!(
+                url.host_str(),
+                Some(
+                    "objects.githubusercontent.com"
+                        | "release-assets.githubusercontent.com"
+                        | "github-releases.githubusercontent.com"
+                )
+            ))
 }
 
 fn github_releases_redirect_policy() -> redirect::Policy {
@@ -332,14 +333,9 @@ fn github_releases_redirect_policy() -> redirect::Policy {
 }
 
 fn normalize_notes(notes: Option<String>) -> Option<String> {
-    notes.and_then(|body| {
-        let trimmed = body.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_owned())
-        }
-    })
+    notes
+        .map(|body| body.trim().to_owned())
+        .filter(|body| !body.is_empty())
 }
 
 fn should_emit_progress(
@@ -350,19 +346,40 @@ fn should_emit_progress(
     let Some(previous) = last_emitted_bytes else {
         return true;
     };
-    if total_bytes.is_some_and(|total| downloaded_bytes >= total) {
-        return downloaded_bytes > previous;
+    match total_bytes {
+        // The banner shows whole percents, so only a percent change is worth an event.
+        Some(total) if total > 0 => {
+            downloaded_bytes.saturating_mul(100) / total != previous.saturating_mul(100) / total
+        }
+        _ => downloaded_bytes.saturating_sub(previous) >= PROGRESS_STEP_BYTES,
     }
-    downloaded_bytes.saturating_sub(previous) >= PROGRESS_STEP_BYTES
 }
 
-fn classify_check_error(error: &PluginError) -> UpdateCommandError {
-    let message = error.to_string();
+// reqwest leaves the cause (timeout, DNS, TLS, refused redirect) out of its own text.
+fn error_message(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        message.push_str(": ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    message
+}
+
+fn classify_error(
+    error: &PluginError,
+    fallback: fn(String) -> UpdateCommandError,
+) -> UpdateCommandError {
+    let message = error_message(error);
     match error {
+        // The plugin raises `Network` only for a non-2xx download, which means the
+        // release changed since the check.
+        PluginError::Network(_) => UpdateCommandError::InvalidRelease { message },
         PluginError::Reqwest(req_err) if req_err.is_decode() || req_err.is_redirect() => {
             UpdateCommandError::InvalidRelease { message }
         }
-        PluginError::Reqwest(_) | PluginError::Network(_) | PluginError::ReleaseNotFound => {
+        PluginError::Reqwest(_) | PluginError::ReleaseNotFound => {
             UpdateCommandError::Network { message }
         }
         PluginError::Minisign(_)
@@ -372,36 +389,8 @@ fn classify_check_error(error: &PluginError) -> UpdateCommandError {
         | PluginError::MissingSignedVersion => {
             UpdateCommandError::SignatureVerification { message }
         }
-        _ => UpdateCommandError::InvalidRelease { message },
+        _ => fallback(message),
     }
-}
-
-fn classify_install_error(error: &PluginError) -> UpdateCommandError {
-    let message = error.to_string();
-    match error {
-        PluginError::Reqwest(req_err) if req_err.is_redirect() => {
-            UpdateCommandError::InvalidRelease { message }
-        }
-        PluginError::Reqwest(_) | PluginError::Network(_) | PluginError::ReleaseNotFound => {
-            UpdateCommandError::Network { message }
-        }
-        PluginError::Minisign(_)
-        | PluginError::Base64(_)
-        | PluginError::SignatureUtf8(_)
-        | PluginError::SignedVersionMismatch { .. }
-        | PluginError::MissingSignedVersion => {
-            UpdateCommandError::SignatureVerification { message }
-        }
-        _ => UpdateCommandError::InstallFailed { message },
-    }
-}
-
-fn requires_fresh_release_check(error: &UpdateCommandError) -> bool {
-    matches!(
-        error,
-        UpdateCommandError::SignatureVerification { .. }
-            | UpdateCommandError::InvalidRelease { .. }
-    )
 }
 
 /// Checks GitHub Releases for a newer signed Canopy version without exposing
@@ -414,11 +403,13 @@ pub(crate) async fn check_for_update(
 ) -> Result<UpdateCheckOutcome, UpdateCommandError> {
     let current_version = app.package_info().version.to_string();
     let current_exe = std::env::current_exe().ok();
-    if let Some(reason) = runtime_unavailability_reason(
+    let unavailable = runtime_unavailability_reason(
         tauri::is_dev(),
         current_exe.as_deref(),
         app.config().plugins.0.get("updater"),
-    ) {
+    )
+    .or_else(|| current_exe.as_deref().and_then(read_only_location_reason));
+    if let Some(reason) = unavailable {
         return Ok(UpdateCheckOutcome::Unavailable {
             reason,
             current_version,
@@ -426,8 +417,15 @@ pub(crate) async fn check_for_update(
     }
 
     let guard = store.0.start_check()?;
+    let classify = |error: PluginError| {
+        classify_error(&error, |message| UpdateCommandError::InvalidRelease {
+            message,
+        })
+    };
 
-    let updater = match app
+    // `build` only fails on the running executable (path, symlink, architecture),
+    // never on the release, so this instance cannot be updated.
+    let Ok(updater) = app
         .updater_builder()
         .timeout(CHECK_TIMEOUT)
         .configure_client(|client| {
@@ -437,30 +435,22 @@ pub(crate) async fn check_for_update(
                 .redirect(github_releases_redirect_policy())
         })
         .build()
-    {
-        Ok(updater) => updater,
-        Err(PluginError::FailedToDetermineExtractPath) => {
-            guard.finish_check_none();
-            return Ok(UpdateCheckOutcome::Unavailable {
-                reason: UnavailableReason::NotBundled,
-                current_version,
-            });
-        }
-        Err(error) => return Err(classify_check_error(&error)),
+    else {
+        return Ok(UpdateCheckOutcome::Unavailable {
+            reason: UnavailableReason::NotBundled,
+            current_version,
+        });
     };
 
-    let update = updater
-        .check()
-        .await
-        .map_err(|error| classify_check_error(&error))?;
+    let update = updater.check().await.map_err(classify)?;
 
     let Some(update) = update else {
-        guard.finish_check_none();
+        guard.finish(None);
         return Ok(UpdateCheckOutcome::UpToDate { current_version });
     };
 
-    if !is_allowed_release_asset_url(&update.download_url) {
-        guard.finish_check_none();
+    if !is_github_release_url(&update.download_url, ALLOWED_DOWNLOAD_PATH_PREFIX) {
+        guard.finish(None);
         return Err(UpdateCommandError::InvalidRelease {
             message: format!(
                 "Refusing non-GitHub release asset URL: {}",
@@ -471,7 +461,10 @@ pub(crate) async fn check_for_update(
 
     let version = update.version.clone();
     let notes = normalize_notes(update.body.clone());
-    guard.finish_check_available(version.clone(), update);
+    guard.finish(Some(PendingEntry {
+        version: version.clone(),
+        item: update,
+    }));
 
     Ok(UpdateCheckOutcome::Available {
         version,
@@ -504,60 +497,65 @@ pub(crate) async fn install_update(
     }
 
     let (update, guard) = store.0.start_install(&version)?;
+    let classify = |error: PluginError| {
+        classify_error(&error, |message| UpdateCommandError::InstallFailed {
+            message,
+        })
+    };
 
     let mut downloaded_bytes: u64 = 0;
     let mut last_emitted_bytes: Option<u64> = None;
     let progress_app = app.clone();
     let progress_version = version.clone();
 
-    let bytes = match update
-        .download(
-            move |chunk_length, total_bytes| {
-                let chunk_u64 = u64::try_from(chunk_length).unwrap_or(u64::MAX);
-                downloaded_bytes = downloaded_bytes.saturating_add(chunk_u64);
-                if should_emit_progress(last_emitted_bytes, downloaded_bytes, total_bytes) {
-                    last_emitted_bytes = Some(downloaded_bytes);
-                    let _ = progress_app.emit(
-                        DOWNLOAD_PROGRESS_EVENT,
-                        DownloadProgressPayload {
-                            version: progress_version.clone(),
-                            downloaded_bytes,
-                            total_bytes,
-                        },
-                    );
-                }
-            },
-            || {},
-        )
-        .await
-    {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            let classified = classify_install_error(&error);
-            if requires_fresh_release_check(&classified) {
-                guard.finish_check_none();
-            }
-            return Err(classified);
-        }
-    };
+    let result = async {
+        let bytes = update
+            .download(
+                move |chunk_length, total_bytes| {
+                    let chunk_u64 = u64::try_from(chunk_length).unwrap_or(u64::MAX);
+                    downloaded_bytes = downloaded_bytes.saturating_add(chunk_u64);
+                    if should_emit_progress(last_emitted_bytes, downloaded_bytes, total_bytes) {
+                        last_emitted_bytes = Some(downloaded_bytes);
+                        let _ = progress_app.emit(
+                            DOWNLOAD_PROGRESS_EVENT,
+                            DownloadProgressPayload {
+                                version: progress_version.clone(),
+                                downloaded_bytes,
+                                total_bytes,
+                            },
+                        );
+                    }
+                },
+                || {},
+            )
+            .await
+            .map_err(classify)?;
 
-    let install_result = tauri::async_runtime::spawn_blocking(move || update.install(bytes))
-        .await
-        .map_err(|join_error| UpdateCommandError::InstallFailed {
-            message: format!("Updater installer task failed: {join_error}"),
-        })?;
-
-    if let Err(error) = install_result {
-        let classified = classify_install_error(&error);
-        if requires_fresh_release_check(&classified) {
-            guard.finish_check_none();
-        }
-        return Err(classified);
+        tauri::async_runtime::spawn_blocking(move || update.install(bytes))
+            .await
+            .map_err(|join_error| UpdateCommandError::InstallFailed {
+                message: format!("Updater installer task failed: {join_error}"),
+            })?
+            .map_err(classify)
     }
+    .await;
 
-    guard.finish_install();
-    app.request_restart();
-    Ok(())
+    match result {
+        Ok(()) => {
+            guard.finish(None);
+            app.request_restart();
+            Ok(())
+        }
+        // A bad release must not stay installable: only a fresh check may queue one.
+        Err(
+            error @ (UpdateCommandError::SignatureVerification { .. }
+            | UpdateCommandError::InvalidRelease { .. }),
+        ) => {
+            guard.finish(None);
+            Err(error)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]
@@ -606,11 +604,22 @@ mod tests {
             &json!({ "pubkey": "dW50cnVzdGVk", "endpoints": [] })
         )));
         assert!(!is_plugin_configured(Some(&json!({
+            "pubkey": "dW50cnVzdGVk\n",
+            "requireSignedVersion": true,
+            "endpoints": ["https://github.com/g-bastianelli/canopy/releases/latest/download/latest.json"]
+        }))));
+        assert!(!is_plugin_configured(Some(&json!({
             "pubkey": "dW50cnVzdGVk",
+            "endpoints": ["https://github.com/g-bastianelli/canopy/releases/latest/download/latest.json"]
+        }))));
+        assert!(!is_plugin_configured(Some(&json!({
+            "pubkey": "dW50cnVzdGVk",
+            "requireSignedVersion": true,
             "endpoints": ["https://evil.example.com/latest.json"]
         }))));
         assert!(!is_plugin_configured(Some(&json!({
             "pubkey": "dW50cnVzdGVk",
+            "requireSignedVersion": true,
             "endpoints": ["https://github.com/other-owner/canopy/releases/latest/download/latest.json"]
         }))));
         assert!(is_plugin_configured(Some(&valid)));
@@ -620,6 +629,7 @@ mod tests {
     fn runtime_unavailability_checks_dev_and_bundle_before_pubkey() {
         let configured = json!({
             "pubkey": "dW50cnVzdGVk",
+            "requireSignedVersion": true,
             "endpoints": ["https://github.com/g-bastianelli/canopy/releases/latest/download/latest.json"]
         });
         let bundled_exe = Path::new("/Applications/Canopy.app/Contents/MacOS/canopy");
@@ -652,8 +662,28 @@ mod tests {
     }
 
     #[test]
+    fn read_only_location_detects_read_only_volumes() {
+        let writable_bundle_exe = std::env::temp_dir().join("Contents/MacOS/canopy");
+        assert_eq!(read_only_location_reason(&writable_bundle_exe), None);
+        assert_eq!(
+            read_only_location_reason(Path::new("/nonexistent/Canopy.app/Contents/MacOS/canopy")),
+            None
+        );
+        // macOS mounts the sealed system volume read-only, like a DMG.
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            read_only_location_reason(Path::new(
+                "/System/Applications/Calculator.app/Contents/MacOS/Calculator"
+            )),
+            Some(UnavailableReason::ReadOnlyLocation)
+        );
+    }
+
+    #[test]
     fn release_asset_and_redirect_allowlists_enforce_github_releases_boundary()
-    -> Result<(), url::ParseError> {
+    -> Result<(), Box<dyn std::error::Error>> {
+        let is_allowed_release_asset_url =
+            |url: &Url| is_github_release_url(url, ALLOWED_DOWNLOAD_PATH_PREFIX);
         let valid_asset = Url::parse(
             "https://github.com/g-bastianelli/canopy/releases/download/v0.2.0/Canopy.app.tar.gz",
         )?;
@@ -704,16 +734,18 @@ mod tests {
     }
 
     #[test]
-    fn progress_throttles_intermediate_chunks_and_emits_completion() {
+    fn progress_emits_on_percent_change_and_completion() {
         assert!(should_emit_progress(None, 4096, Some(200_000)));
-        assert!(!should_emit_progress(Some(4096), 32_768, Some(200_000)));
+        assert!(!should_emit_progress(Some(2_000), 3_000, Some(200_000)));
+        assert!(should_emit_progress(Some(3_000), 4_000, Some(200_000)));
+        assert!(should_emit_progress(Some(199_000), 200_000, Some(200_000)));
+        assert!(!should_emit_progress(Some(200_000), 200_000, Some(200_000)));
+        assert!(!should_emit_progress(Some(4096), 32_768, None));
         assert!(should_emit_progress(
             Some(4096),
             4096 + PROGRESS_STEP_BYTES,
-            Some(200_000)
+            None
         ));
-        assert!(should_emit_progress(Some(190_000), 200_000, Some(200_000)));
-        assert!(!should_emit_progress(Some(200_000), 200_000, Some(200_000)));
     }
 
     #[test]
@@ -731,12 +763,15 @@ mod tests {
                 store.start_install("0.2.0").err(),
                 Some(UpdateCommandError::CheckInProgress)
             );
-            // Simulate an aborted check without calling finish_*.
+            // Simulate an aborted check that never calls `finish`.
             drop(guard);
         }
 
         let guard = store.start_check()?;
-        guard.finish_check_available("0.2.0".to_owned(), "payload-0.2.0");
+        guard.finish(Some(PendingEntry {
+            version: "0.2.0".to_owned(),
+            item: "payload-0.2.0",
+        }));
 
         assert_eq!(
             store.start_install("0.3.0").err(),
@@ -762,7 +797,7 @@ mod tests {
 
         let (payload, install_guard) = store.start_install("0.2.0")?;
         assert_eq!(payload, "payload-0.2.0");
-        install_guard.finish_install();
+        install_guard.finish(None);
 
         assert_eq!(
             store.start_install("0.2.0").err(),
@@ -775,10 +810,22 @@ mod tests {
 
     #[test]
     fn classify_errors_distinguishes_network_manifest_signature_and_install_failures() {
+        let classify_check_error = |error: &PluginError| {
+            classify_error(error, |message| UpdateCommandError::InvalidRelease {
+                message,
+            })
+        };
+        let classify_install_error = |error: &PluginError| {
+            classify_error(error, |message| UpdateCommandError::InstallFailed {
+                message,
+            })
+        };
         assert_eq!(
-            classify_check_error(&PluginError::Network("timeout".to_owned())),
-            UpdateCommandError::Network {
-                message: "`timeout`".to_owned()
+            classify_install_error(&PluginError::Network(
+                "Download request failed with status: 404 Not Found".to_owned()
+            )),
+            UpdateCommandError::InvalidRelease {
+                message: "`Download request failed with status: 404 Not Found`".to_owned()
             }
         );
         assert_eq!(
@@ -807,6 +854,31 @@ mod tests {
             UpdateCommandError::InstallFailed {
                 message: PluginError::TempDirNotOnSameMountPoint.to_string()
             }
+        );
+    }
+
+    #[test]
+    fn error_message_keeps_the_underlying_cause() {
+        #[derive(Debug)]
+        struct RequestError(std::io::Error);
+        impl std::fmt::Display for RequestError {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("error sending request")
+            }
+        }
+        impl std::error::Error for RequestError {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+
+        let error = RequestError(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "operation timed out",
+        ));
+        assert_eq!(
+            error_message(&error),
+            "error sending request: operation timed out"
         );
     }
 

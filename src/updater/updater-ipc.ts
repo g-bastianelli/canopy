@@ -18,6 +18,7 @@ const DOWNLOAD_PROGRESS_EVENT = "canopy://update-download-progress";
 export const UnavailableReason = Schema.Literals([
 	"unconfigured",
 	"notBundled",
+	"readOnlyLocation",
 ]);
 export type UnavailableReason = typeof UnavailableReason.Type;
 
@@ -99,7 +100,7 @@ function mapInvokeFailure(cause: unknown): UpdaterIpcError {
 			Network: ({ message }) =>
 				new UpdaterIpcError({
 					kind: "network",
-					reason: `Could not reach GitHub Releases (${message}).`,
+					reason: `Could not fetch the update from GitHub Releases (${message}).`,
 				}),
 			InvalidRelease: ({ message }) =>
 				new UpdaterIpcError({

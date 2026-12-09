@@ -15,12 +15,10 @@ export const UpdateBannerModel = UiSchema.TaggedEnum({
 	},
 	Available: {
 		version: Schema.String,
-		currentVersion: Schema.String,
 		notes: Schema.NullOr(Schema.String),
 	},
 	Installing: {
 		version: Schema.String,
-		notes: Schema.NullOr(Schema.String),
 		downloadedBytes: Schema.Finite,
 		totalBytes: Schema.NullOr(Schema.Finite),
 		hidden: Schema.Boolean,
@@ -33,14 +31,12 @@ export const UpdateBannerModel = UiSchema.TaggedEnum({
 	},
 	Unavailable: {
 		reason: UnavailableReason,
-		currentVersion: Schema.String,
 	},
 	CheckFailed: {
 		reason: Schema.String,
 	},
 	InstallFailed: {
 		version: Schema.String,
-		notes: Schema.NullOr(Schema.String),
 		reason: Schema.String,
 		retryMode: InstallRetryMode,
 	},
@@ -50,8 +46,7 @@ export type UpdateBannerModel = typeof UpdateBannerModel.Type;
 export const UpdateBannerMessage = UiSchema.TaggedEnum({
 	ReceivedMenuCheckRequest: {},
 	ClickedInstall: {},
-	ClickedRetryCheck: {},
-	ClickedRetryInstall: {},
+	ClickedRetry: {},
 	ClickedDismiss: {},
 	ReceivedDownloadProgress: {
 		version: Schema.String,
@@ -62,7 +57,6 @@ export const UpdateBannerMessage = UiSchema.TaggedEnum({
 		outcome: UpdateCheckOutcome,
 	},
 	FailedCheckForUpdate: {
-		kind: UpdaterErrorKind,
 		reason: Schema.String,
 	},
 	SucceededInstallUpdate: {
@@ -79,35 +73,40 @@ export type UpdateBannerMessage = typeof UpdateBannerMessage.Type;
 const UNAVAILABLE_MESSAGES: Record<UnavailableReason, string> = {
 	unconfigured: "Automatic updates are not configured in this build.",
 	notBundled: "Updates can only be checked from a packaged Canopy.app bundle.",
+	readOnlyLocation:
+		"Canopy is running from a read-only location such as its disk image. Move it to the Applications folder to install updates.",
 };
 
 export function formatUnavailableMessage(reason: UnavailableReason): string {
 	return UNAVAILABLE_MESSAGES[reason];
 }
 
+// The banner is a live region, so its announced text changes only with the phase.
 export function formatInstallLabel(
 	version: string,
 	downloadedBytes: number,
 	totalBytes: number | null,
 ): string {
-	if (totalBytes !== null && totalBytes > 0) {
-		if (downloadedBytes >= totalBytes) {
-			return `Installing Canopy v${version} and restarting\u2026`;
-		}
-		const percent = Math.min(
-			100,
-			Math.round((downloadedBytes / totalBytes) * 100),
-		);
-		return `Downloading Canopy v${version}\u2026 ${percent}%`;
-	}
-	return `Downloading Canopy v${version}\u2026`;
+	return totalBytes !== null && totalBytes > 0 && downloadedBytes >= totalBytes
+		? `Installing Canopy v${version} and restarting\u2026`
+		: `Downloading Canopy v${version}\u2026`;
 }
 
-export function activeInstallingVersion(
+export function downloadPercent(
+	downloadedBytes: number,
+	totalBytes: number | null,
+): number | null {
+	if (totalBytes === null || totalBytes <= 0 || downloadedBytes >= totalBytes) {
+		return null;
+	}
+	return Math.min(100, Math.round((downloadedBytes / totalBytes) * 100));
+}
+
+export function activeInstall(
 	model: UpdateBannerModel,
-): string | null {
+): Extract<UpdateBannerModel, { readonly _tag: "Installing" }> | null {
 	return UpdateBannerModel.match(model, {
-		Installing: ({ version }) => version,
+		Installing: (installing) => installing,
 		Idle: () => null,
 		Checking: () => null,
 		Available: () => null,
@@ -171,15 +170,15 @@ function outcomeToBannerModel(
 	showQuietOutcomes: boolean,
 ): UpdateBannerModel {
 	return UpdateCheckOutcome.match(outcome, {
-		Available: ({ version, currentVersion, notes }) =>
-			UpdateBannerModel.Available({ version, currentVersion, notes }),
+		Available: ({ version, notes }) =>
+			UpdateBannerModel.Available({ version, notes }),
 		UpToDate: ({ currentVersion }) =>
 			showQuietOutcomes
 				? UpdateBannerModel.UpToDate({ currentVersion })
 				: UpdateBannerModel.Idle(),
-		Unavailable: ({ reason, currentVersion }) =>
+		Unavailable: ({ reason }) =>
 			showQuietOutcomes
-				? UpdateBannerModel.Unavailable({ reason, currentVersion })
+				? UpdateBannerModel.Unavailable({ reason })
 				: UpdateBannerModel.Idle(),
 	});
 }
@@ -225,20 +224,9 @@ export function resolveInstallSuccess(
 	current: UpdateBannerModel,
 	version: string,
 ): UpdateBannerModel {
-	return UpdateBannerModel.match(current, {
-		Installing: (active) =>
-			active.version === version
-				? UpdateBannerModel.Restarting({ version })
-				: current,
-		Idle: () => current,
-		CheckFailed: () => current,
-		Checking: () => current,
-		Available: () => current,
-		Restarting: () => current,
-		UpToDate: () => current,
-		Unavailable: () => current,
-		InstallFailed: () => current,
-	});
+	return activeInstall(current)?.version === version
+		? UpdateBannerModel.Restarting({ version })
+		: current;
 }
 
 export function resolveInstallFailure(
@@ -254,23 +242,11 @@ export function resolveInstallFailure(
 		failure.kind === "signatureVerification" ||
 		failure.kind === "invalidRelease";
 
-	return UpdateBannerModel.match(current, {
-		Installing: (active) =>
-			active.version === failure.version
-				? UpdateBannerModel.InstallFailed({
-						version: failure.version,
-						notes: active.notes,
-						reason: failure.reason,
-						retryMode: requiresFreshCheck ? "check" : "install",
-					})
-				: current,
-		Idle: () => current,
-		CheckFailed: () => current,
-		Checking: () => current,
-		Available: () => current,
-		Restarting: () => current,
-		UpToDate: () => current,
-		Unavailable: () => current,
-		InstallFailed: () => current,
-	});
+	return activeInstall(current)?.version === failure.version
+		? UpdateBannerModel.InstallFailed({
+				version: failure.version,
+				reason: failure.reason,
+				retryMode: requiresFreshCheck ? "check" : "install",
+			})
+		: current;
 }

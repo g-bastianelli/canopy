@@ -2,9 +2,10 @@ import { Effect, Layer, Schema, Stream } from "effect";
 import { Command, Component, Subscription, View } from "effect/ui";
 import { Html } from "effect/ui/html";
 import {
-	activeInstallingVersion,
+	activeInstall,
 	decideDismiss,
 	decideMenuCheck,
+	downloadPercent,
 	formatInstallLabel,
 	formatUnavailableMessage,
 	resolveCheckFailure,
@@ -31,8 +32,8 @@ export class CheckForUpdate extends Command.Service<CheckForUpdate>()(
 					Effect.match({
 						onSuccess: (outcome) =>
 							UpdateBannerMessage.SucceededCheckForUpdate({ outcome }),
-						onFailure: ({ kind, reason }) =>
-							UpdateBannerMessage.FailedCheckForUpdate({ kind, reason }),
+						onFailure: ({ reason }) =>
+							UpdateBannerMessage.FailedCheckForUpdate({ reason }),
 					}),
 				);
 		}),
@@ -107,11 +108,7 @@ function statusNotice(h: Html.H<UpdateBannerMessage>, text: string) {
 		);
 }
 
-function errorNotice(
-	h: Html.H<UpdateBannerMessage>,
-	text: string,
-	retryMessage: UpdateBannerMessage,
-) {
+function errorNotice(h: Html.H<UpdateBannerMessage>, text: string) {
 	return h.aside
 		.class("update-banner", "update-banner-error")
 		.attr("role", "alert")
@@ -123,7 +120,7 @@ function errorNotice(
 					h.button
 						.attr("type", "button")
 						.class("update-button", "update-button-primary")
-						.on("click", retryMessage)
+						.on("click", UpdateBannerMessage.ClickedRetry())
 						.children("Retry"),
 					dismissButton(h),
 				),
@@ -161,18 +158,20 @@ function renderBanner(
 							dismissButton(h, "Later"),
 						),
 				),
-		Installing: ({ version, downloadedBytes, totalBytes, hidden }) =>
-			hidden
+		Installing: ({ version, downloadedBytes, totalBytes, hidden }) => {
+			const percent = downloadPercent(downloadedBytes, totalBytes);
+			return hidden
 				? View.text("")
 				: h.aside
 						.class("update-banner", "update-banner-accent")
 						.attrs({ role: "status", "aria-live": "polite" })
 						.children(
-							h.span
-								.class("update-banner-copy")
-								.children(
-									formatInstallLabel(version, downloadedBytes, totalBytes),
-								),
+							h.span.class("update-banner-copy").children(
+								formatInstallLabel(version, downloadedBytes, totalBytes),
+								// Screen readers get the value from the labelled <progress> instead.
+								percent !== null &&
+									h.span.attr("aria-hidden", "true").children(` ${percent}%`),
+							),
 							h.div.class("update-banner-actions").children(
 								totalBytes !== null &&
 									totalBytes > 0 &&
@@ -183,7 +182,8 @@ function renderBanner(
 									}),
 								dismissButton(h),
 							),
-						),
+						);
+		},
 		Restarting: ({ version }) =>
 			h.aside
 				.class("update-banner", "update-banner-accent")
@@ -200,19 +200,9 @@ function renderBanner(
 		Unavailable: ({ reason }) =>
 			statusNotice(h, formatUnavailableMessage(reason)),
 		CheckFailed: ({ reason }) =>
-			errorNotice(
-				h,
-				`Update check failed: ${reason}`,
-				UpdateBannerMessage.ClickedRetryCheck(),
-			),
-		InstallFailed: ({ version, reason, retryMode }) =>
-			errorNotice(
-				h,
-				`Could not install Canopy v${version}: ${reason}`,
-				retryMode === "check"
-					? UpdateBannerMessage.ClickedRetryCheck()
-					: UpdateBannerMessage.ClickedRetryInstall(),
-			),
+			errorNotice(h, `Update check failed: ${reason}`),
+		InstallFailed: ({ version, reason }) =>
+			errorNotice(h, `Could not install Canopy v${version}: ${reason}`),
 	});
 }
 
@@ -232,18 +222,25 @@ export const UpdateBannerNoDeps = Html.component({
 				? $.set(next.model).run(CheckForUpdate.make({}))
 				: $.set(next.model);
 		},
-		ClickedRetryCheck: ($) =>
+		ClickedRetry: ($) =>
 			UpdateBannerModel.match($.model, {
 				CheckFailed: () =>
 					$.set(UpdateBannerModel.Checking({ visible: true })).run(
 						CheckForUpdate.make({}),
 					),
-				InstallFailed: ({ retryMode }) =>
+				InstallFailed: ({ version, retryMode }) =>
 					retryMode === "check"
 						? $.set(UpdateBannerModel.Checking({ visible: true })).run(
 								CheckForUpdate.make({}),
 							)
-						: $.model,
+						: $.set(
+								UpdateBannerModel.Installing({
+									version,
+									downloadedBytes: 0,
+									totalBytes: null,
+									hidden: false,
+								}),
+							).run(InstallUpdate.make({ version })),
 				Idle: () => $.model,
 				Checking: () => $.model,
 				Available: () => $.model,
@@ -254,11 +251,10 @@ export const UpdateBannerNoDeps = Html.component({
 			}),
 		ClickedInstall: ($) =>
 			UpdateBannerModel.match($.model, {
-				Available: ({ version, notes }) =>
+				Available: ({ version }) =>
 					$.set(
 						UpdateBannerModel.Installing({
 							version,
-							notes,
 							downloadedBytes: 0,
 							totalBytes: null,
 							hidden: false,
@@ -273,51 +269,19 @@ export const UpdateBannerNoDeps = Html.component({
 				CheckFailed: () => $.model,
 				InstallFailed: () => $.model,
 			}),
-		ClickedRetryInstall: ($) =>
-			UpdateBannerModel.match($.model, {
-				InstallFailed: ({ version, notes, retryMode }) =>
-					retryMode === "install"
-						? $.set(
-								UpdateBannerModel.Installing({
-									version,
-									notes,
-									downloadedBytes: 0,
-									totalBytes: null,
-									hidden: false,
-								}),
-							).run(InstallUpdate.make({ version }))
-						: $.model,
-				Idle: () => $.model,
-				Checking: () => $.model,
-				Available: () => $.model,
-				Installing: () => $.model,
-				Restarting: () => $.model,
-				UpToDate: () => $.model,
-				Unavailable: () => $.model,
-				CheckFailed: () => $.model,
-			}),
 		ClickedDismiss: ($) => $.set(decideDismiss($.model)),
-		ReceivedDownloadProgress: ($, { version, downloadedBytes, totalBytes }) =>
-			UpdateBannerModel.match($.model, {
-				Installing: (current) =>
-					current.version === version
-						? $.set(
-								UpdateBannerModel.Installing({
-									...current,
-									downloadedBytes,
-									totalBytes,
-								}),
-							)
-						: $.model,
-				Idle: () => $.model,
-				Checking: () => $.model,
-				Available: () => $.model,
-				Restarting: () => $.model,
-				UpToDate: () => $.model,
-				Unavailable: () => $.model,
-				CheckFailed: () => $.model,
-				InstallFailed: () => $.model,
-			}),
+		ReceivedDownloadProgress: ($, { version, downloadedBytes, totalBytes }) => {
+			const active = activeInstall($.model);
+			return active?.version === version
+				? $.set(
+						UpdateBannerModel.Installing({
+							...active,
+							downloadedBytes,
+							totalBytes,
+						}),
+					)
+				: $.model;
+		},
 		SucceededCheckForUpdate: ($, { outcome }) =>
 			$.set(resolveCheckOutcome($.model, outcome)),
 		FailedCheckForUpdate: ($, { reason }) =>
@@ -328,13 +292,13 @@ export const UpdateBannerNoDeps = Html.component({
 			$.set(resolveInstallFailure($.model, failure)),
 	},
 	subscriptions: ({ model }) => {
-		const installingVersion = activeInstallingVersion(model);
+		const installing = activeInstall(model);
 		return [
 			Subscription.make("menu-check", menuCheckStream),
-			installingVersion !== null &&
+			installing !== null &&
 				Subscription.make(
 					"download-progress",
-					installingVersion,
+					installing.version,
 					downloadProgressStream,
 				),
 		];

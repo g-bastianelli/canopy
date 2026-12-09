@@ -7,7 +7,12 @@ import {
 	InstallUpdate,
 	UpdateBannerNoDeps,
 } from "./update-banner";
-import { UpdateBannerMessage, UpdateBannerModel } from "./update-banner-model";
+import {
+	downloadPercent,
+	formatInstallLabel,
+	UpdateBannerMessage,
+	UpdateBannerModel,
+} from "./update-banner-model";
 import { AppUpdater, UpdateCheckOutcome, UpdaterIpcError } from "./updater-ipc";
 
 describe("UpdateBanner Story", () => {
@@ -29,7 +34,6 @@ describe("UpdateBanner Story", () => {
 
 				s.given(UpdateBannerModel.Checking({ visible: false })).send(
 					UpdateBannerMessage.FailedCheckForUpdate({
-						kind: "network",
 						reason: "Offline",
 					}),
 				);
@@ -49,7 +53,6 @@ describe("UpdateBanner Story", () => {
 				expect(s.model).toEqual(UpdateBannerModel.Checking({ visible: true }));
 				expect(s.pending.length).toBe(1);
 
-				// Dismissing hides the check without losing the running state or issuing a duplicate command on re-open.
 				s.keepPending(CheckForUpdate).send(
 					UpdateBannerMessage.ClickedDismiss(),
 				);
@@ -81,7 +84,6 @@ describe("UpdateBanner Story", () => {
 				s.resolve(
 					CheckForUpdate,
 					UpdateBannerMessage.FailedCheckForUpdate({
-						kind: "busy",
 						reason: "An update check is already running.",
 					}),
 				);
@@ -92,7 +94,6 @@ describe("UpdateBanner Story", () => {
 					.resolve(
 						CheckForUpdate,
 						UpdateBannerMessage.FailedCheckForUpdate({
-							kind: "busy",
 							reason: "An update installation is already running.",
 						}),
 					);
@@ -110,7 +111,6 @@ describe("UpdateBanner Story", () => {
 					s.given(
 						UpdateBannerModel.Available({
 							version: "0.2.0",
-							currentVersion: "0.1.0",
 							notes: null,
 						}),
 					)
@@ -127,14 +127,13 @@ describe("UpdateBanner Story", () => {
 					expect(s.model).toEqual(
 						UpdateBannerModel.InstallFailed({
 							version: "0.2.0",
-							notes: null,
 							reason: `Failure (${kind})`,
 							retryMode: "check",
 						}),
 					);
 
-					// Retry runs CheckForUpdate to fetch fresh release metadata while keeping install-failure copy.
-					s.send(UpdateBannerMessage.ClickedRetryCheck())
+					// The queued release is no longer trusted, so Retry re-checks instead of reinstalling.
+					s.send(UpdateBannerMessage.ClickedRetry())
 						.expectExact(CheckForUpdate)
 						.resolve(
 							CheckForUpdate,
@@ -173,12 +172,10 @@ describe("UpdateBanner Story", () => {
 					'download-progress:"0.2.0"',
 				]);
 
-				// Dismissing during download hides the banner but keeps Installing state and progress subscription active.
 				s.keepPending(InstallUpdate).send(UpdateBannerMessage.ClickedDismiss());
 				expect(s.model).toEqual(
 					UpdateBannerModel.Installing({
 						version: "0.2.0",
-						notes: "Signed auto-updates",
 						downloadedBytes: 0,
 						totalBytes: null,
 						hidden: true,
@@ -189,7 +186,6 @@ describe("UpdateBanner Story", () => {
 					'download-progress:"0.2.0"',
 				]);
 
-				// Progress continues updating while hidden.
 				s.keepPending(InstallUpdate).send(
 					UpdateBannerMessage.ReceivedDownloadProgress({
 						version: "0.2.0",
@@ -200,21 +196,18 @@ describe("UpdateBanner Story", () => {
 				expect(s.model).toEqual(
 					UpdateBannerModel.Installing({
 						version: "0.2.0",
-						notes: "Signed auto-updates",
 						downloadedBytes: 50,
 						totalBytes: 100,
 						hidden: true,
 					}),
 				);
 
-				// Clicking Check for Updates in the menu reveals the live download without starting a new command.
 				s.keepPending(InstallUpdate).send(
 					UpdateBannerMessage.ReceivedMenuCheckRequest(),
 				);
 				expect(s.model).toEqual(
 					UpdateBannerModel.Installing({
 						version: "0.2.0",
-						notes: "Signed auto-updates",
 						downloadedBytes: 50,
 						totalBytes: 100,
 						hidden: false,
@@ -233,13 +226,12 @@ describe("UpdateBanner Story", () => {
 				expect(s.model).toEqual(
 					UpdateBannerModel.InstallFailed({
 						version: "0.2.0",
-						notes: "Signed auto-updates",
 						reason: "Read timed out",
 						retryMode: "install",
 					}),
 				);
 
-				s.send(UpdateBannerMessage.ClickedRetryInstall())
+				s.send(UpdateBannerMessage.ClickedRetry())
 					.expectExact(InstallUpdate)
 					.resolve(
 						InstallUpdate,
@@ -250,6 +242,23 @@ describe("UpdateBanner Story", () => {
 				);
 			}),
 	);
+});
+
+describe("install progress copy", () => {
+	it("keeps the announced label fixed while only the hidden percent moves", () => {
+		expect(formatInstallLabel("0.2.0", 10, 100)).toBe(
+			"Downloading Canopy v0.2.0\u2026",
+		);
+		expect(formatInstallLabel("0.2.0", 90, 100)).toBe(
+			"Downloading Canopy v0.2.0\u2026",
+		);
+		expect(formatInstallLabel("0.2.0", 100, 100)).toBe(
+			"Installing Canopy v0.2.0 and restarting\u2026",
+		);
+		expect(downloadPercent(37, 100)).toBe(37);
+		expect(downloadPercent(37, null)).toBeNull();
+		expect(downloadPercent(100, 100)).toBeNull();
+	});
 });
 
 describe("UpdateBanner Scene", () => {
