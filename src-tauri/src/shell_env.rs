@@ -15,7 +15,7 @@ use ts_rs::TS;
 const DEFAULT_SHELL: &str = "/bin/zsh";
 const LOG_FILE_NAME: &str = "canopy.log";
 const MAX_PROBE_WINDOW_BYTES: usize = 128 * 1024;
-const MAX_PROBE_PATH_BYTES: usize = 1024 * 1024;
+const MAX_PROBE_PATH_BYTES: usize = 256 * 1024;
 const MAX_CHUNKS_PER_POLL: usize = 8;
 const POST_EXIT_DRAIN_CAP: Duration = Duration::from_millis(50);
 const PATH_START_MARKER: &[u8] = b"__CANOPY_PATH_START__";
@@ -93,7 +93,11 @@ impl ShellEnv {
         timeout: Duration,
     ) -> Self {
         if let Some(login_path) = probe_login_shell_path(shell, timeout) {
-            return Self::from_path(login_path, PathSource::LoginShell);
+            let (env, env_too_large) =
+                Self::resolve_with_source(login_path, PathSource::LoginShell);
+            if !env_too_large {
+                return env;
+            }
         }
 
         let fallback = inherited_path.unwrap_or_default();
@@ -101,16 +105,24 @@ impl ShellEnv {
     }
 
     pub(crate) fn from_path(path: OsString, path_source: PathSource) -> Self {
+        Self::resolve_with_source(path, path_source).0
+    }
+
+    fn resolve_with_source(path: OsString, path_source: PathSource) -> (Self, bool) {
+        let (git, env_too_large) = resolve_git(&path);
         let executables = ResolvedExecutables {
-            git: resolve_git(&path),
+            git,
             gh: resolve_binary(&path, ExecutableKind::Gh.binary_name()),
             paradev: resolve_binary(&path, ExecutableKind::Paradev.binary_name()),
         };
-        Self {
-            path,
-            path_source,
-            executables,
-        }
+        (
+            Self {
+                path,
+                path_source,
+                executables,
+            },
+            env_too_large,
+        )
     }
 
     #[cfg(test)]
@@ -216,7 +228,7 @@ fn run_shell_probe(shell: &Path, args: &[&str], timeout: Duration) -> Option<OsS
         .and_then(|(marked_path, _)| marked_path)
 }
 
-fn extract_marked_path_bytes(stdout: &[u8]) -> Option<Vec<u8>> {
+fn extract_marked_path_frame(stdout: &[u8]) -> Option<(Vec<u8>, usize)> {
     let start_idx = stdout
         .windows(PATH_START_MARKER.len())
         .rposition(|window| window == PATH_START_MARKER)?;
@@ -225,24 +237,37 @@ fn extract_marked_path_bytes(stdout: &[u8]) -> Option<Vec<u8>> {
     let end_rel = tail
         .windows(PATH_END_MARKER.len())
         .position(|window| window == PATH_END_MARKER)?;
+    let frame_end = value_start + end_rel + PATH_END_MARKER.len();
     let raw_path = tail.get(..end_rel)?;
     if raw_path.is_empty() {
-        return None;
+        return Some((Vec::new(), frame_end));
     }
-    Some(raw_path.to_vec())
+    Some((raw_path.to_vec(), frame_end))
 }
 
-fn resolve_git(path_env: &OsStr) -> Option<PathBuf> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GitValidation {
+    Valid,
+    Invalid,
+    EnvTooLarge,
+}
+
+fn resolve_git(path_env: &OsStr) -> (Option<PathBuf>, bool) {
     for dir in std::env::split_paths(path_env) {
         if dir.as_os_str().is_empty() {
             continue;
         }
         let candidate = absolutize_path(dir.join(ExecutableKind::Git.binary_name()));
-        if is_executable_file(&candidate) && validate_git_binary(&candidate, path_env) {
-            return Some(candidate);
+        if !is_executable_file(&candidate) {
+            continue;
+        }
+        match validate_git_binary(&candidate, path_env) {
+            GitValidation::Valid => return (Some(candidate), false),
+            GitValidation::EnvTooLarge => return (None, true),
+            GitValidation::Invalid => {}
         }
     }
-    None
+    (None, false)
 }
 
 fn resolve_binary(path_env: &OsStr, binary_name: &str) -> Option<PathBuf> {
@@ -272,21 +297,41 @@ fn is_executable_file(path: &Path) -> bool {
     metadata.is_file() && (metadata.permissions().mode() & 0o111) != 0
 }
 
-fn validate_git_binary(candidate: &Path, path_env: &OsStr) -> bool {
+fn validate_git_binary(candidate: &Path, path_env: &OsStr) -> GitValidation {
     let mut command = Command::new(candidate);
     command
         .arg("--version")
         .env("PATH", path_env)
         .env("GIT_TERMINAL_PROMPT", "0");
 
-    run_command_with_timeout(&mut command, GIT_VERSION_TIMEOUT, false)
-        .is_some_and(|(_, exited_ok)| exited_ok)
+    match run_command_with_timeout_raw(&mut command, GIT_VERSION_TIMEOUT, false) {
+        CommandTimeoutOutcome::Exited {
+            exited_ok: true, ..
+        } => GitValidation::Valid,
+        CommandTimeoutOutcome::SpawnFailed(io::ErrorKind::ArgumentListTooLong) => {
+            GitValidation::EnvTooLarge
+        }
+        CommandTimeoutOutcome::Exited {
+            exited_ok: false, ..
+        }
+        | CommandTimeoutOutcome::SpawnFailed(_)
+        | CommandTimeoutOutcome::TimedOut => GitValidation::Invalid,
+    }
 }
 
 fn set_nonblocking<Fd: std::os::fd::AsFd>(fd: &Fd) {
     if let Ok(flags) = fcntl_getfl(fd) {
         let _ = fcntl_setfl(fd, flags | OFlags::NONBLOCK);
     }
+}
+
+enum CommandTimeoutOutcome {
+    Exited {
+        marked_path: Option<OsString>,
+        exited_ok: bool,
+    },
+    SpawnFailed(io::ErrorKind),
+    TimedOut,
 }
 
 #[derive(Default)]
@@ -310,17 +355,28 @@ impl ProbeStdoutCollector {
             return;
         }
         self.window.extend_from_slice(bytes);
-        if self.window.len() > MAX_PROBE_WINDOW_BYTES {
+        if self.window.len() > MAX_PROBE_WINDOW_BYTES
+            || self
+                .window
+                .windows(PATH_END_MARKER.len())
+                .any(|window| window == PATH_END_MARKER)
+        {
             self.compact();
         }
     }
 
     fn compact(&mut self) {
-        if let Some(found) = extract_marked_path_bytes(&self.window) {
-            self.last_captured = Some(found);
+        if let Some((found, frame_end)) = extract_marked_path_frame(&self.window) {
+            if !found.is_empty() {
+                self.last_captured = Some(found);
+            }
+            self.window.drain(..frame_end);
         }
-        // Discard output before an unclosed start marker so banners cannot push
-        // a large PATH out of the window, while still bounding malformed input.
+        if self.window.len() <= MAX_PROBE_WINDOW_BYTES {
+            return;
+        }
+        // Discard banner bytes before an unclosed start marker so banners cannot
+        // push an in-progress PATH out of the window.
         let unclosed_start = self
             .window
             .windows(PATH_START_MARKER.len())
@@ -336,12 +392,18 @@ impl ProbeStdoutCollector {
         }
     }
 
-    fn finish(self) -> Option<OsString> {
+    fn finish(mut self) -> Option<OsString> {
         if !self.capture_markers {
             return None;
         }
-        extract_marked_path_bytes(&self.window)
-            .or(self.last_captured)
+        if let Some((found, _)) = extract_marked_path_frame(&self.window)
+            && !found.is_empty()
+        {
+            return Some(OsString::from_vec(found));
+        }
+        self.last_captured
+            .take()
+            .filter(|bytes| !bytes.is_empty())
             .map(OsString::from_vec)
     }
 }
@@ -389,12 +451,29 @@ fn run_command_with_timeout(
     timeout: Duration,
     capture_markers: bool,
 ) -> Option<(Option<OsString>, bool)> {
-    let mut child = command
+    match run_command_with_timeout_raw(command, timeout, capture_markers) {
+        CommandTimeoutOutcome::Exited {
+            marked_path,
+            exited_ok,
+        } => Some((marked_path, exited_ok)),
+        CommandTimeoutOutcome::SpawnFailed(_) | CommandTimeoutOutcome::TimedOut => None,
+    }
+}
+
+fn run_command_with_timeout_raw(
+    command: &mut Command,
+    timeout: Duration,
+    capture_markers: bool,
+) -> CommandTimeoutOutcome {
+    let mut child = match command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .ok()?;
+    {
+        Ok(child) => child,
+        Err(error) => return CommandTimeoutOutcome::SpawnFailed(error.kind()),
+    };
 
     let mut stdout_pipe = child.stdout.take();
     let mut stderr_pipe = child.stderr.take();
@@ -429,7 +508,11 @@ fn run_command_with_timeout(
                 break None;
             }
         }
-    }?;
+    };
+
+    let Some(exit_status) = exit_status else {
+        return CommandTimeoutOutcome::TimedOut;
+    };
 
     // Drain any buffered bytes left after a successful exit using a short,
     // bounded budget so nonblocking reads complete even near the poll deadline.
@@ -443,7 +526,10 @@ fn run_command_with_timeout(
         }
     }
 
-    Some((collector.finish(), exit_status.success()))
+    CommandTimeoutOutcome::Exited {
+        marked_path: collector.finish(),
+        exited_ok: exit_status.success(),
+    }
 }
 
 #[cfg(test)]
@@ -630,8 +716,49 @@ done
         collector.push(&large_path);
         collector.push(b"__CANOPY_PATH_END__");
         collector.push(&noise);
+        // Completed frame is drained immediately so trailing noise stays bounded.
+        assert!(collector.window.len() <= MAX_PROBE_WINDOW_BYTES);
         let expected = String::from_utf8(large_path).expect("ascii");
         assert_eq!(collector.finish(), Some(OsString::from(expected)));
+    }
+
+    #[test]
+    fn falls_back_when_login_shell_path_triggers_e2big() {
+        let temp = TempDir::new().expect("temp dir");
+        let fallback_bin = temp.path().join("fallback-bin");
+        let huge_bin = temp.path().join("huge-bin");
+        fs::create_dir_all(&fallback_bin).expect("create fallback bin");
+        fs::create_dir_all(&huge_bin).expect("create huge bin");
+        let fallback_git = write_executable(&fallback_bin, "git", "#!/bin/sh\nexit 0\n");
+        let _huge_git = write_executable(&huge_bin, "git", "#!/bin/sh\nexit 0\n");
+
+        // Build a shell that returns a >1 MiB PATH so spawning git with it hits E2BIG.
+        let padding_segment = format!("{}/pad", temp.path().display());
+        let pad_count = (1_100_000 / padding_segment.len()) + 1;
+        let padding = std::iter::repeat_n(padding_segment.as_str(), pad_count)
+            .collect::<Vec<_>>()
+            .join(":");
+        let path_file = temp.path().join("huge-path.txt");
+        fs::write(&path_file, format!("{}:{padding}", huge_bin.display()))
+            .expect("write huge path");
+
+        let shell_script = format!(
+            "#!/bin/sh\nprintf '__CANOPY_PATH_START__'\ncat \"{}\"\nprintf '__CANOPY_PATH_END__'\n",
+            path_file.display()
+        );
+        let fake_shell = write_executable(temp.path(), "huge-shell", &shell_script);
+
+        let env = ShellEnv::detect_with_shell(
+            &fake_shell,
+            Some(fallback_bin.as_os_str().to_os_string()),
+            Duration::from_secs(2),
+        );
+
+        assert_eq!(env.path_source(), PathSource::InheritedFallback);
+        assert_eq!(
+            env.executable(ExecutableKind::Git),
+            Some(fallback_git.as_path())
+        );
     }
 
     #[test]
