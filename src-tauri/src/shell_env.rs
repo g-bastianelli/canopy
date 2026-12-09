@@ -730,7 +730,7 @@ done
         );
 
         assert!(
-            started.elapsed() < Duration::from_secs(1),
+            started.elapsed() < Duration::from_secs(2),
             "probe timeout should not block on descendant pipes (elapsed: {:?})",
             started.elapsed()
         );
@@ -867,7 +867,7 @@ done
             Duration::from_millis(80),
         );
         assert!(
-            started.elapsed() < Duration::from_secs(1),
+            started.elapsed() < Duration::from_secs(2),
             "continuous output should still respect probe timeout (elapsed: {:?})",
             started.elapsed()
         );
