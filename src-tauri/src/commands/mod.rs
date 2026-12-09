@@ -19,12 +19,15 @@ enum RunnerSlotState {
 
 struct RunnerSlotInner {
     state: RunnerSlotState,
+    #[cfg(test)]
     pending_waiters: usize,
 }
 
 struct RunnerSlot {
     inner: Mutex<RunnerSlotInner>,
     ready: Condvar,
+    #[cfg(test)]
+    waiter_registered: Condvar,
 }
 
 impl RunnerSlot {
@@ -32,9 +35,12 @@ impl RunnerSlot {
         Self {
             inner: Mutex::new(RunnerSlotInner {
                 state: RunnerSlotState::Pending,
+                #[cfg(test)]
                 pending_waiters: 0,
             }),
             ready: Condvar::new(),
+            #[cfg(test)]
+            waiter_registered: Condvar::new(),
         }
     }
 
@@ -61,14 +67,16 @@ impl RunnerSlot {
 
     fn wait(&self) -> Result<Arc<ProcessRunner>, CommandError> {
         let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        #[cfg(test)]
         let mut counted_pending = false;
         let outcome = loop {
             match &guard.state {
                 RunnerSlotState::Pending => {
+                    #[cfg(test)]
                     if !counted_pending {
                         guard.pending_waiters += 1;
                         counted_pending = true;
-                        self.ready.notify_all();
+                        self.waiter_registered.notify_all();
                     }
                     guard = self
                         .ready
@@ -79,6 +87,7 @@ impl RunnerSlot {
                 RunnerSlotState::Failed(message) => break Err(CommandError::internal(message)),
             }
         };
+        #[cfg(test)]
         if counted_pending {
             guard.pending_waiters = guard.pending_waiters.saturating_sub(1);
         }
@@ -95,7 +104,7 @@ impl RunnerSlot {
                 return false;
             }
             let (next_guard, _) = self
-                .ready
+                .waiter_registered
                 .wait_timeout(guard, remaining)
                 .unwrap_or_else(PoisonError::into_inner);
             guard = next_guard;
