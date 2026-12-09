@@ -1,0 +1,325 @@
+{
+	"schemaVersion": 2,
+	"generatedAt": "2026-12-09T17:32:00Z",
+	"title": "Design System: Canopy",
+	"extensions": {
+		"colorMeta": {
+			"mint-accent": {
+				"role": "primary",
+				"displayName": "Mint Accent",
+				"canonical": "#79e6ac",
+				"tonalRamp": [
+					"#081e1e",
+					"#0f3829",
+					"#195a3f",
+					"#29825b",
+					"#44ad7c",
+					"#79e6ac",
+					"#aeeec9",
+					"#dcf9e7"
+				]
+			},
+			"deep-pine-ink": {
+				"role": "primary",
+				"displayName": "Deep Pine Ink",
+				"canonical": "#081e1e",
+				"tonalRamp": [
+					"#041010",
+					"#081e1e",
+					"#103230",
+					"#1b4844",
+					"#2b625c",
+					"#428079",
+					"#7bb0aa",
+					"#cde6e3"
+				]
+			},
+			"pine-canvas": {
+				"role": "neutral",
+				"displayName": "Pine Canvas",
+				"canonical": "#0f1b18",
+				"tonalRamp": [
+					"#08100e",
+					"#0f1b18",
+					"#162620",
+					"#1f342d",
+					"#2e473d",
+					"#4c695d",
+					"#839e92",
+					"#d3e2da"
+				]
+			},
+			"pine-surface": {
+				"role": "neutral",
+				"displayName": "Pine Surface",
+				"canonical": "#162620",
+				"tonalRamp": [
+					"#0a1310",
+					"#13221d",
+					"#162620",
+					"#1f342d",
+					"#2e473d",
+					"#4c695d",
+					"#839e92",
+					"#d3e2da"
+				]
+			},
+			"pine-white": {
+				"role": "neutral",
+				"displayName": "Pine White",
+				"canonical": "#edf5ef",
+				"tonalRamp": [
+					"#151c18",
+					"#27332c",
+					"#425249",
+					"#6c8578",
+					"#9eb5a8",
+					"#c4d6cc",
+					"#edf5ef",
+					"#f7fbf8"
+				]
+			},
+			"amber-warning": {
+				"role": "semantic",
+				"displayName": "Amber Warning",
+				"canonical": "#f2c96b",
+				"tonalRamp": [
+					"#241a06",
+					"#42300b",
+					"#6a4e13",
+					"#97711d",
+					"#c79b2f",
+					"#f2c96b",
+					"#f7dc9b",
+					"#fcf1d4"
+				]
+			},
+			"coral-danger": {
+				"role": "semantic",
+				"displayName": "Coral Danger",
+				"canonical": "#f28b82",
+				"tonalRamp": [
+					"#260a08",
+					"#471411",
+					"#70211c",
+					"#9e322b",
+					"#cc534b",
+					"#f28b82",
+					"#f7b5af",
+					"#fde3e0"
+				]
+			},
+			"sky-info": {
+				"role": "semantic",
+				"displayName": "Sky Info",
+				"canonical": "#6ec6f5",
+				"tonalRamp": [
+					"#081d29",
+					"#103449",
+					"#1b5272",
+					"#28749e",
+					"#429bc9",
+					"#6ec6f5",
+					"#a4dbf9",
+					"#dcf1fd"
+				]
+			},
+			"iris-merged": {
+				"role": "semantic",
+				"displayName": "Iris Merged",
+				"canonical": "#c49bff",
+				"tonalRamp": [
+					"#1a0f2b",
+					"#301c4e",
+					"#4c2c7a",
+					"#6d40aa",
+					"#9468d6",
+					"#c49bff",
+					"#dbc2ff",
+					"#f1e8ff"
+				]
+			}
+		},
+		"typographyMeta": {
+			"title": {
+				"displayName": "Title",
+				"purpose": "Startup screen and empty-repository headings."
+			},
+			"heading": {
+				"displayName": "Heading",
+				"purpose": "Commit detail headers and modal dialog titles."
+			},
+			"body": {
+				"displayName": "Body",
+				"purpose": "Dialog copy, error details, and banner messages."
+			},
+			"row": {
+				"displayName": "Row",
+				"purpose": "Graph commit rows, authors, and changed file paths."
+			},
+			"label": {
+				"displayName": "Label",
+				"purpose": "Sticky column headers and side-panel section captions."
+			},
+			"mono": {
+				"displayName": "Monospace",
+				"purpose": "Commit SHAs, diffs, conflict panes, and terminal git commands."
+			}
+		},
+		"shadows": [
+			{
+				"name": "shadow-popover",
+				"value": "0 8px 24px rgba(0, 0, 0, 0.42)",
+				"purpose": "Context menus, ref overflow popovers, and update banners."
+			},
+			{
+				"name": "shadow-dialog",
+				"value": "0 20px 48px rgba(0, 0, 0, 0.58)",
+				"purpose": "Modal and destructive confirmation dialogs."
+			}
+		],
+		"motion": [
+			{
+				"name": "duration-fast",
+				"value": "120ms",
+				"purpose": "Hover, active, and button state transitions."
+			},
+			{
+				"name": "duration-standard",
+				"value": "180ms",
+				"purpose": "Banner reveal, tab switch, and panel transitions."
+			},
+			{
+				"name": "ease-standard",
+				"value": "cubic-bezier(0.2, 0, 0, 1)",
+				"purpose": "Default deceleration curve for UI state changes."
+			}
+		],
+		"breakpoints": [
+			{
+				"name": "window-min",
+				"value": "900px"
+			},
+			{
+				"name": "window-default",
+				"value": "1280px"
+			}
+		]
+	},
+	"components": [
+		{
+			"name": "Primary Button",
+			"kind": "button",
+			"refersTo": "button-primary",
+			"description": "Primary workbench actions such as Commit, Push, and Install and restart.",
+			"html": "<button type=\"button\" class=\"ds-btn-primary\">Commit changes</button>",
+			"css": ".ds-btn-primary { height: 26px; padding: 0 12px; border: 1px solid var(--color-accent, #79e6ac); border-radius: var(--radius-sm, 4px); background: var(--color-accent, #79e6ac); color: var(--color-on-accent, #081e1e); font: 650 12px/1 var(--font-ui, system-ui); cursor: pointer; transition: background-color 120ms cubic-bezier(0.2, 0, 0, 1); } .ds-btn-primary:hover { background: var(--color-accent-hover, #94eebc); } .ds-btn-primary:active { background: var(--color-accent-active, #5fd698); } .ds-btn-primary:focus-visible { outline: 2px solid var(--color-accent, #79e6ac); outline-offset: 2px; }"
+		},
+		{
+			"name": "Danger Button",
+			"kind": "button",
+			"refersTo": "button-danger",
+			"description": "Destructive actions such as Abort, Discard, and Delete branch.",
+			"html": "<button type=\"button\" class=\"ds-btn-danger\">Delete branch</button>",
+			"css": ".ds-btn-danger { height: 26px; padding: 0 12px; border: 1px solid color-mix(in srgb, var(--color-danger, #f28b82) 60%, transparent); border-radius: var(--radius-sm, 4px); background: color-mix(in srgb, var(--color-danger, #f28b82) 16%, var(--color-surface, #162620)); color: var(--color-danger, #f28b82); font: 600 12px/1 var(--font-ui, system-ui); cursor: pointer; } .ds-btn-danger:hover { background: color-mix(in srgb, var(--color-danger, #f28b82) 26%, var(--color-surface, #162620)); } .ds-btn-danger:focus-visible { outline: 2px solid var(--color-accent, #79e6ac); outline-offset: 2px; }"
+		},
+		{
+			"name": "Repository Tab",
+			"kind": "nav",
+			"refersTo": "tab-active",
+			"description": "Open repository tab inside the 38px macOS titlebar strip.",
+			"html": "<div class=\"ds-tabs\"><button type=\"button\" class=\"ds-tab ds-tab-active\"><span class=\"ds-tab-dot\"></span>notom-platform</button><button type=\"button\" class=\"ds-tab\">canopy</button></div>",
+			"css": ".ds-tabs { display: flex; gap: 4px; padding: 5px 8px; background: var(--color-chrome, #13221d); } .ds-tab { height: 28px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border-radius: var(--radius-md, 6px); border: 1px solid transparent; background: transparent; color: var(--color-text-muted, #9eb5a8); font: 500 12px/1 var(--font-ui, system-ui); cursor: pointer; } .ds-tab:hover { background: var(--color-surface-hover, rgba(237, 245, 239, 0.05)); color: var(--color-text, #edf5ef); } .ds-tab-active { background: var(--color-canvas, #0f1b18); color: var(--color-text, #edf5ef); border-color: var(--color-border, #2e473d); } .ds-tab-dot { width: 6px; height: 6px; border-radius: 9999px; background: var(--color-accent, #79e6ac); }"
+		},
+		{
+			"name": "HEAD Branch Pill",
+			"kind": "chip",
+			"refersTo": "pill-head",
+			"description": "Checked-out branch pill in the left refs column, filled with its lane color.",
+			"html": "<span class=\"ds-pill-head\"><svg viewBox=\"0 0 16 16\" width=\"11\" height=\"11\" aria-hidden=\"true\"><path fill=\"currentColor\" d=\"M4.5 13a3.5 3.5 0 0 1-.4-7A4.5 4.5 0 0 1 12.8 6.5a3.25 3.25 0 0 1-.55 6.5z\"/></svg>main</span>",
+			"css": ".ds-pill-head { height: 20px; padding: 0 6px; border-radius: var(--radius-sm, 4px); display: inline-flex; align-items: center; gap: 4px; background: var(--color-lane-0, #26b6d4); color: var(--color-lane-0-ink, #081e1e); font: 700 11px/1 var(--font-ui, system-ui); }"
+		},
+		{
+			"name": "Local & Remote Branch Pill",
+			"kind": "chip",
+			"refersTo": "pill-head",
+			"description": "Local branch pill tinted by its lane color with cloud indicator when mirrored on a remote.",
+			"html": "<span class=\"ds-pill-local\"><svg viewBox=\"0 0 16 16\" width=\"11\" height=\"11\" aria-hidden=\"true\"><path fill=\"currentColor\" d=\"M4.5 13a3.5 3.5 0 0 1-.4-7A4.5 4.5 0 0 1 12.8 6.5a3.25 3.25 0 0 1-.55 6.5z\"/></svg>feat/visual-world</span>",
+			"css": ".ds-pill-local { height: 20px; padding: 0 6px; border-radius: var(--radius-sm, 4px); display: inline-flex; align-items: center; gap: 4px; background: color-mix(in srgb, var(--color-lane-1, #3b8bff) 24%, var(--color-canvas, #0f1b18)); border: 1px solid color-mix(in srgb, var(--color-lane-1, #3b8bff) 70%, transparent); color: var(--color-text, #edf5ef); font: 550 11px/1 var(--font-ui, system-ui); }"
+		},
+		{
+			"name": "Pull Request Badge",
+			"kind": "chip",
+			"refersTo": "pill-tag",
+			"description": "GitHub pull request state badge attached to a branch label.",
+			"html": "<span class=\"ds-pr-merged\"><svg viewBox=\"0 0 16 16\" width=\"11\" height=\"11\" aria-hidden=\"true\"><circle cx=\"4.5\" cy=\"4\" r=\"1.7\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\"/><circle cx=\"4.5\" cy=\"12\" r=\"1.7\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\"/><circle cx=\"11.5\" cy=\"12\" r=\"1.7\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\"/><path fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" d=\"M4.5 5.7v4.6M8.5 4h2a1 1 0 0 1 1 1v5.3\"/></svg>#2535 Merged</span>",
+			"css": ".ds-pr-merged { height: 20px; padding: 0 6px; border-radius: var(--radius-sm, 4px); display: inline-flex; align-items: center; gap: 4px; background: color-mix(in srgb, var(--color-merged, #c49bff) 14%, var(--color-canvas, #0f1b18)); border: 1px solid color-mix(in srgb, var(--color-merged, #c49bff) 55%, transparent); color: var(--color-merged, #c49bff); font: 600 11px/1 var(--font-ui, system-ui); font-variant-numeric: tabular-nums; }"
+		},
+		{
+			"name": "Operation Banner",
+			"kind": "custom",
+			"refersTo": "panel-side",
+			"description": "In-progress merge, rebase, cherry-pick, or stash-apply banner with Continue and Abort.",
+			"html": "<div class=\"ds-op-banner\"><span><strong>Rebase in progress</strong> feat/visual-world onto main · 1 conflict</span><div class=\"ds-op-actions\"><button type=\"button\" class=\"ds-op-continue\" disabled>Continue</button><button type=\"button\" class=\"ds-op-abort\">Abort</button></div></div>",
+			"css": ".ds-op-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 14px; background: color-mix(in srgb, var(--color-warning, #f2c96b) 10%, var(--color-surface, #162620)); border-bottom: 1px solid color-mix(in srgb, var(--color-warning, #f2c96b) 40%, var(--color-border, #2e473d)); color: var(--color-text-muted, #9eb5a8); font: 400 12px/1.4 var(--font-ui, system-ui); } .ds-op-banner strong { color: var(--color-warning, #f2c96b); font-weight: 650; } .ds-op-actions { display: flex; gap: 6px; } .ds-op-continue { height: 24px; padding: 0 10px; border-radius: 4px; border: none; background: var(--color-accent, #79e6ac); color: var(--color-on-accent, #081e1e); font: 650 12px/1 var(--font-ui, system-ui); opacity: 0.42; } .ds-op-abort { height: 24px; padding: 0 10px; border-radius: 4px; border: 1px solid color-mix(in srgb, var(--color-danger, #f28b82) 60%, transparent); background: transparent; color: var(--color-danger, #f28b82); font: 600 12px/1 var(--font-ui, system-ui); }"
+		},
+		{
+			"name": "Destructive Confirmation Dialog",
+			"kind": "card",
+			"refersTo": "dialog-surface",
+			"description": "Modal confirmation protecting irreversible actions such as branch deletion or discard.",
+			"html": "<div class=\"ds-dialog\"><h3>Delete branch refactor/plc-profile?</h3><p>2 commits are not reachable from any other branch or tag. This cannot be undone.</p><div class=\"ds-dialog-actions\"><button type=\"button\" class=\"ds-btn-ghost\">Cancel</button><button type=\"button\" class=\"ds-btn-danger\">Delete branch</button></div></div>",
+			"css": ".ds-dialog { max-width: 420px; padding: 16px; border-radius: var(--radius-lg, 10px); border: 1px solid var(--color-border, #2e473d); background: var(--color-surface-raised, #1f342d); color: var(--color-text, #edf5ef); box-shadow: 0 20px 48px rgba(0, 0, 0, 0.58); font-family: var(--font-ui, system-ui); } .ds-dialog h3 { margin: 0 0 6px; font-size: 14px; font-weight: 650; } .ds-dialog p { margin: 0 0 12px; font-size: 12px; color: var(--color-text-muted, #9eb5a8); line-height: 1.45; } .ds-dialog-actions { display: flex; justify-content: flex-end; gap: 6px; } .ds-btn-ghost { height: 26px; padding: 0 10px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--color-text-muted, #9eb5a8); font: 550 12px/1 inherit; } .ds-btn-danger { height: 26px; padding: 0 12px; border: 1px solid color-mix(in srgb, var(--color-danger, #f28b82) 60%, transparent); border-radius: 4px; background: color-mix(in srgb, var(--color-danger, #f28b82) 16%, var(--color-surface, #162620)); color: var(--color-danger, #f28b82); font: 600 12px/1 inherit; }"
+		}
+	],
+	"narrative": {
+		"northStar": "The Quiet Pine Canopy",
+		"overview": "Canopy takes its deep pine surfaces and luminous mint accent from the shipped app icon and hand-drawn wordmark, approved by the author as Direction Option A (seed seed:ee8df3bb4c1d42cf). Because Canopy sits open all day on macOS beside a code editor, a terminal, and Paradev, the surrounding workspace remains calm and restrained so branch lanes, commit pills, working-copy diffs, and active selections stay effortless to scan.\n\nThe visual grammar pairs macOS desktop conventions with the branch-graph clarity of docs/prototype/gitgraph.py: fixed-rhythm columns, quadratic Bezier lane curves, author initials inside commit nodes, and crisp state encoding that never relies on color alone. Confirmed anti-references are Electron-style feature chrome, decorative gradients or halos behind neutral UI, and runtime webfont requests.",
+		"keyCharacteristics": [
+			"Deep pine neutral planes (#0f1b18 canvas, #13221d chrome, #162620 panel, #1f342d raised controls) separated by crisp 1 px borders rather than soft drop shadows.",
+			"Mint accent (#79e6ac) reserved strictly for primary actions, keyboard focus rings, working-copy indicators, and active selections.",
+			"High-contrast 10-lane graph palette paired with dark pine ink (#081e1e) inside commit nodes and HEAD pills.",
+			"Zero runtime network dependencies: macOS system sans and monospace fonts only, keeping the Tauri CSP intact."
+		],
+		"rules": [
+			{
+				"name": "The Quiet Workbench Rule",
+				"body": "Chrome, side panels, and neutral borders never compete with the 10-lane branch graph; Mint Accent appears only where an element is primary, focused, or currently selected.",
+				"section": "colors"
+			},
+			{
+				"name": "The Dual-Signal Rule",
+				"body": "Operation status, pull request state, file change types, and errors always pair color with explicit text, shape, or an SVG icon (M/A/D/R, dashed vs. solid rings, cloud icon) so state stays legible without relying on hue alone.",
+				"section": "colors"
+			},
+			{
+				"name": "The Tabular Numerals Rule",
+				"body": "Commit SHAs, dates, line numbers, file counts, and download progress readouts enforce font-variant-numeric: tabular-nums so rows and diffs align vertically as content updates.",
+				"section": "typography"
+			},
+			{
+				"name": "The Offline System Font Rule",
+				"body": "Never add @font-face CDN links or external font URLs; Canopy relies solely on macOS system stacks to satisfy AC-107 and keep the Tauri CSP untouched.",
+				"section": "typography"
+			},
+			{
+				"name": "The Flat-By-Default Rule",
+				"body": "Panes, rows, pills, and cards sit flat on 1 px borders (--color-border / --color-border-subtle); ambient shadows appear only on <dialog> and floating <popover> surfaces.",
+				"section": "elevation"
+			}
+		],
+		"dos": [
+			"Do consume semantic CSS custom properties from src/theme.css for every surface, text, lane, diff, and focus state rather than hardcoding hex values in components.",
+			"Do pair every color-coded state (merge conflicts, PR state, changed files, errors) with text, shape, or a crisp inline SVG icon.",
+			"Do keep font-variant-numeric: tabular-nums on commit hashes, dates, diff line numbers, and progress percentages.",
+			"Do require an explicit confirmation dialog for any operation that discards commits or working-tree changes.",
+			"Do keep transitions at 120–180ms (--duration-fast / --duration-standard) and honor prefers-reduced-motion: reduce."
+		],
+		"donts": [
+			"Don't add external webfont links, remote icon CDNs, or relax the CSP in src-tauri/tauri.conf.json.",
+			"Don't decorate UI cards or panels with ambient colored halos, gradient text, backdrop blur, or one-sided accent stripes on rounded boxes.",
+			"Don't invent custom scrollbars, non-standard modal mechanics, or decorative entrance animations on workbench load.",
+			"Don't spend Mint Accent (#79e6ac) on inactive pills, secondary metadata, or non-interactive labels."
+		]
+	}
+}
