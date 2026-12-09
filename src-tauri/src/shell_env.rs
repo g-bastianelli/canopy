@@ -15,7 +15,7 @@ use ts_rs::TS;
 const DEFAULT_SHELL: &str = "/bin/zsh";
 const LOG_FILE_NAME: &str = "canopy.log";
 const MAX_PROBE_WINDOW_BYTES: usize = 128 * 1024;
-const MAX_PROBE_PATH_BYTES: usize = 256 * 1024;
+const MAX_PROBE_PATH_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CHUNKS_PER_POLL: usize = 8;
 const POST_EXIT_DRAIN_CAP: Duration = Duration::from_millis(50);
 const PATH_START_MARKER: &[u8] = b"__CANOPY_PATH_START__";
@@ -253,6 +253,7 @@ enum GitValidation {
 }
 
 fn resolve_git(path_env: &OsStr) -> (Option<PathBuf>, bool) {
+    let mut saw_env_too_large = false;
     for dir in std::env::split_paths(path_env) {
         if dir.as_os_str().is_empty() {
             continue;
@@ -263,11 +264,11 @@ fn resolve_git(path_env: &OsStr) -> (Option<PathBuf>, bool) {
         }
         match validate_git_binary(&candidate, path_env) {
             GitValidation::Valid => return (Some(candidate), false),
-            GitValidation::EnvTooLarge => return (None, true),
+            GitValidation::EnvTooLarge => saw_env_too_large = true,
             GitValidation::Invalid => {}
         }
     }
-    (None, false)
+    (None, saw_env_too_large)
 }
 
 fn resolve_binary(path_env: &OsStr, binary_name: &str) -> Option<PathBuf> {
@@ -367,9 +368,7 @@ impl ProbeStdoutCollector {
 
     fn compact(&mut self) {
         if let Some((found, frame_end)) = extract_marked_path_frame(&self.window) {
-            if !found.is_empty() {
-                self.last_captured = Some(found);
-            }
+            self.last_captured = (!found.is_empty()).then_some(found);
             self.window.drain(..frame_end);
         }
         if self.window.len() <= MAX_PROBE_WINDOW_BYTES {
@@ -396,10 +395,8 @@ impl ProbeStdoutCollector {
         if !self.capture_markers {
             return None;
         }
-        if let Some((found, _)) = extract_marked_path_frame(&self.window)
-            && !found.is_empty()
-        {
-            return Some(OsString::from_vec(found));
+        if let Some((found, _)) = extract_marked_path_frame(&self.window) {
+            return (!found.is_empty()).then(|| OsString::from_vec(found));
         }
         self.last_captured
             .take()
@@ -720,6 +717,14 @@ done
         assert!(collector.window.len() <= MAX_PROBE_WINDOW_BYTES);
         let expected = String::from_utf8(large_path).expect("ascii");
         assert_eq!(collector.finish(), Some(OsString::from(expected)));
+    }
+
+    #[test]
+    fn clears_stale_capture_when_later_frame_is_empty() {
+        let mut collector = ProbeStdoutCollector::new(true);
+        collector.push(b"__CANOPY_PATH_START__/opt/stale/bin__CANOPY_PATH_END__");
+        collector.push(b"__CANOPY_PATH_START____CANOPY_PATH_END__");
+        assert_eq!(collector.finish(), None);
     }
 
     #[test]
