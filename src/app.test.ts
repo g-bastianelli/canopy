@@ -7,7 +7,7 @@ it.effect("shows the Canopy title on the startup screen", () =>
 	Effect.gen(function* () {
 		const scene = yield* HtmlScene.make(App, {});
 		scene
-			.expect(HtmlLocator.role("heading", { level: 1 }))
-			.toHaveText("Canopy");
+			.expect(HtmlLocator.role("heading", { name: "Canopy", level: 1 }))
+			.toExist();
 	}),
 );

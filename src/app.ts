@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { Html } from "effect/ui/html";
 import canopyLogo from "../src-tauri/icons/canopy.svg";
+import canopyWordmark from "./canopy-wordmark.svg";
 import { UpdateBanner } from "./updater";
 
 export const App = Html.component({
@@ -23,7 +24,13 @@ export const App = Html.component({
 							.attr("alt", "")
 							.attr("width", "96")
 							.attr("height", "96"),
-						h.h1("Canopy"),
+						h.h1.children(
+							h.img
+								.attr("src", canopyWordmark)
+								.attr("alt", "Canopy")
+								.attr("width", "284")
+								.attr("height", "82"),
+						),
 					),
 			),
 });

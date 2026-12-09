@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="132" viewBox="0 0 520 132">
+  <!-- Composed from src-tauri/icons/canopy.svg and src/canopy-wordmark.svg. -->
+  <rect x=".5" y=".5" width="519" height="131" rx="18" fill="#0f1b18" stroke="#344e43"/>
+  <svg x="86.5" y="25" width="82" height="82" viewBox="0 0 1024 1024">
+    <title id="icon-title">Canopy</title>
+    <defs>
+      <path id="icon-tile" d="M 353 96 H 671 C 856 96 928 168 928 353 V 671 C 928 856 856 928 671 928 H 353 C 168 928 96 856 96 671 V 353 C 96 168 168 96 353 96 Z"/>
+      <linearGradient id="icon-pine" x1="186" y1="96" x2="795" y2="920" gradientUnits="userSpaceOnUse">
+        <stop stop-color="#214e42"/>
+        <stop offset=".52" stop-color="#13352e"/>
+        <stop offset="1" stop-color="#081e1e"/>
+      </linearGradient>
+      <radialGradient id="icon-light" cx="373" cy="214" r="589" gradientUnits="userSpaceOnUse">
+        <stop stop-color="#79e3ab" stop-opacity=".18"/>
+        <stop offset="1" stop-color="#79e3ab" stop-opacity="0"/>
+      </radialGradient>
+      <linearGradient id="icon-rim" x1="315" y1="96" x2="704" y2="928" gradientUnits="userSpaceOnUse">
+        <stop stop-color="#a8eac2" stop-opacity=".52"/>
+        <stop offset=".56" stop-color="#73bd99" stop-opacity=".14"/>
+        <stop offset="1" stop-color="#77d6b1" stop-opacity=".3"/>
+      </linearGradient>
+      <linearGradient id="icon-branches" x1="512" y1="280" x2="512" y2="750" gradientUnits="userSpaceOnUse">
+        <stop stop-color="#c1f792"/>
+        <stop offset=".55" stop-color="#79e6ac"/>
+        <stop offset="1" stop-color="#3fb395"/>
+      </linearGradient>
+      <linearGradient id="icon-left-node" x1=".2" y1="0" x2=".8" y2="1">
+        <stop stop-color="#b3f4a8"/>
+        <stop offset="1" stop-color="#69d6a0"/>
+      </linearGradient>
+      <linearGradient id="icon-top-node" x1=".2" y1="0" x2=".8" y2="1">
+        <stop stop-color="#e0ffa8"/>
+        <stop offset="1" stop-color="#a0e978"/>
+      </linearGradient>
+      <linearGradient id="icon-right-node" x1=".2" y1="0" x2=".8" y2="1">
+        <stop stop-color="#a4f7ca"/>
+        <stop offset="1" stop-color="#56cdb4"/>
+      </linearGradient>
+    </defs>
+    <use href="#icon-tile" transform="translate(0 10)" fill="#071919"/>
+    <use href="#icon-tile" fill="url(#icon-pine)"/>
+    <use href="#icon-tile" fill="url(#icon-light)" stroke="url(#icon-rim)" stroke-width="3"/>
+    <path d="M 529 282
+             C 529 373 500 415 480 495 C 475 516 471 535 469 550
+             C 416 514 347 518 346 410 H 290
+             C 290 561 379 553 438 594 C 468 615 472 640 477 669
+             C 481 693 484 717 488 738 C 491 752 510 750 512 736
+             C 518 699 515 653 531 632 C 545 613 574 615 601 606
+             C 676 581 729 548 743 445 L 687 437
+             C 674 524 630 540 578 557 C 559 563 541 572 527 583
+             C 528 572 530 560 533 549 C 553 465 587 388 587 282 Z"
+          fill="url(#icon-branches)"/>
+    <circle cx="318" cy="410" r="56" fill="url(#icon-left-node)"/>
+    <circle cx="558" cy="282" r="62" fill="url(#icon-top-node)"/>
+    <circle cx="715" cy="442" r="56" fill="url(#icon-right-node)"/>
+    <circle cx="318" cy="410" r="24" fill="#204e40"/>
+    <circle cx="558" cy="282" r="27" fill="#2b543c"/>
+    <circle cx="715" cy="442" r="24" fill="#1b4c42"/>
+  </svg>
+  <svg x="178.5" y="29.2" width="255" height="73.6" viewBox="0 0 284 82">
+    <defs>
+      <linearGradient id="wordmark-branches" x1="0" y1="9" x2="0" y2="74" gradientUnits="userSpaceOnUse">
+        <stop stop-color="#c1f792"/>
+        <stop offset=".55" stop-color="#79e6ac"/>
+        <stop offset="1" stop-color="#3fb395"/>
+      </linearGradient>
+      <linearGradient id="wordmark-lime-node" x2=".8" y2="1">
+        <stop stop-color="#e0ffa8"/>
+        <stop offset="1" stop-color="#a0e978"/>
+      </linearGradient>
+      <linearGradient id="wordmark-mint-node" x2=".8" y2="1">
+        <stop stop-color="#a4f7ca"/>
+        <stop offset="1" stop-color="#56cdb4"/>
+      </linearGradient>
+    </defs>
+    <g fill="url(#wordmark-branches)" fill-rule="evenodd">
+      <!-- C -->
+      <path d="M 41 12 C 37 8 31 6 25 6 C 12 6 3.5 17 3.5 33 C 3.5 49 12 61 26 61
+               C 33.5 61 39.5 57.8 43.5 52.3 C 44.7 50.7 43.6 49.7 42.2 50.8
+               C 37.6 54.4 32.5 56 26 56 C 16 56 10 46 10 33
+               C 10 20 16.5 12 26 12 C 31 12 36 14 39 16 Z"/>
+      <!-- a -->
+      <path d="M 82 22 C 83 25 83 29 82.5 32 C 79 27 74 24 67.5 24 C 57 24 49.5 32 49.5 42.5
+               C 49.5 53 57 60.5 67.5 60.5 C 73.8 60.5 79 57.8 82.2 53.2 C 83.1 56.9 85.4 59.4 88.4 60.1
+               C 90 60.5 90.7 58.8 89.2 58 C 84.9 55.8 85.5 49.8 86.6 43.9 C 88 36.3 89.2 27.8 86.6 21 Z
+               M 67.5 30 C 74.8 30 80 34.8 80 42 C 80 49.2 74.8 54.5 67.5 54.5 C 60.6 54.5 56 49.8 56 42.5 C 56 35.2 60.6 30 67.5 30 Z"/>
+      <!-- n -->
+      <path d="M 100 24 C 101.5 34 98.6 45 100.1 56.4 C 100.45 58.45 100.95 60 102 60
+               C 103.15 60 103.35 57.9 103.6 56.2 C 104.6 48.4 105.9 41.5 110 35.5
+               C 114 29.8 122 29.8 126 34.6 C 129.5 38.8 128.3 45.8 129.1 51.1
+               C 129.9 56.4 133 59.1 138.3 60 L 139 56.5 C 135.2 55.4 135 51.6 135 47.7
+               C 135 39.9 135.5 34.6 130.4 29.5 C 124.3 23.4 115.3 23.5 107 29.5 C 106.6 27.5 106 25.5 105 23.7 Z"/>
+      <!-- o -->
+      <circle cx="164" cy="42" r="16.25" fill="none" stroke="url(#wordmark-branches)" stroke-width="7.5"/>
+      <!-- p -->
+      <path d="M 194 60.5 C 192.95 67.5 190.9 72.6 187.1 75.6
+               C 185.9 76.55 186.55 77.72 188 77.12 C 196.2 73.65 200.1 63 201.55 49
+               C 202.75 37.4 203.8 30.5 208.7 28.7 C 215.1 26.4 223.1 30.1 225.4 36.1
+               C 228.2 43.8 224.4 51.8 217.1 53.8 C 213.3 54.8 209.6 54.8 205.7 53.1 L 204 57.8
+               C 208.3 60.1 214.1 60.8 219.1 59.3 C 230 56 234.8 46 231.7 35.1 C 228.6 24.9 217.6 20.25 208.4 23.2
+               C 197.7 26.63 196.3 38.3 195.55 46.5 C 195.1 51.4 194.66 56.1 194 60.5 Z"/>
+      <!-- y -->
+      <path d="M 240.5 27 C 241.8 37.6 248.2 51.7 258.5 56.5 C 254.8 66.8 249.8 74.2 242.65 76.15
+               C 241.65 76.45 241.7 77.45 242.9 77.6 C 252.9 78.85 261.2 70.7 265.4 59.8 C 269.8 48.5 276.2 33.9 277 23
+               L 273.8 22.8 C 272.1 31.7 267.1 42.7 263 49.6 C 262.3 50.8 261.7 51 260.5 50.5
+               C 253 47 247.8 36 244.5 26 Z"/>
+    </g>
+    <g fill="url(#wordmark-lime-node)">
+      <circle cx="40" cy="14" r="5.5"/>
+      <circle cx="84.5" cy="21" r="4.6"/>
+      <circle cx="275.5" cy="22.5" r="5.5"/>
+    </g>
+    <g fill="url(#wordmark-mint-node)">
+      <circle cx="102.5" cy="24" r="4.6"/>
+      <circle cx="138.5" cy="58.5" r="4.4"/>
+      <circle cx="206.5" cy="55.4" r="4.6"/>
+      <circle cx="242.5" cy="26.5" r="4.6"/>
+    </g>
+    <g fill="#204e40">
+      <circle cx="40" cy="14" r="2.3"/>
+      <circle cx="84.5" cy="21" r="1.9"/>
+      <circle cx="102.5" cy="24" r="1.9"/>
+      <circle cx="138.5" cy="58.5" r="1.8"/>
+      <circle cx="206.5" cy="55.4" r="1.9"/>
+      <circle cx="242.5" cy="26.5" r="1.9"/>
+      <circle cx="275.5" cy="22.5" r="2.3"/>
+    </g>
+  </svg>
+</svg>
