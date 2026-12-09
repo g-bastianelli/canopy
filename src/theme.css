@@ -1,20 +1,109 @@
 :root {
+	/* Surfaces & Borders */
 	--color-canvas: #0f1b18;
-	--color-surface: #182923;
-	--color-border: #344e43;
+	--color-chrome: #13221d;
+	--color-surface: #162620;
+	--color-surface-raised: #1f342d;
+	--color-surface-hover: rgba(237, 245, 239, 0.05);
+	--color-surface-selected: rgba(121, 230, 172, 0.11);
+	--color-backdrop: rgba(6, 13, 11, 0.72);
+	--color-border: #2e473d;
+	--color-border-subtle: #1d3129;
+
+	/* Text & Accent */
 	--color-text: #edf5ef;
-	--color-text-muted: #a6bcb0;
+	--color-text-muted: #9eb5a8;
+	--color-text-subtle: #6c8578;
 	--color-accent: #79e6ac;
+	--color-accent-hover: #94eebc;
+	--color-accent-active: #5fd698;
 	--color-on-accent: #081e1e;
+
+	/* Semantic, Diff & Conflict */
+	--color-success: #79e6ac;
+	--color-warning: #f2c96b;
 	--color-danger: #f28b82;
+	--color-on-danger: #1f0908;
+	--color-info: #6ec6f5;
+	--color-merged: #c49bff;
+	--color-diff-add-bg: rgba(121, 230, 172, 0.12);
+	--color-diff-del-bg: rgba(242, 139, 130, 0.13);
+	--color-diff-selected-bg: rgba(121, 230, 172, 0.22);
+	--color-diff-hunk-bg: rgba(110, 198, 245, 0.09);
+	--color-conflict-current-bg: rgba(121, 230, 172, 0.12);
+	--color-conflict-incoming-bg: rgba(110, 198, 245, 0.12);
 
-	--font-ui: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+	/* 10-Lane Graph Palette & Contrast-Verified Inks */
+	--color-lane-0: #26b6d4;
+	--color-lane-0-ink: #081e1e;
+	--color-lane-1: #3b8bff;
+	--color-lane-1-ink: #081e1e;
+	--color-lane-2: #b062fa;
+	--color-lane-2-ink: #081e1e;
+	--color-lane-3: #e040c8;
+	--color-lane-3-ink: #081e1e;
+	--color-lane-4: #f43f8e;
+	--color-lane-4-ink: #081e1e;
+	--color-lane-5: #f25555;
+	--color-lane-5-ink: #081e1e;
+	--color-lane-6: #f9733c;
+	--color-lane-6-ink: #081e1e;
+	--color-lane-7: #f2ca33;
+	--color-lane-7-ink: #081e1e;
+	--color-lane-8: #8ce646;
+	--color-lane-8-ink: #081e1e;
+	--color-lane-9: #34d8a6;
+	--color-lane-9-ink: #081e1e;
+
+	/* Typography (macOS system fonts only; zero runtime network requests) */
+	--font-ui:
+		-apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+	--font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+	--font-size-xs: 0.6875rem;
+	--font-size-sm: 0.75rem;
+	--font-size-row: 0.8125rem;
 	--font-size-body: 0.875rem;
+	--font-size-heading: 0.9375rem;
 	--font-size-title: 1.75rem;
+	--line-height-tight: 1.2;
+	--line-height-ui: 1.4;
+	--line-height-body: 1.5;
+	--line-height-code: 1.45;
 
+	/* Spacing (4px grid) & Radii */
 	--space-1: 0.25rem;
 	--space-2: 0.5rem;
 	--space-3: 0.75rem;
 	--space-4: 1rem;
+	--space-5: 1.25rem;
 	--space-6: 1.5rem;
+	--space-8: 2rem;
+	--radius-xs: 3px;
+	--radius-sm: 4px;
+	--radius-md: 6px;
+	--radius-lg: 10px;
+	--radius-pill: 9999px;
+
+	/* Workbench & Graph Geometry */
+	--size-tab-bar-height: 38px;
+	--size-col-header-height: 26px;
+	--size-side-panel-width: 390px;
+	--size-dialog-width: 420px;
+	--graph-row-height: 30px;
+	--graph-lane-width: 22px;
+	--graph-node-radius: 9px;
+	--graph-merge-radius: 5.5px;
+	--graph-curve-radius: 15px;
+	--graph-stroke-width: 2px;
+	--graph-refs-width: 290px;
+
+	/* Elevation, Focus, Motion & States */
+	--shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.42);
+	--shadow-dialog: 0 20px 48px rgba(0, 0, 0, 0.58);
+	--focus-ring-width: 2px;
+	--focus-ring-offset: 2px;
+	--duration-fast: 120ms;
+	--duration-standard: 180ms;
+	--ease-standard: cubic-bezier(0.2, 0, 0, 1);
+	--opacity-disabled: 0.42;
 }

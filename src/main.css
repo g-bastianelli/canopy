@@ -12,7 +12,8 @@
 body {
 	margin: 0;
 	font-size: var(--font-size-body);
-	line-height: 1.5;
+	line-height: var(--line-height-body);
+	-webkit-font-smoothing: antialiased;
 }
 
 ::selection {
@@ -21,8 +22,8 @@ body {
 }
 
 :focus-visible {
-	outline: 2px solid var(--color-accent);
-	outline-offset: 3px;
+	outline: var(--focus-ring-width) solid var(--color-accent);
+	outline-offset: var(--focus-ring-offset);
 }
 
 .app {
@@ -72,9 +73,10 @@ body {
 	margin-inline: auto;
 	padding: var(--space-2) var(--space-3);
 	border: 1px solid var(--color-border);
-	border-radius: var(--space-2);
+	border-radius: var(--radius-lg);
 	background: var(--color-surface);
 	color: var(--color-text);
+	box-shadow: var(--shadow-popover);
 }
 
 .update-banner-accent {
@@ -108,10 +110,25 @@ body {
 .update-button {
 	padding: var(--space-1) var(--space-3);
 	border: 1px solid var(--color-border);
-	border-radius: var(--space-1);
+	border-radius: var(--radius-sm);
+	background: var(--color-surface-raised);
+	color: var(--color-text);
 	font: inherit;
 	font-weight: 550;
 	cursor: pointer;
+	transition:
+		background-color var(--duration-fast) var(--ease-standard),
+		border-color var(--duration-fast) var(--ease-standard),
+		color var(--duration-fast) var(--ease-standard);
+}
+
+.update-button:hover:not(:disabled) {
+	background: var(--color-surface-hover);
+}
+
+.update-button:disabled {
+	opacity: var(--opacity-disabled);
+	cursor: not-allowed;
 }
 
 .update-button-primary {
@@ -120,16 +137,34 @@ body {
 	color: var(--color-on-accent);
 }
 
+.update-button-primary:hover:not(:disabled) {
+	border-color: var(--color-accent-hover);
+	background: var(--color-accent-hover);
+}
+
+.update-button-primary:active:not(:disabled) {
+	border-color: var(--color-accent-active);
+	background: var(--color-accent-active);
+}
+
 .update-button-ghost {
+	border-color: transparent;
 	background: transparent;
 	color: var(--color-text-muted);
 }
 
-.update-button-ghost:hover {
+.update-button-ghost:hover:not(:disabled) {
+	background: var(--color-surface-hover);
 	color: var(--color-text);
 }
 
 .update-progress {
 	width: 7rem;
 	height: var(--space-2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.update-button {
+		transition: none;
+	}
 }
