@@ -232,7 +232,7 @@ fn resolve_git(path_env: &OsStr) -> Option<PathBuf> {
         if dir.as_os_str().is_empty() {
             continue;
         }
-        let candidate = dir.join(ExecutableKind::Git.binary_name());
+        let candidate = absolutize_path(dir.join(ExecutableKind::Git.binary_name()));
         if is_executable_file(&candidate) && validate_git_binary(&candidate, path_env) {
             return Some(candidate);
         }
@@ -245,12 +245,19 @@ fn resolve_binary(path_env: &OsStr, binary_name: &str) -> Option<PathBuf> {
         if dir.as_os_str().is_empty() {
             continue;
         }
-        let candidate = dir.join(binary_name);
+        let candidate = absolutize_path(dir.join(binary_name));
         if is_executable_file(&candidate) {
             return Some(candidate);
         }
     }
     None
+}
+
+fn absolutize_path(path: PathBuf) -> PathBuf {
+    if path.is_absolute() {
+        return path;
+    }
+    std::path::absolute(&path).unwrap_or(path)
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -316,10 +323,13 @@ fn run_command_with_timeout(command: &mut Command, timeout: Duration) -> Option<
         }
     };
 
+    // Do not wait on pipe readers after timing out: a descendant spawned by the
+    // shell or a shim may still hold stdout/stderr open beyond the deadline.
+    let exit_status = status?;
     let stdout = stdout_handle.join().unwrap_or_default();
     let _ = stderr_handle.join();
 
-    status.map(|exit_status| (stdout, exit_status.success()))
+    Some((stdout, exit_status.success()))
 }
 
 #[cfg(test)]
@@ -477,17 +487,30 @@ done
         let fake_git = write_executable(&fallback_bin, "git", "#!/bin/sh\nexit 0\n");
 
         let hanging_shell = write_executable(temp.path(), "hanging-shell", "#!/bin/sh\nsleep 5\n");
+        let started = Instant::now();
         let env = ShellEnv::detect_with_shell(
             &hanging_shell,
             Some(fallback_bin.as_os_str().to_os_string()),
             Duration::from_millis(80),
         );
 
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "probe timeout should not block on descendant pipes (elapsed: {:?})",
+            started.elapsed()
+        );
         assert_eq!(env.path_source(), PathSource::InheritedFallback);
         assert_eq!(
             env.executable(ExecutableKind::Git),
             Some(fake_git.as_path())
         );
+    }
+
+    #[test]
+    fn resolves_relative_path_entries_to_absolute_executables() {
+        let rel = PathBuf::from("target");
+        let resolved = absolutize_path(rel);
+        assert!(resolved.is_absolute());
     }
 
     #[test]

@@ -104,24 +104,7 @@ impl ProcessRunner {
             .ok_or_else(|| CommandError::executable_not_found(ExecutableKind::Git.binary_name()))?;
         let display_command = format_command_line(ExecutableKind::Git.binary_name(), &args_vec);
 
-        let mut command = Command::new(executable);
-        command
-            .args(&args_vec)
-            .current_dir(cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .env("PATH", self.shell_env.path())
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_EDITOR", ":")
-            .env("GIT_SEQUENCE_EDITOR", ":");
-
-        match mode {
-            GitRunMode::Read => {
-                command.env("GIT_OPTIONAL_LOCKS", "0");
-            }
-            GitRunMode::Mutation => {}
-        }
+        let mut command = self.build_git_command(executable, cwd, mode, &args_vec);
 
         let raw = command
             .output()
@@ -158,7 +141,7 @@ impl ProcessRunner {
             ));
         }
 
-        let trimmed = trim_trailing_newlines(&output.stdout);
+        let trimmed = strip_single_trailing_lf(&output.stdout);
         if trimmed.is_empty() {
             return Err(CommandError::not_a_repository(
                 path,
@@ -199,7 +182,7 @@ impl ProcessRunner {
         if !output.success {
             return None;
         }
-        let trimmed = trim_trailing_newlines(&output.stdout);
+        let trimmed = strip_single_trailing_lf(&output.stdout);
         if trimmed.is_empty() {
             return None;
         }
@@ -297,6 +280,42 @@ impl ProcessRunner {
             ))
         }
     }
+    fn build_git_command(
+        &self,
+        executable: &Path,
+        cwd: &Path,
+        mode: GitRunMode,
+        args: &[OsString],
+    ) -> Command {
+        let mut command = Command::new(executable);
+        command
+            .args(args)
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            // Clear repository-selection overrides so opening or running git in
+            // one directory cannot be redirected to an inherited repository.
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_COMMON_DIR")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_OBJECT_DIRECTORY")
+            .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+            .env("PATH", self.shell_env.path())
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_EDITOR", ":")
+            .env("GIT_SEQUENCE_EDITOR", ":");
+
+        match mode {
+            GitRunMode::Read => {
+                command.env("GIT_OPTIONAL_LOCKS", "0");
+            }
+            GitRunMode::Mutation => {}
+        }
+
+        command
+    }
 }
 
 fn collect_args<I, S>(args: I) -> Vec<OsString>
@@ -309,12 +328,8 @@ where
         .collect()
 }
 
-fn trim_trailing_newlines(bytes: &[u8]) -> &[u8] {
-    let mut end = bytes.len();
-    while end > 0 && matches!(bytes[end - 1], b'\n' | b'\r') {
-        end -= 1;
-    }
-    &bytes[..end]
+fn strip_single_trailing_lf(bytes: &[u8]) -> &[u8] {
+    bytes.strip_suffix(b"\n").unwrap_or(bytes)
 }
 
 #[cfg(test)]
@@ -367,6 +382,13 @@ mod tests {
         runner
             .run_git(dir, GitRunMode::Mutation, ["add", "README.md"])
             .expect("git add");
+        runner
+            .run_git(
+                dir,
+                GitRunMode::Mutation,
+                ["config", "core.hooksPath", "/dev/null"],
+            )
+            .expect("git config hooksPath");
         runner
             .run_git(
                 dir,
@@ -577,7 +599,7 @@ exit 128
             )
             .expect("resolve index.lock path");
         let lock_path = repo_dir
-            .join(String::from_utf8_lossy(trim_trailing_newlines(&lock_rel.stdout)).as_ref());
+            .join(String::from_utf8_lossy(strip_single_trailing_lf(&lock_rel.stdout)).as_ref());
         fs::write(&lock_path, "locked by another process\n").expect("create index.lock");
         assert!(lock_path.exists());
 
@@ -642,7 +664,7 @@ exit 128
                 ["rev-parse", "--git-path", "index.lock"],
             )
             .expect("resolve worktree index.lock");
-        let raw_lock = Path::new(OsStr::from_bytes(trim_trailing_newlines(
+        let raw_lock = Path::new(OsStr::from_bytes(strip_single_trailing_lf(
             &lock_output.stdout,
         )));
         let lock_path = if raw_lock.is_absolute() {
@@ -664,5 +686,37 @@ exit 128
             }
         );
         assert!(lock_path.exists());
+    }
+
+    #[test]
+    fn strip_single_trailing_lf_preserves_cr_and_extra_newlines_in_paths() {
+        assert_eq!(strip_single_trailing_lf(b"/tmp/repo\n"), b"/tmp/repo");
+        assert_eq!(strip_single_trailing_lf(b"/tmp/repo\r\n"), b"/tmp/repo\r");
+        assert_eq!(strip_single_trailing_lf(b"/tmp/repo\n\n"), b"/tmp/repo\n");
+    }
+
+    #[test]
+    fn git_command_removes_inherited_repository_selection_env_vars() {
+        let runner = real_git_runner();
+        let command = runner.build_git_command(
+            Path::new("git"),
+            Path::new("."),
+            GitRunMode::Read,
+            &[OsString::from("status")],
+        );
+        let envs: Vec<(&OsStr, Option<&OsStr>)> = command.get_envs().collect();
+        for key in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        ] {
+            assert!(
+                envs.contains(&(OsStr::new(key), None)),
+                "expected `{key}` to be explicitly removed from child env"
+            );
+        }
     }
 }

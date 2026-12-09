@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use serde::{Deserialize, Serialize};
-use tauri::async_runtime::{Mutex as AsyncMutex, spawn_blocking};
+use tauri::async_runtime::{Mutex as AsyncMutex, spawn, spawn_blocking};
 use ts_rs::TS;
 
 use crate::git::error::CommandError;
@@ -44,7 +44,7 @@ pub struct RepositorySession {
 struct RepositoryHandle {
     session: RepositorySession,
     canonical_path: PathBuf,
-    operation_lock: AsyncMutex<()>,
+    operation_lock: Arc<AsyncMutex<()>>,
 }
 
 #[derive(Debug, Default)]
@@ -53,6 +53,7 @@ struct RegistryState {
     order: Vec<RepositoryId>,
     by_id: HashMap<RepositoryId, Arc<RepositoryHandle>>,
     by_path: HashMap<PathBuf, RepositoryId>,
+    locks_by_path: HashMap<PathBuf, Weak<AsyncMutex<()>>>,
 }
 
 /// Owns open repository sessions, mapping each canonical working-copy path to
@@ -97,10 +98,21 @@ impl RepositoryRegistry {
             id: id.clone(),
             name,
         };
+        // Reuse any active lock still held for this canonical path so closing and
+        // reopening a session while a mutation is in flight never breaks serialization.
+        let operation_lock = guard
+            .locks_by_path
+            .get(&canonical_path)
+            .and_then(Weak::upgrade)
+            .unwrap_or_else(|| Arc::new(AsyncMutex::new(())));
+        guard
+            .locks_by_path
+            .insert(canonical_path.clone(), Arc::downgrade(&operation_lock));
+
         let handle = Arc::new(RepositoryHandle {
             session: session.clone(),
             canonical_path: canonical_path.clone(),
-            operation_lock: AsyncMutex::new(()),
+            operation_lock,
         });
 
         guard.order.push(id.clone());
@@ -117,6 +129,15 @@ impl RepositoryRegistry {
         };
         guard.by_path.remove(&handle.canonical_path);
         guard.order.retain(|id| id != repository_id);
+        let path = handle.canonical_path.clone();
+        drop(handle);
+        if guard
+            .locks_by_path
+            .get(&path)
+            .is_some_and(|weak| weak.strong_count() == 0)
+        {
+            guard.locks_by_path.remove(&path);
+        }
         Ok(())
     }
 
@@ -150,7 +171,7 @@ impl RepositoryRegistry {
         &self,
         repository_id: &RepositoryId,
         operation: impl Into<String>,
-        events: &dyn RepositoryEventSink,
+        events: &Arc<dyn RepositoryEventSink>,
         task: F,
     ) -> Result<T, CommandError>
     where
@@ -159,26 +180,35 @@ impl RepositoryRegistry {
     {
         let handle = self.handle_for(repository_id)?;
         let operation_name = operation.into();
-
-        let _operation_guard = handle.operation_lock.lock().await;
-        events.emit_operation_started(&OperationStartedEvent {
-            repository_id: handle.session.id.clone(),
-            operation: operation_name.clone(),
-        });
-
+        let owned_guard = Arc::clone(&handle.operation_lock).lock_owned().await;
+        let events = Arc::clone(events);
+        let repo_id = handle.session.id.clone();
         let repo_path = handle.canonical_path.clone();
-        let result = match spawn_blocking(move || task(repo_path)).await {
-            Ok(outcome) => outcome,
-            Err(error) => Err(CommandError::internal(format!("Task join error: {error}"))),
-        };
 
-        events.emit_operation_finished(&OperationFinishedEvent {
-            repository_id: handle.session.id.clone(),
-            operation: operation_name,
-            succeeded: result.is_ok(),
-        });
+        // Execute inside an owned spawned task so dropping the caller future
+        // cannot release the lock early or skip `operation-finished`.
+        spawn(async move {
+            let _guard = owned_guard;
+            events.emit_operation_started(&OperationStartedEvent {
+                repository_id: repo_id.clone(),
+                operation: operation_name.clone(),
+            });
 
-        result
+            let result = match spawn_blocking(move || task(repo_path)).await {
+                Ok(outcome) => outcome,
+                Err(error) => Err(CommandError::internal(format!("Task join error: {error}"))),
+            };
+
+            events.emit_operation_finished(&OperationFinishedEvent {
+                repository_id: repo_id,
+                operation: operation_name,
+                succeeded: result.is_ok(),
+            });
+
+            result
+        })
+        .await
+        .map_err(|error| CommandError::internal(format!("Task join error: {error}")))?
     }
 
     /// Runs a concurrent read-only operation against a repository without
@@ -326,6 +356,13 @@ mod tests {
             .run_git(
                 dir,
                 GitRunMode::Mutation,
+                ["config", "core.hooksPath", "/dev/null"],
+            )
+            .expect("git config hooksPath");
+        runner
+            .run_git(
+                dir,
+                GitRunMode::Mutation,
                 ["commit", "--no-gpg-sign", "-m", "initial"],
             )
             .expect("git commit");
@@ -384,7 +421,8 @@ mod tests {
             fs::create_dir_all(&repo_dir).expect("create repo dir");
 
             let session = registry.register_canonical_path(repo_dir);
-            let sink = Arc::new(TestEventSink::default());
+            let test_sink = Arc::new(TestEventSink::default());
+            let sink: Arc<dyn RepositoryEventSink> = test_sink.clone();
 
             let active_mutations = Arc::new(AtomicUsize::new(0));
             let max_concurrent = Arc::new(AtomicUsize::new(0));
@@ -396,7 +434,7 @@ mod tests {
             let max_first = Arc::clone(&max_concurrent);
             let mut_first = tauri::async_runtime::spawn(async move {
                 reg_first
-                    .run_mutating_operation(&id_first, "op-1", sink_first.as_ref(), move |_| {
+                    .run_mutating_operation(&id_first, "op-1", &sink_first, move |_| {
                         let current = active_first.fetch_add(1, Ordering::SeqCst) + 1;
                         max_first.fetch_max(current, Ordering::SeqCst);
                         std::thread::sleep(std::time::Duration::from_millis(60));
@@ -413,7 +451,7 @@ mod tests {
             let max_second = Arc::clone(&max_concurrent);
             let mut_second = tauri::async_runtime::spawn(async move {
                 reg_second
-                    .run_mutating_operation(&id_second, "op-2", sink_second.as_ref(), move |_| {
+                    .run_mutating_operation(&id_second, "op-2", &sink_second, move |_| {
                         let current = active_second.fetch_add(1, Ordering::SeqCst) + 1;
                         max_second.fetch_max(current, Ordering::SeqCst);
                         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -429,7 +467,7 @@ mod tests {
             assert!(second_outcome.is_err());
             assert_eq!(max_concurrent.load(Ordering::SeqCst), 1);
 
-            let recorded = sink.snapshot();
+            let recorded = test_sink.snapshot();
             assert_eq!(recorded.len(), 4);
             let is_ordered = matches!(
                 recorded.as_slice(),
@@ -464,7 +502,8 @@ mod tests {
 
             let session = registry.register_canonical_path(repo_dir);
             let other_session = registry.register_canonical_path(other_dir);
-            let sink = Arc::new(TestEventSink::default());
+            let test_sink = Arc::new(TestEventSink::default());
+            let sink: Arc<dyn RepositoryEventSink> = test_sink.clone();
 
             // Two concurrent reads on the same repository overlap via a Barrier.
             let read_barrier = Arc::new(Barrier::new(2));
@@ -508,7 +547,7 @@ mod tests {
 
             let task_a = tauri::async_runtime::spawn(async move {
                 reg_a
-                    .run_mutating_operation(&id_a, "op-a", sink_a.as_ref(), move |_| {
+                    .run_mutating_operation(&id_a, "op-a", &sink_a, move |_| {
                         barrier_a.wait();
                         Ok(())
                     })
@@ -516,7 +555,7 @@ mod tests {
             });
             let task_b = tauri::async_runtime::spawn(async move {
                 reg_b
-                    .run_mutating_operation(&id_b, "op-b", sink_b.as_ref(), move |_| {
+                    .run_mutating_operation(&id_b, "op-b", &sink_b, move |_| {
                         barrier_b.wait();
                         Ok(())
                     })
@@ -526,13 +565,87 @@ mod tests {
             task_a.await.expect("join task_a").expect("op-a ok");
             task_b.await.expect("join task_b").expect("op-b ok");
 
-            sink.emit_repository_changed(&RepositoryChangedEvent {
+            test_sink.emit_repository_changed(&RepositoryChangedEvent {
                 repository_id: session.id.clone(),
             });
             assert!(matches!(
-                sink.snapshot().last(),
+                test_sink.snapshot().last(),
                 Some(RecordedEvent::Changed(id)) if id == &session.id
             ));
+        });
+    }
+
+    #[test]
+    fn keeps_mutations_serialized_across_close_reopen_and_dropped_caller() {
+        tauri::async_runtime::block_on(async {
+            let registry = Arc::new(RepositoryRegistry::new());
+            let temp = TempDir::new().expect("temp dir");
+            let repo_dir = temp.path().join("repo");
+            fs::create_dir_all(&repo_dir).expect("create repo dir");
+
+            let session_one = registry.register_canonical_path(repo_dir.clone());
+            let test_sink = Arc::new(TestEventSink::default());
+            let sink: Arc<dyn RepositoryEventSink> = test_sink.clone();
+
+            let active = Arc::new(AtomicUsize::new(0));
+            let max_concurrent = Arc::new(AtomicUsize::new(0));
+            let started_signal = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+            let reg_one = Arc::clone(&registry);
+            let sink_one = Arc::clone(&sink);
+            let id_one = session_one.id.clone();
+            let active_one = Arc::clone(&active);
+            let max_one = Arc::clone(&max_concurrent);
+            let started_one = Arc::clone(&started_signal);
+
+            // Drop the first caller future as soon as the blocking task starts;
+            // the lock and `operation-finished` must still complete after the task ends.
+            let dropped_task = tauri::async_runtime::spawn(async move {
+                reg_one
+                    .run_mutating_operation(&id_one, "op-dropped", &sink_one, move |_| {
+                        started_one.store(true, Ordering::SeqCst);
+                        let current = active_one.fetch_add(1, Ordering::SeqCst) + 1;
+                        max_one.fetch_max(current, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(80));
+                        active_one.fetch_sub(1, Ordering::SeqCst);
+                        Ok(())
+                    })
+                    .await
+            });
+            while !started_signal.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            dropped_task.abort();
+            let _ = dropped_task.await;
+
+            // Close and reopen the same canonical path while op-dropped is still running.
+            registry.close(&session_one.id).expect("close session_one");
+            let session_two = registry.register_canonical_path(repo_dir);
+            assert_ne!(session_one.id, session_two.id);
+
+            let active_two = Arc::clone(&active);
+            let max_two = Arc::clone(&max_concurrent);
+            registry
+                .run_mutating_operation(&session_two.id, "op-reopened", &sink, move |_| {
+                    let current = active_two.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_two.fetch_max(current, Ordering::SeqCst);
+                    active_two.fetch_sub(1, Ordering::SeqCst);
+                    Ok(())
+                })
+                .await
+                .expect("reopened mutation succeeds");
+
+            assert_eq!(max_concurrent.load(Ordering::SeqCst), 1);
+            let recorded = test_sink.snapshot();
+            assert_eq!(
+                recorded,
+                vec![
+                    RecordedEvent::Started(session_one.id.clone(), "op-dropped".to_owned()),
+                    RecordedEvent::Finished(session_one.id, "op-dropped".to_owned(), true),
+                    RecordedEvent::Started(session_two.id.clone(), "op-reopened".to_owned()),
+                    RecordedEvent::Finished(session_two.id, "op-reopened".to_owned(), true),
+                ]
+            );
         });
     }
 
@@ -557,7 +670,8 @@ mod tests {
             fs::write(&lock_path, "locked\n").expect("create lock file");
             fs::write(repo_dir.join("new.txt"), "hello\n").expect("write file");
 
-            let sink = TestEventSink::default();
+            let test_sink = Arc::new(TestEventSink::default());
+            let sink: Arc<dyn RepositoryEventSink> = test_sink.clone();
             let runner_clone = Arc::clone(&runner);
             let err = registry
                 .run_mutating_operation(&session.id, "stage", &sink, move |cwd| {
@@ -576,7 +690,7 @@ mod tests {
             );
             assert!(lock_path.exists());
             assert_eq!(
-                sink.snapshot(),
+                test_sink.snapshot(),
                 vec![
                     RecordedEvent::Started(session.id.clone(), "stage".to_owned()),
                     RecordedEvent::Finished(session.id, "stage".to_owned(), false),
