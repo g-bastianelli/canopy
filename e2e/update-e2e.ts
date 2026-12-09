@@ -18,10 +18,12 @@ import process from "node:process";
 import { z } from "zod";
 import tauriConfig from "../src-tauri/tauri.conf.json" with { type: "json" };
 import {
+	type Driver,
 	elementKey,
 	elements,
 	loopback,
 	pollUntil,
+	reload,
 	root,
 	rustHostTarget,
 	selectPort,
@@ -38,7 +40,6 @@ const releasedVersion = "1.0.1";
 const archiveName = "Canopy.app.tar.gz";
 
 type SigningKey = { readonly path: string; readonly pubkey: string };
-type Driver = { readonly origin: string; readonly sessionPath: string };
 
 await updateE2e();
 
@@ -115,7 +116,7 @@ async function refuseForeignSignature(
 		});
 	ok(await shownError(60_000), `The banner never reported "${expected}"`);
 	// Rust owns the update status, so a reloaded window shows the same failure.
-	await webdriver(driver.origin, `${driver.sessionPath}/refresh`, z.null(), {});
+	await reload(driver);
 	ok(await shownError(10_000), "A reloaded window lost the install failure");
 	strictEqual(
 		plistValue(installedApp, "CFBundleShortVersionString"),

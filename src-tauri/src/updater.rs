@@ -85,7 +85,7 @@ enum UpdateError {
     Network(String),
     InvalidRelease(String),
     SignatureVerification(String),
-    InstallFailed(String),
+    Other(String),
 }
 
 impl UpdateError {
@@ -98,13 +98,13 @@ impl UpdateError {
             Self::SignatureVerification(cause) => {
                 format!("Update signature verification failed ({cause}).")
             }
-            Self::InstallFailed(cause) => cause.clone(),
+            Self::Other(cause) => cause.clone(),
         }
     }
 
     fn retry_mode(&self) -> RetryMode {
         match self {
-            Self::Network(_) | Self::InstallFailed(_) => RetryMode::Install,
+            Self::Network(_) | Self::Other(_) => RetryMode::Install,
             // A bad release must not stay installable: only a fresh check may queue one.
             Self::InvalidRelease(_) | Self::SignatureVerification(_) => RetryMode::Check,
         }
@@ -522,12 +522,18 @@ pub(crate) fn request_check(app: AppHandle, visible: bool) {
         return;
     }
     tauri::async_runtime::spawn(async move {
-        let result = check(&app).await;
+        let task = tauri::async_runtime::spawn(check(app.clone()));
+        // A panicking check must not leave the status stuck on `Checking`.
+        let result = task.await.unwrap_or_else(|error| {
+            CheckResult::Failed(UpdateError::Other(format!(
+                "The update check stopped: {error}"
+            )))
+        });
         change_state(&app, |state| state.finish_check(result));
     });
 }
 
-async fn check(app: &AppHandle) -> CheckResult<Update> {
+async fn check(app: AppHandle) -> CheckResult<Update> {
     let current_version = app.package_info().version.to_string();
     let plugin_config = app.config().plugins.0.get("updater").cloned();
     let unavailable = tauri::async_runtime::spawn_blocking(move || {
@@ -590,7 +596,13 @@ fn request_install(app: AppHandle, version: String) {
         return;
     };
     tauri::async_runtime::spawn(async move {
-        let result = install(&app, update).await;
+        let task = tauri::async_runtime::spawn(install(app.clone(), update));
+        // A panicking install must not leave the status stuck on `Installing`.
+        let result = task.await.unwrap_or_else(|error| {
+            Err(UpdateError::Other(format!(
+                "The update install stopped: {error}"
+            )))
+        });
         let installed = result.is_ok();
         change_state(&app, |state| state.finish_install(version, result));
         if installed {
@@ -599,8 +611,8 @@ fn request_install(app: AppHandle, version: String) {
     });
 }
 
-async fn install(app: &AppHandle, update: Update) -> Result<(), UpdateError> {
-    let classify = |error: PluginError| classify_error(&error, UpdateError::InstallFailed);
+async fn install(app: AppHandle, update: Update) -> Result<(), UpdateError> {
+    let classify = |error: PluginError| classify_error(&error, UpdateError::Other);
     let mut downloaded_bytes: u64 = 0;
     let mut last_recorded_bytes: Option<u64> = None;
     let bytes = update
@@ -610,7 +622,7 @@ async fn install(app: &AppHandle, update: Update) -> Result<(), UpdateError> {
                 downloaded_bytes = downloaded_bytes.saturating_add(chunk_u64);
                 if should_emit_progress(last_recorded_bytes, downloaded_bytes, total_bytes) {
                     last_recorded_bytes = Some(downloaded_bytes);
-                    change_state(app, |state| {
+                    change_state(&app, |state| {
                         state.record_progress(downloaded_bytes, total_bytes);
                     });
                 }
@@ -623,12 +635,12 @@ async fn install(app: &AppHandle, update: Update) -> Result<(), UpdateError> {
     // Without a Content-Length the chunks never reach a total, so the banner
     // would never switch to "Installing".
     let total = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    change_state(app, |state| state.record_progress(total, Some(total)));
+    change_state(&app, |state| state.record_progress(total, Some(total)));
 
     tauri::async_runtime::spawn_blocking(move || update.install(bytes))
         .await
         .map_err(|join_error| {
-            UpdateError::InstallFailed(format!("Updater installer task failed: {join_error}"))
+            UpdateError::Other(format!("Updater installer task failed: {join_error}"))
         })?
         .map_err(classify)
 }
@@ -1019,7 +1031,7 @@ mod tests {
                 &PluginError::Network(
                     "Download request failed with status: 404 Not Found".to_owned()
                 ),
-                UpdateError::InstallFailed
+                UpdateError::Other
             ),
             UpdateError::InvalidRelease(
                 "`Download request failed with status: 404 Not Found`".to_owned()
@@ -1044,11 +1056,8 @@ mod tests {
             UpdateError::SignatureVerification(PluginError::MissingSignedVersion.to_string())
         );
         assert_eq!(
-            classify_error(
-                &PluginError::TempDirNotOnSameMountPoint,
-                UpdateError::InstallFailed
-            ),
-            UpdateError::InstallFailed(PluginError::TempDirNotOnSameMountPoint.to_string())
+            classify_error(&PluginError::TempDirNotOnSameMountPoint, UpdateError::Other),
+            UpdateError::Other(PluginError::TempDirNotOnSameMountPoint.to_string())
         );
     }
 

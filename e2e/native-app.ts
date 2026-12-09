@@ -14,6 +14,8 @@ export const loopback = "127.0.0.1";
 export const elementKey = "element-6066-11e4-a52e-4f735466cecf";
 export const elements = z.array(z.object({ [elementKey]: z.string() }));
 export const session = z.object({ sessionId: z.string() });
+
+export type Driver = { readonly origin: string; readonly sessionPath: string };
 const status = z.object({ ready: z.boolean() });
 
 export function rustHostTarget(): string {
@@ -174,4 +176,28 @@ export async function webdriver<T>(
 	}
 	const result: unknown = await response.json();
 	return z.object({ value: payload }).parse(result).value;
+}
+
+// The plugin's refresh returns before the old document unloads, so wait for a
+// marker set on the old one to disappear.
+export async function reload(driver: Driver) {
+	const execute = (script: string) =>
+		webdriver(
+			driver.origin,
+			`${driver.sessionPath}/execute/sync`,
+			z.unknown(),
+			{
+				script,
+				args: [],
+			},
+		);
+	await execute("window.canopyBeforeReload = true; return null;");
+	await webdriver(driver.origin, `${driver.sessionPath}/refresh`, z.null(), {});
+	const reloaded = await pollUntil(Date.now() + 10_000, async () => {
+		const marker = await execute(
+			"return window.canopyBeforeReload ?? null;",
+		).catch(() => true);
+		return marker === null ? true : undefined;
+	});
+	ok(reloaded, "The window never reloaded");
 }
