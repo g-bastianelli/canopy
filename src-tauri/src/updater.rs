@@ -39,6 +39,11 @@ pub(crate) enum UpdateCheckOutcome {
     #[serde(rename_all = "camelCase")]
     UpToDate { current_version: String },
     #[serde(rename_all = "camelCase")]
+    Installing {
+        version: String,
+        current_version: String,
+    },
+    #[serde(rename_all = "camelCase")]
     Unavailable {
         reason: UnavailableReason,
         current_version: String,
@@ -80,12 +85,14 @@ struct DownloadProgressPayload {
     total_bytes: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 enum Activity {
     #[default]
     Idle,
     Checking,
-    Installing,
+    Installing {
+        version: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -111,20 +118,20 @@ impl<T> Default for Coordinator<T> {
 
 impl<T: Clone> Coordinator<T> {
     fn begin_check(&mut self) -> Result<(), UpdateCommandError> {
-        match self.activity {
+        match &self.activity {
             Activity::Idle => {
                 self.activity = Activity::Checking;
                 Ok(())
             }
             Activity::Checking => Err(UpdateCommandError::CheckInProgress),
-            Activity::Installing => Err(UpdateCommandError::InstallInProgress),
+            Activity::Installing { .. } => Err(UpdateCommandError::InstallInProgress),
         }
     }
 
     fn begin_install(&mut self, requested_version: &str) -> Result<T, UpdateCommandError> {
-        match self.activity {
+        match &self.activity {
             Activity::Checking => Err(UpdateCommandError::CheckInProgress),
-            Activity::Installing => Err(UpdateCommandError::InstallInProgress),
+            Activity::Installing { .. } => Err(UpdateCommandError::InstallInProgress),
             Activity::Idle => {
                 let Some(entry) = self
                     .pending
@@ -136,7 +143,9 @@ impl<T: Clone> Coordinator<T> {
                     });
                 };
                 let item = entry.item.clone();
-                self.activity = Activity::Installing;
+                self.activity = Activity::Installing {
+                    version: requested_version.to_owned(),
+                };
                 Ok(item)
             }
         }
@@ -149,6 +158,13 @@ impl<T: Clone> Coordinator<T> {
 
     fn reset_activity(&mut self) {
         self.activity = Activity::Idle;
+    }
+
+    fn installing_version(&self) -> Option<String> {
+        match &self.activity {
+            Activity::Installing { version } => Some(version.clone()),
+            Activity::Idle | Activity::Checking => None,
+        }
     }
 }
 
@@ -232,9 +248,8 @@ pub(crate) fn is_plugin_configured(plugin_config: Option<&serde_json::Value>) ->
         })
 }
 
-// `tauri-plugin-updater` falls back to `executable_path.parent()` on macOS when
-// the binary is not inside `*.app/Contents/MacOS`, which would overwrite
-// `target/debug` if an unbundled binary ever installed an update.
+// Outside `*.app/Contents/MacOS` the plugin installs into the binary's parent,
+// which would overwrite `target/debug`.
 fn is_bundled_macos_executable(executable_path: &Path) -> bool {
     let Some(macos_dir) = executable_path.parent() else {
         return false;
@@ -393,22 +408,27 @@ fn classify_error(
     }
 }
 
-/// Checks GitHub Releases for a newer signed Canopy version without exposing
-/// generic `updater:default` capabilities to the webview, enforcing `.app`
-/// bundle path safety, GitHub-only download URLs, and serialized checks in Rust.
+/// Exposed instead of `updater:default` so the bundle, URL and concurrency guards
+/// stay in Rust.
 #[tauri::command]
 pub(crate) async fn check_for_update(
     app: AppHandle,
     store: State<'_, UpdaterStore>,
 ) -> Result<UpdateCheckOutcome, UpdateCommandError> {
     let current_version = app.package_info().version.to_string();
-    let current_exe = std::env::current_exe().ok();
-    let unavailable = runtime_unavailability_reason(
-        tauri::is_dev(),
-        current_exe.as_deref(),
-        app.config().plugins.0.get("updater"),
-    )
-    .or_else(|| current_exe.as_deref().and_then(read_only_location_reason));
+    let plugin_config = app.config().plugins.0.get("updater").cloned();
+    let unavailable = tauri::async_runtime::spawn_blocking(move || {
+        let current_exe = std::env::current_exe().ok();
+        runtime_unavailability_reason(
+            tauri::is_dev(),
+            current_exe.as_deref(),
+            plugin_config.as_ref(),
+        )
+        .or_else(|| current_exe.as_deref().and_then(read_only_location_reason))
+    })
+    .await
+    // The guards panicked, so nothing vouches for this instance.
+    .unwrap_or(Some(UnavailableReason::NotBundled));
     if let Some(reason) = unavailable {
         return Ok(UpdateCheckOutcome::Unavailable {
             reason,
@@ -416,6 +436,13 @@ pub(crate) async fn check_for_update(
         });
     }
 
+    // A reloaded webview lost its banner, so report the running install instead of failing.
+    if let Some(version) = store.0.lock().installing_version() {
+        return Ok(UpdateCheckOutcome::Installing {
+            version,
+            current_version,
+        });
+    }
     let guard = store.0.start_check()?;
     let classify = |error: PluginError| {
         classify_error(&error, |message| UpdateCommandError::InvalidRelease {
@@ -442,7 +469,14 @@ pub(crate) async fn check_for_update(
         });
     };
 
-    let update = updater.check().await.map_err(classify)?;
+    let update = match updater.check().await {
+        Ok(update) => update,
+        // Only the latest successful check may leave an update installable.
+        Err(error) => {
+            guard.finish(None);
+            return Err(classify(error));
+        }
+    };
 
     let Some(update) = update else {
         guard.finish(None);
@@ -473,10 +507,8 @@ pub(crate) async fn check_for_update(
     })
 }
 
-/// Downloads, verifies, and installs the previously checked Canopy update and
-/// requests an application restart, keeping bundle replacement and process
-/// lifecycle inside Rust rather than granting `updater:default` or
-/// `process:default` permissions to the webview.
+/// Exposed instead of `updater:default` and `process:default` so only a checked,
+/// signature-verified update can replace the bundle and restart the app.
 #[tauri::command]
 pub(crate) async fn install_update(
     app: AppHandle,
@@ -554,7 +586,13 @@ pub(crate) async fn install_update(
             guard.finish(None);
             Err(error)
         }
-        Err(error) => Err(error),
+        Err(
+            error @ (UpdateCommandError::Network { .. }
+            | UpdateCommandError::InstallFailed { .. }
+            | UpdateCommandError::CheckInProgress
+            | UpdateCommandError::InstallInProgress
+            | UpdateCommandError::NoPendingUpdate { .. }),
+        ) => Err(error),
     }
 }
 
@@ -783,6 +821,7 @@ mod tests {
         {
             let (payload, install_guard) = store.start_install("0.2.0")?;
             assert_eq!(payload, "payload-0.2.0");
+            assert_eq!(store.lock().installing_version().as_deref(), Some("0.2.0"));
             assert_eq!(
                 store.start_check().err(),
                 Some(UpdateCommandError::InstallInProgress)

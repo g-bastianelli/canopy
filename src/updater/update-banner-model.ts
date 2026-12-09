@@ -180,6 +180,13 @@ function outcomeToBannerModel(
 			showQuietOutcomes
 				? UpdateBannerModel.Unavailable({ reason })
 				: UpdateBannerModel.Idle(),
+		Installing: ({ version }) =>
+			UpdateBannerModel.Installing({
+				version,
+				downloadedBytes: 0,
+				totalBytes: null,
+				hidden: false,
+			}),
 	});
 }
 
@@ -229,6 +236,17 @@ export function resolveInstallSuccess(
 		: current;
 }
 
+// The queued release is no longer trusted after these, so Retry checks again.
+const REQUIRES_FRESH_CHECK: Readonly<Record<UpdaterErrorKind, boolean>> = {
+	staleUpdate: true,
+	signatureVerification: true,
+	invalidRelease: true,
+	busy: false,
+	network: false,
+	installFailed: false,
+	protocol: false,
+};
+
 export function resolveInstallFailure(
 	current: UpdateBannerModel,
 	failure: {
@@ -237,16 +255,11 @@ export function resolveInstallFailure(
 		readonly reason: string;
 	},
 ): UpdateBannerModel {
-	const requiresFreshCheck =
-		failure.kind === "staleUpdate" ||
-		failure.kind === "signatureVerification" ||
-		failure.kind === "invalidRelease";
-
 	return activeInstall(current)?.version === failure.version
 		? UpdateBannerModel.InstallFailed({
 				version: failure.version,
 				reason: failure.reason,
-				retryMode: requiresFreshCheck ? "check" : "install",
+				retryMode: REQUIRES_FRESH_CHECK[failure.kind] ? "check" : "install",
 			})
 		: current;
 }

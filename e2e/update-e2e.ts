@@ -88,7 +88,10 @@ async function updateE2e() {
 			cause: error,
 		});
 	} finally {
-		await stopInstalledApp(binary);
+		// A cleanup failure must not hide the test failure that carries the logs path.
+		await stopInstalledApp(binary).catch((error: unknown) => {
+			process.stderr.write(`${String(error)}\n`);
+		});
 		release.server.close();
 	}
 	await rm(work, { recursive: true, force: true });

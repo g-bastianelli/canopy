@@ -42,6 +42,32 @@ describe("UpdateBanner Story", () => {
 	);
 
 	it.effect(
+		"shows the running install again when a reloaded window checks during it",
+		() =>
+			Effect.gen(function* () {
+				const s = yield* Story.make(UpdateBannerNoDeps, {});
+				s.expectExact(CheckForUpdate).resolve(
+					CheckForUpdate,
+					UpdateBannerMessage.SucceededCheckForUpdate({
+						outcome: UpdateCheckOutcome.Installing({
+							version: "0.2.0",
+							currentVersion: "0.1.0",
+						}),
+					}),
+				);
+				expect(s.model).toEqual(
+					UpdateBannerModel.Installing({
+						version: "0.2.0",
+						downloadedBytes: 0,
+						totalBytes: null,
+						hidden: false,
+					}),
+				);
+				expect(s.subscriptions).toContain('download-progress:"0.2.0"');
+			}),
+	);
+
+	it.effect(
 		"reveals an in-flight check when the menu item is clicked, even after dismissal",
 		() =>
 			Effect.gen(function* () {

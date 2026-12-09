@@ -31,6 +31,10 @@ export const UpdateCheckOutcome = UiSchema.TaggedEnum({
 	UpToDate: {
 		currentVersion: Schema.String,
 	},
+	Installing: {
+		version: Schema.String,
+		currentVersion: Schema.String,
+	},
 	Unavailable: {
 		reason: UnavailableReason,
 		currentVersion: Schema.String,
