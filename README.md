@@ -38,7 +38,10 @@ See [AGENTS.md](AGENTS.md) for conventions.
 Run the Release workflow from `main` or push a matching version tag on a
 commit already in `main`. Review the ref when approving the `release`
 environment. Configure the Apple signing and notarization secrets in that
-environment for signed, notarized builds.
+environment for signed, notarized builds. Without them, the bundle is ad-hoc
+signed (`signingIdentity: "-"`): macOS blocks the first launch of a
+downloaded copy until the user clicks Open Anyway in System Settings >
+Privacy & Security. Updates installed by the app need no such step.
 
 To enable signed in-app auto-updates (`Canopy > Check for Updates…` and silent
 startup checks against GitHub Releases):
