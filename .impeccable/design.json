@@ -1,6 +1,6 @@
 {
 	"schemaVersion": 2,
-	"generatedAt": "2026-12-09T17:42:00Z",
+	"generatedAt": "2026-12-09T17:44:00Z",
 	"title": "Design System: Canopy",
 	"extensions": {
 		"colorMeta": {
@@ -251,7 +251,7 @@
 			"name": "Merged Pull Request Badge",
 			"kind": "chip",
 			"refersTo": "pr-badge-merged",
-			"description": "Merged GitHub pull request badge attached to a cleanup-eligible branch label.",
+			"description": "Merged GitHub pull request state badge attached to a branch label (shown whenever the branch tip is the PR head or an ancestor, independent of local cleanup eligibility).",
 			"html": "<span class=\"ds-pr-merged\"><svg viewBox=\"0 0 16 16\" width=\"11\" height=\"11\" aria-hidden=\"true\"><circle cx=\"4.5\" cy=\"4\" r=\"1.7\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\"/><circle cx=\"4.5\" cy=\"12\" r=\"1.7\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\"/><circle cx=\"11.5\" cy=\"12\" r=\"1.7\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\"/><path fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" d=\"M4.5 5.7v4.6M8.5 4h2a1 1 0 0 1 1 1v5.3\"/></svg>#2535 Merged</span>",
 			"css": ".ds-pr-merged { height: 20px; padding: 0 6px; border-radius: var(--radius-sm, 4px); display: inline-flex; align-items: center; gap: 4px; background: color-mix(in srgb, var(--color-merged, #c49bff) 14%, var(--color-canvas, #0f1b18)); border: 1px solid color-mix(in srgb, var(--color-merged, #c49bff) 55%, transparent); color: var(--color-merged, #c49bff); font: 600 11px/1 var(--font-ui, system-ui); font-variant-numeric: tabular-nums; }"
 		},

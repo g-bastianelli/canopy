@@ -293,7 +293,7 @@ Every interactive component specifies all states: default, hover, `:focus-visibl
   - Remote-only branch: transparent background, `60%` lane border, `#9eb5a8` text, leading cloud SVG.
   - Tag: `10px` pill radius, `#1f342d` fill, `#2e473d` border.
   - Worktree: `#1f342d` fill with branch-fork icon and folder name; missing worktree shifts border and text to `#f2c96b` warning.
-  - Pull Request badge: `#79e6ac` tint for Open, `#c49bff` tint + checkmark for Merged cleanup-eligible, `#9eb5a8` neutral for Draft, `#f28b82` outline for Closed.
+  - Pull Request badge: `#79e6ac` tint for Open, `#c49bff` tint for Merged (with local `Delete <branch>` cleanup offered separately when eligible per AC-050), `#9eb5a8` neutral for Draft, `#f28b82` outline for Closed.
 
 ### Side Panel
 
