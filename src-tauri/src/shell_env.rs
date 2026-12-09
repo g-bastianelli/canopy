@@ -363,7 +363,7 @@ enum CommandTimeoutOutcome {
 struct ProbeStdoutCollector {
     capture_markers: bool,
     window: Vec<u8>,
-    scanned_offset: usize,
+    latest_start: Option<usize>,
     last_captured: Option<Vec<u8>>,
 }
 
@@ -372,7 +372,7 @@ impl ProbeStdoutCollector {
         Self {
             capture_markers,
             window: Vec::new(),
-            scanned_offset: 0,
+            latest_start: None,
             last_captured: None,
         }
     }
@@ -381,13 +381,21 @@ impl ProbeStdoutCollector {
         if !self.capture_markers {
             return;
         }
+        let prev_len = self.window.len();
         self.window.extend_from_slice(bytes);
-        let overlap = PATH_END_MARKER.len().saturating_sub(1);
-        let scan_from = self.scanned_offset.saturating_sub(overlap);
-        let found_end = self.window[scan_from..]
+
+        let start_scan_from = prev_len.saturating_sub(PATH_START_MARKER.len().saturating_sub(1));
+        if let Some(rel) = self.window[start_scan_from..]
+            .windows(PATH_START_MARKER.len())
+            .rposition(|window| window == PATH_START_MARKER)
+        {
+            self.latest_start = Some(start_scan_from + rel);
+        }
+
+        let end_scan_from = prev_len.saturating_sub(PATH_END_MARKER.len().saturating_sub(1));
+        let found_end = self.window[end_scan_from..]
             .windows(PATH_END_MARKER.len())
             .any(|window| window == PATH_END_MARKER);
-        self.scanned_offset = self.window.len();
 
         if found_end || self.window.len() > MAX_PROBE_WINDOW_BYTES {
             self.compact(found_end);
@@ -397,39 +405,28 @@ impl ProbeStdoutCollector {
     fn compact(&mut self, check_frame: bool) {
         if check_frame && let Some((found, frame_end)) = extract_marked_path_frame(&self.window) {
             self.last_captured = (!found.is_empty()).then_some(found);
-            self.window.drain(..frame_end);
-            self.scanned_offset = self.window.len();
+            self.drain_prefix(frame_end);
         }
         if self.window.len() <= MAX_PROBE_WINDOW_BYTES {
             return;
         }
-        // Check tail only when compacting due to window overflow; avoid rescanning
-        // an entire multi-hundred-KiB unfinished PATH frame on every read.
-        let search_tail_from = self
-            .window
-            .len()
-            .saturating_sub(MAX_PROBE_WINDOW_BYTES)
-            .min(self.window.len());
-        let unclosed_start = self
-            .window
-            .windows(PATH_START_MARKER.len())
-            .position(|window| window == PATH_START_MARKER)
+        let retain_from = self
+            .latest_start
             .filter(|idx| self.window.len().saturating_sub(*idx) <= MAX_PROBE_PATH_BYTES)
-            .or_else(|| {
-                self.window[search_tail_from..]
-                    .windows(PATH_START_MARKER.len())
-                    .rposition(|window| window == PATH_START_MARKER)
-                    .map(|rel| search_tail_from + rel)
+            .unwrap_or_else(|| {
+                self.window
+                    .len()
+                    .saturating_sub(PATH_START_MARKER.len().saturating_sub(1))
             });
-        let retain_from = unclosed_start.unwrap_or_else(|| {
-            self.window
-                .len()
-                .saturating_sub(PATH_START_MARKER.len().saturating_sub(1))
-        });
-        if retain_from > 0 {
-            self.window.drain(..retain_from);
-            self.scanned_offset = self.window.len();
+        self.drain_prefix(retain_from);
+    }
+
+    fn drain_prefix(&mut self, count: usize) {
+        if count == 0 {
+            return;
         }
+        self.window.drain(..count);
+        self.latest_start = self.latest_start.and_then(|idx| idx.checked_sub(count));
     }
 
     fn finish(mut self) -> Option<OsString> {
@@ -758,6 +755,22 @@ done
         assert!(collector.window.len() <= MAX_PROBE_WINDOW_BYTES);
         let expected = String::from_utf8(large_path).expect("ascii");
         assert_eq!(collector.finish(), Some(OsString::from(expected)));
+    }
+
+    #[test]
+    fn retains_newest_start_marker_across_stray_banner_marker() {
+        let mut collector = ProbeStdoutCollector::new(true);
+        let path = "/somewhere/bin:".repeat(15_000);
+        let mut stream = PATH_START_MARKER.to_vec();
+        stream.resize(1856 * 1024, b'x');
+        stream.extend_from_slice(PATH_START_MARKER);
+        stream.extend_from_slice(path.as_bytes());
+        stream.extend_from_slice(PATH_END_MARKER);
+
+        for chunk in stream.chunks(4096) {
+            collector.push(chunk);
+        }
+        assert_eq!(collector.finish(), Some(OsString::from(path)));
     }
 
     #[test]
