@@ -139,13 +139,15 @@ impl ProcessRunner {
         let output =
             self.run_git_output(path, GitRunMode::Read, ["rev-parse", "--show-toplevel"])?;
         if !output.success {
-            return Err(CommandError::from_git_failure(
+            let mut error = CommandError::from_git_failure(
                 output.command,
                 output.exit_code,
                 &output.stdout,
                 &output.stderr,
                 FailureClass::Other,
-            ));
+            );
+            error.message = format!("Could not open `{}`: {}", path.display(), error.message);
+            return Err(error);
         }
 
         let trimmed = strip_single_trailing_lf(&output.stdout);
@@ -610,7 +612,8 @@ exit 128
             .expect_err("non-repo must fail");
         assert_eq!(err.exit_code, Some(128));
         assert_ne!(err.output, "");
-        assert_eq!(err.message, err.output);
+        assert!(err.message.contains(&non_repo.display().to_string()));
+        assert!(err.message.contains(&err.output));
 
         let missing_dir = temp.path().join("does-not-exist");
         let missing_err = runner
@@ -650,6 +653,7 @@ exit 128
             .expect_err("failed probe must return error");
         assert_eq!(err.exit_code, Some(128));
         assert!(err.output.contains("dubious ownership"));
+        assert!(err.message.contains(&repo_dir.display().to_string()));
         assert!(err.message.contains("dubious ownership"));
     }
 

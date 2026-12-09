@@ -17,22 +17,30 @@ enum RunnerSlotState {
     Failed(String),
 }
 
+struct RunnerSlotInner {
+    state: RunnerSlotState,
+    pending_waiters: usize,
+}
+
 struct RunnerSlot {
-    state: Mutex<RunnerSlotState>,
+    inner: Mutex<RunnerSlotInner>,
     ready: Condvar,
 }
 
 impl RunnerSlot {
     fn new_pending() -> Self {
         Self {
-            state: Mutex::new(RunnerSlotState::Pending),
+            inner: Mutex::new(RunnerSlotInner {
+                state: RunnerSlotState::Pending,
+                pending_waiters: 0,
+            }),
             ready: Condvar::new(),
         }
     }
 
     fn try_ready_now(&self) -> Option<Result<Arc<ProcessRunner>, CommandError>> {
-        let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        match &*guard {
+        let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        match &guard.state {
             RunnerSlotState::Pending => None,
             RunnerSlotState::Ready(runner) => Some(Ok(Arc::clone(runner))),
             RunnerSlotState::Failed(message) => Some(Err(CommandError::internal(message))),
@@ -40,31 +48,59 @@ impl RunnerSlot {
     }
 
     fn resolve(&self, runner: Arc<ProcessRunner>) {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        *guard = RunnerSlotState::Ready(runner);
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.state = RunnerSlotState::Ready(runner);
         self.ready.notify_all();
     }
 
     fn fail(&self, message: impl Into<String>) {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        *guard = RunnerSlotState::Failed(message.into());
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.state = RunnerSlotState::Failed(message.into());
         self.ready.notify_all();
     }
 
     fn wait(&self) -> Result<Arc<ProcessRunner>, CommandError> {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        loop {
-            match &*guard {
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut counted_pending = false;
+        let outcome = loop {
+            match &guard.state {
                 RunnerSlotState::Pending => {
+                    if !counted_pending {
+                        guard.pending_waiters += 1;
+                        counted_pending = true;
+                        self.ready.notify_all();
+                    }
                     guard = self
                         .ready
                         .wait(guard)
                         .unwrap_or_else(PoisonError::into_inner);
                 }
-                RunnerSlotState::Ready(runner) => return Ok(Arc::clone(runner)),
-                RunnerSlotState::Failed(message) => return Err(CommandError::internal(message)),
+                RunnerSlotState::Ready(runner) => break Ok(Arc::clone(runner)),
+                RunnerSlotState::Failed(message) => break Err(CommandError::internal(message)),
             }
+        };
+        if counted_pending {
+            guard.pending_waiters = guard.pending_waiters.saturating_sub(1);
         }
+        outcome
+    }
+
+    #[cfg(test)]
+    fn wait_for_pending_waiters(&self, expected: usize, timeout: std::time::Duration) -> bool {
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let deadline = std::time::Instant::now() + timeout;
+        while guard.pending_waiters < expected {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (next_guard, _) = self
+                .ready
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            guard = next_guard;
+        }
+        true
     }
 }
 
@@ -148,13 +184,29 @@ mod tests {
 
     #[test]
     fn runner_waits_for_background_resolution_and_unblocks_all_callers() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
         tauri::async_runtime::block_on(async {
             let state = Arc::new(BackendState::new_pending());
             let first_state = Arc::clone(&state);
             let second_state = Arc::clone(&state);
+            let (tx, rx) = mpsc::channel();
+            let first_tx = tx.clone();
+            let second_tx = tx;
 
-            let first = tauri::async_runtime::spawn(async move { first_state.runner().await });
-            let second = tauri::async_runtime::spawn(async move { second_state.runner().await });
+            tauri::async_runtime::spawn(async move {
+                let _ = first_tx.send(first_state.runner().await);
+            });
+            tauri::async_runtime::spawn(async move {
+                let _ = second_tx.send(second_state.runner().await);
+            });
+
+            let wait_timeout = Duration::from_secs(5);
+            assert!(
+                state.runner_slot.wait_for_pending_waiters(2, wait_timeout),
+                "both callers must reach the pending wait before resolving"
+            );
 
             let env = ShellEnv::with_executables(
                 OsString::from("/usr/bin"),
@@ -165,8 +217,14 @@ mod tests {
                 .runner_slot
                 .resolve(Arc::new(ProcessRunner::new(Arc::new(env))));
 
-            let first_runner = first.await.expect("join first").expect("first ok");
-            let second_runner = second.await.expect("join second").expect("second ok");
+            let first_runner = rx
+                .recv_timeout(wait_timeout)
+                .expect("first waiter must wake within timeout")
+                .expect("first ok");
+            let second_runner = rx
+                .recv_timeout(wait_timeout)
+                .expect("second waiter must wake within timeout")
+                .expect("second ok");
             assert_eq!(
                 first_runner.shell_env().path_source(),
                 PathSource::InheritedFallback

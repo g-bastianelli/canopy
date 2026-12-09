@@ -220,15 +220,32 @@ fn probe_login_shell_path(shell: &Path, timeout: Duration) -> Option<OsString> {
 
     // Interactive login shells read `.zshrc`/`.bashrc`, which is where Homebrew
     // and user shims (e.g., `~/.paradev/bin`) are commonly added on macOS.
-    // Fall back to a non-interactive login shell if interactive init fails.
-    run_shell_probe(shell, &["-l", "-i", "-c", script], timeout)
-        .or_else(|| run_shell_probe(shell, &["-l", "-c", script], timeout))
+    // Skip process-group isolation for the interactive probe when a controlling
+    // terminal is present so Bash does not stop itself on SIGTTIN without
+    // `setsid` (`unsafe` is forbidden). Fall back to non-interactive login shell.
+    let isolate_interactive = !has_controlling_terminal();
+    run_shell_probe(
+        shell,
+        &["-l", "-i", "-c", script],
+        timeout,
+        isolate_interactive,
+    )
+    .or_else(|| run_shell_probe(shell, &["-l", "-c", script], timeout, true))
 }
 
-fn run_shell_probe(shell: &Path, args: &[&str], timeout: Duration) -> Option<OsString> {
+fn has_controlling_terminal() -> bool {
+    std::fs::File::open("/dev/tty").is_ok()
+}
+
+fn run_shell_probe(
+    shell: &Path,
+    args: &[&str],
+    timeout: Duration,
+    isolate_process_group: bool,
+) -> Option<OsString> {
     let mut command = Command::new(shell);
     command.args(args);
-    run_command_with_timeout(&mut command, timeout, true)
+    run_command_with_timeout(&mut command, timeout, true, isolate_process_group)
         .filter(|(_, exited_ok)| *exited_ok)
         .and_then(|(marked_path, _)| marked_path)
 }
@@ -330,7 +347,7 @@ fn validate_git_binary(candidate: &Path, path_env: &OsStr) -> GitValidation {
         .env("PATH", path_env)
         .env("GIT_TERMINAL_PROMPT", "0");
 
-    match run_command_with_timeout_raw(&mut command, GIT_VERSION_TIMEOUT, false) {
+    match run_command_with_timeout_raw(&mut command, GIT_VERSION_TIMEOUT, false, true) {
         CommandTimeoutOutcome::Exited {
             exited_ok: true, ..
         } => GitValidation::Valid,
@@ -486,8 +503,9 @@ fn run_command_with_timeout(
     command: &mut Command,
     timeout: Duration,
     capture_markers: bool,
+    isolate_process_group: bool,
 ) -> Option<(Option<OsString>, bool)> {
-    match run_command_with_timeout_raw(command, timeout, capture_markers) {
+    match run_command_with_timeout_raw(command, timeout, capture_markers, isolate_process_group) {
         CommandTimeoutOutcome::Exited {
             marked_path,
             exited_ok,
@@ -500,9 +518,12 @@ fn run_command_with_timeout_raw(
     command: &mut Command,
     timeout: Duration,
     capture_markers: bool,
+    isolate_process_group: bool,
 ) -> CommandTimeoutOutcome {
+    if isolate_process_group {
+        command.process_group(0);
+    }
     let mut child = match command
-        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -531,7 +552,7 @@ fn run_command_with_timeout_raw(
             Ok(Some(status)) => break Some(status),
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    terminate_probe_process(&mut child);
+                    terminate_probe_process(&mut child, isolate_process_group);
                     break None;
                 }
                 if !stdout_progress && !stderr_progress {
@@ -539,7 +560,7 @@ fn run_command_with_timeout_raw(
                 }
             }
             Err(_) => {
-                terminate_probe_process(&mut child);
+                terminate_probe_process(&mut child, isolate_process_group);
                 break None;
             }
         }
@@ -567,8 +588,9 @@ fn run_command_with_timeout_raw(
     }
 }
 
-fn terminate_probe_process(child: &mut Child) {
-    if let Ok(raw_pid) = i32::try_from(child.id())
+fn terminate_probe_process(child: &mut Child, isolate_process_group: bool) {
+    if isolate_process_group
+        && let Ok(raw_pid) = i32::try_from(child.id())
         && let Some(pid) = Pid::from_raw(raw_pid)
     {
         let _ = kill_process_group(pid, Signal::KILL);
@@ -758,9 +780,6 @@ done
 
         let temp = TempDir::new().expect("create temp dir");
         let pid_file = temp.path().join("child.pid");
-        let fallback_bin = temp.path().join("fallback-bin");
-        fs::create_dir_all(&fallback_bin).expect("create fallback bin dir");
-        write_executable(&fallback_bin, "git", "#!/bin/sh\nexit 0\n");
 
         let hanging_shell = write_executable(
             temp.path(),
@@ -771,12 +790,13 @@ done
             ),
         );
 
-        let env = ShellEnv::detect_with_shell(
+        let outcome = run_shell_probe(
             &hanging_shell,
-            Some(fallback_bin.as_os_str().to_os_string()),
+            &["-l", "-c", "true"],
             Duration::from_millis(200),
+            true,
         );
-        assert_eq!(env.path_source(), PathSource::InheritedFallback);
+        assert_eq!(outcome, None);
 
         let pid_text = fs::read_to_string(&pid_file).expect("child sleep should write pid file");
         let raw_pid: i32 = pid_text.trim().parse().expect("parse child sleep pid");
