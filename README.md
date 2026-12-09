@@ -51,5 +51,7 @@ startup checks against GitHub Releases):
    `plugins.updater.pubkey` in `src-tauri/tauri.conf.json` and commit it.
 3. Add `TAURI_SIGNING_PRIVATE_KEY` (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if
    password-protected) to the GitHub `release` environment secrets so the
-   Release workflow publishes the signed `.app.tar.gz`, `.sig` and
-   `latest.json` assets.
+   Release workflow uploads the signed `.app.tar.gz`, `.sig` and
+   `latest.json` assets to the draft release.
+4. Publish that draft on GitHub. The updater reads the latest published
+   release, so installed apps only see the new version after this step.

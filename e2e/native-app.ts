@@ -71,14 +71,19 @@ export async function selectPort() {
 	return address.port;
 }
 
-export function startApp(binary: string, port: number, logPath: string) {
+export function startApp(
+	binary: string,
+	port: number,
+	logPath: string,
+	lifetime = 60_000,
+) {
 	const log = openSync(logPath, "w");
 	try {
 		return spawn(binary, {
 			cwd: root,
 			env: { ...process.env, TAURI_WEBDRIVER_PORT: String(port) },
 			stdio: ["ignore", log, log],
-			timeout: 60_000,
+			timeout: lifetime,
 			killSignal: "SIGKILL",
 		});
 	} finally {

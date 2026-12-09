@@ -277,7 +277,8 @@ async function serveRelease(
 async function openWindow(binary: string, logPath: string) {
 	const port = await selectPort();
 	const origin = `http://${loopback}:${port}`;
-	const app = startApp(binary, port, logPath);
+	// Outlives the longest flow: 15 s WebDriver, 30 s button, 120 s install.
+	const app = startApp(binary, port, logPath, 180_000);
 	await once(app, "spawn");
 	if ((await waitForWebDriver(origin, port, app)) === "port-in-use") {
 		throw new Error(`WebDriver port ${port} belongs to another process`);

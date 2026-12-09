@@ -46,6 +46,21 @@ describe("verifyMinisignArchive", () => {
 		).toThrow("must not contain whitespace");
 	});
 
+	it("rejects a trusted comment rewritten to claim another version", () => {
+		const retagged = Buffer.from(
+			Buffer.from(SIGNATURE_FOR_0_2_0, "base64")
+				.toString("utf8")
+				.replace("version:0.2.0", "version:0.3.0"),
+		).toString("base64");
+		expect(() =>
+			verifyMinisignArchive({
+				...valid,
+				signatureBase64: retagged,
+				expectedVersion: "0.3.0",
+			}),
+		).toThrow("global signature verification failed");
+	});
+
 	it("requires a signed version only when the app config does", () => {
 		const unversioned = {
 			...valid,
