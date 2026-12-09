@@ -639,6 +639,8 @@ exit 128
                 &main_repo,
                 GitRunMode::Mutation,
                 [
+                    OsStr::new("-c"),
+                    OsStr::new("core.hooksPath=/dev/null"),
                     OsStr::new("worktree"),
                     OsStr::new("add"),
                     OsStr::new("-b"),

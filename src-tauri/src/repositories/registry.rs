@@ -154,6 +154,12 @@ impl RepositoryRegistry {
         Ok(handle.canonical_path.clone())
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_operation_locked(&self, repository_id: &RepositoryId) -> bool {
+        self.handle_for(repository_id)
+            .is_ok_and(|handle| handle.operation_lock.try_lock().is_err())
+    }
+
     /// Single entry point for mutating operations on a repository. Acquires the
     /// per-repository operation lock, emits `operation-started`, runs `task`
     /// on a blocking thread, and emits `operation-finished` before releasing
@@ -566,6 +572,13 @@ mod tests {
 
     #[test]
     fn keeps_mutations_serialized_across_close_reopen_and_dropped_caller() {
+        struct ReleaseOnDrop(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for ReleaseOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
         tauri::async_runtime::block_on(async {
             let registry = Arc::new(RepositoryRegistry::new());
             let temp = TempDir::new().expect("temp dir");
@@ -579,7 +592,7 @@ mod tests {
             let active = Arc::new(AtomicUsize::new(0));
             let max_concurrent = Arc::new(AtomicUsize::new(0));
             let started_signal = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let release_first = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let release_guard = ReleaseOnDrop(Arc::new(std::sync::atomic::AtomicBool::new(false)));
 
             let reg_one = Arc::clone(&registry);
             let sink_one = Arc::clone(&sink);
@@ -587,7 +600,7 @@ mod tests {
             let active_one = Arc::clone(&active);
             let max_one = Arc::clone(&max_concurrent);
             let started_one = Arc::clone(&started_signal);
-            let release_one = Arc::clone(&release_first);
+            let release_one = Arc::clone(&release_guard.0);
 
             // Hold op-dropped on `release_first` through abort, close, reopen, and
             // queueing op-reopened so lock contention across reopen is deterministic.
@@ -615,6 +628,10 @@ mod tests {
             registry.close(&session_one.id).expect("close session_one");
             let session_two = registry.register_canonical_path(repo_dir);
             assert_ne!(session_one.id, session_two.id);
+            assert!(
+                registry.is_operation_locked(&session_two.id),
+                "reopened session must share the active operation lock"
+            );
 
             let reg_two = Arc::clone(&registry);
             let sink_two = Arc::clone(&sink);
@@ -632,10 +649,8 @@ mod tests {
                     .await
             });
 
-            std::thread::sleep(std::time::Duration::from_millis(25));
-            // op-reopened must still be waiting on op-dropped's lock.
             assert_eq!(test_sink.snapshot().len(), 1);
-            release_first.store(true, Ordering::SeqCst);
+            drop(release_guard);
 
             reopened_task
                 .await

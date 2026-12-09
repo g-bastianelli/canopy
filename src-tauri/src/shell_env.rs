@@ -14,7 +14,9 @@ use ts_rs::TS;
 
 const DEFAULT_SHELL: &str = "/bin/zsh";
 const LOG_FILE_NAME: &str = "canopy.log";
-const MAX_PROBE_STDOUT_BYTES: usize = 1024 * 1024;
+const MAX_PROBE_WINDOW_BYTES: usize = 128 * 1024;
+const MAX_CHUNKS_PER_POLL: usize = 8;
+const POST_EXIT_DRAIN_CAP: Duration = Duration::from_millis(50);
 const PATH_START_MARKER: &[u8] = b"__CANOPY_PATH_START__";
 const PATH_END_MARKER: &[u8] = b"__CANOPY_PATH_END__";
 const SHELL_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -206,14 +208,14 @@ fn probe_login_shell_path(shell: &Path, timeout: Duration) -> Option<OsString> {
 }
 
 fn run_shell_probe(shell: &Path, args: &[&str], timeout: Duration) -> Option<OsString> {
-    let (stdout, exited_ok) = run_command_with_timeout(Command::new(shell).args(args), timeout)?;
-    if !exited_ok {
-        return None;
-    }
-    extract_marked_path(&stdout)
+    let mut command = Command::new(shell);
+    command.args(args);
+    run_command_with_timeout(&mut command, timeout, true)
+        .filter(|(_, exited_ok)| *exited_ok)
+        .and_then(|(marked_path, _)| marked_path)
 }
 
-fn extract_marked_path(stdout: &[u8]) -> Option<OsString> {
+fn extract_marked_path_bytes(stdout: &[u8]) -> Option<Vec<u8>> {
     let start_idx = stdout
         .windows(PATH_START_MARKER.len())
         .rposition(|window| window == PATH_START_MARKER)?;
@@ -226,7 +228,7 @@ fn extract_marked_path(stdout: &[u8]) -> Option<OsString> {
     if raw_path.is_empty() {
         return None;
     }
-    Some(OsString::from_vec(raw_path.to_vec()))
+    Some(raw_path.to_vec())
 }
 
 fn resolve_git(path_env: &OsStr) -> Option<PathBuf> {
@@ -276,7 +278,7 @@ fn validate_git_binary(candidate: &Path, path_env: &OsStr) -> bool {
         .env("PATH", path_env)
         .env("GIT_TERMINAL_PROMPT", "0");
 
-    run_command_with_timeout(&mut command, GIT_VERSION_TIMEOUT)
+    run_command_with_timeout(&mut command, GIT_VERSION_TIMEOUT, false)
         .is_some_and(|(_, exited_ok)| exited_ok)
 }
 
@@ -286,25 +288,86 @@ fn set_nonblocking<Fd: std::os::fd::AsFd>(fd: &Fd) {
     }
 }
 
-fn drain_nonblocking<R: Read>(reader: &mut Option<R>, sink: Option<&mut Vec<u8>>) {
+#[derive(Default)]
+struct ProbeStdoutCollector {
+    capture_markers: bool,
+    window: Vec<u8>,
+    last_captured: Option<Vec<u8>>,
+}
+
+impl ProbeStdoutCollector {
+    fn new(capture_markers: bool) -> Self {
+        Self {
+            capture_markers,
+            window: Vec::new(),
+            last_captured: None,
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        if !self.capture_markers {
+            return;
+        }
+        self.window.extend_from_slice(bytes);
+        if self.window.len() > MAX_PROBE_WINDOW_BYTES {
+            self.compact();
+        }
+    }
+
+    fn compact(&mut self) {
+        if let Some(found) = extract_marked_path_bytes(&self.window) {
+            self.last_captured = Some(found);
+        }
+        // Keep any trailing unclosed start marker (within half the window) or
+        // enough bytes to avoid splitting a start marker across reads.
+        let half_window = MAX_PROBE_WINDOW_BYTES / 2;
+        let retain_from = self
+            .window
+            .windows(PATH_START_MARKER.len())
+            .rposition(|window| window == PATH_START_MARKER)
+            .filter(|idx| self.window.len().saturating_sub(*idx) <= half_window)
+            .unwrap_or_else(|| {
+                self.window
+                    .len()
+                    .saturating_sub(PATH_START_MARKER.len().saturating_sub(1))
+            });
+        if retain_from > 0 {
+            self.window.drain(..retain_from);
+        }
+    }
+
+    fn finish(self) -> Option<OsString> {
+        if !self.capture_markers {
+            return None;
+        }
+        extract_marked_path_bytes(&self.window)
+            .or(self.last_captured)
+            .map(OsString::from_vec)
+    }
+}
+
+fn drain_nonblocking<R: Read>(
+    reader: &mut Option<R>,
+    collector: Option<&mut ProbeStdoutCollector>,
+    deadline: Instant,
+) {
     let Some(stream) = reader.as_mut() else {
         return;
     };
     let mut chunk = [0_u8; 4096];
-    let mut out = sink;
-    loop {
+    let mut out = collector;
+    for _ in 0..MAX_CHUNKS_PER_POLL {
+        if Instant::now() >= deadline {
+            break;
+        }
         match stream.read(&mut chunk) {
             Ok(0) => {
                 *reader = None;
                 break;
             }
             Ok(count) => {
-                if let Some(buffer) = out.as_deref_mut()
-                    && buffer.len() < MAX_PROBE_STDOUT_BYTES
-                {
-                    let remaining = MAX_PROBE_STDOUT_BYTES - buffer.len();
-                    let to_copy = count.min(remaining);
-                    buffer.extend_from_slice(&chunk[..to_copy]);
+                if let Some(buffer) = out.as_deref_mut() {
+                    buffer.push(&chunk[..count]);
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
@@ -317,7 +380,11 @@ fn drain_nonblocking<R: Read>(reader: &mut Option<R>, sink: Option<&mut Vec<u8>>
     }
 }
 
-fn run_command_with_timeout(command: &mut Command, timeout: Duration) -> Option<(Vec<u8>, bool)> {
+fn run_command_with_timeout(
+    command: &mut Command,
+    timeout: Duration,
+    capture_markers: bool,
+) -> Option<(Option<OsString>, bool)> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -334,11 +401,11 @@ fn run_command_with_timeout(command: &mut Command, timeout: Duration) -> Option<
         set_nonblocking(pipe);
     }
 
-    let mut stdout = Vec::new();
+    let mut collector = ProbeStdoutCollector::new(capture_markers);
     let deadline = Instant::now() + timeout;
     let exit_status = loop {
-        drain_nonblocking(&mut stdout_pipe, Some(&mut stdout));
-        drain_nonblocking(&mut stderr_pipe, None);
+        drain_nonblocking(&mut stdout_pipe, Some(&mut collector), deadline);
+        drain_nonblocking(&mut stderr_pipe, None, deadline);
 
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
@@ -358,12 +425,19 @@ fn run_command_with_timeout(command: &mut Command, timeout: Duration) -> Option<
         }
     }?;
 
-    // Drain any final bytes already flushed by the exited child without waiting
-    // on descendants that may still hold the pipe open.
-    drain_nonblocking(&mut stdout_pipe, Some(&mut stdout));
-    drain_nonblocking(&mut stderr_pipe, None);
+    // Drain already-buffered bytes up to the remaining deadline without letting
+    // noisy descendants bypass startup bounds.
+    let final_deadline = deadline.min(Instant::now() + POST_EXIT_DRAIN_CAP);
+    while Instant::now() < final_deadline && (stdout_pipe.is_some() || stderr_pipe.is_some()) {
+        let prev_stdout = collector.window.len();
+        drain_nonblocking(&mut stdout_pipe, Some(&mut collector), final_deadline);
+        drain_nonblocking(&mut stderr_pipe, None, final_deadline);
+        if collector.window.len() == prev_stdout {
+            break;
+        }
+    }
 
-    Some((stdout, exit_status.success()))
+    Some((collector.finish(), exit_status.success()))
 }
 
 #[cfg(test)]
@@ -538,6 +612,38 @@ done
             env.executable(ExecutableKind::Git),
             Some(fake_git.as_path())
         );
+    }
+
+    #[test]
+    fn preserves_path_markers_beyond_stdout_window_cap() {
+        let mut collector = ProbeStdoutCollector::new(true);
+        let noise = vec![b'x'; 200 * 1024];
+        collector.push(&noise);
+        collector.push(b"__CANOPY_PATH_START__/opt/custom/bin__CANOPY_PATH_END__");
+        collector.push(&noise);
+        assert_eq!(collector.finish(), Some(OsString::from("/opt/custom/bin")));
+    }
+
+    #[test]
+    fn enforces_deadline_on_continuous_probe_output() {
+        let temp = TempDir::new().expect("temp dir");
+        let noisy_shell = write_executable(
+            temp.path(),
+            "noisy-shell",
+            "#!/bin/sh\nwhile true; do printf 'spamming stdout line\\n'; done\n",
+        );
+        let started = Instant::now();
+        let env = ShellEnv::detect_with_shell(
+            &noisy_shell,
+            Some(OsString::from("/usr/bin")),
+            Duration::from_millis(80),
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "continuous output should still respect probe timeout (elapsed: {:?})",
+            started.elapsed()
+        );
+        assert_eq!(env.path_source(), PathSource::InheritedFallback);
     }
 
     #[test]
