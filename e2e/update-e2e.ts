@@ -108,11 +108,15 @@ async function refuseForeignSignature(
 	const { driver } = await openWindow(binary, join(work, "refused.log"));
 	await click(driver, await findButton(driver, "Install and restart"));
 	const expected = `Could not install Canopy v${releasedVersion}: Update signature verification failed`;
-	const message = await pollUntil(Date.now() + 60_000, async () => {
-		const texts = await textsOf(driver, ".update-banner-error");
-		return texts.find((text) => text.startsWith(expected));
-	});
-	ok(message, `The banner never reported "${expected}"`);
+	const shownError = (timeout: number) =>
+		pollUntil(Date.now() + timeout, async () => {
+			const texts = await textsOf(driver, ".update-banner-error");
+			return texts.find((text) => text.startsWith(expected));
+		});
+	ok(await shownError(60_000), `The banner never reported "${expected}"`);
+	// Rust owns the update status, so a reloaded window shows the same failure.
+	await webdriver(driver.origin, `${driver.sessionPath}/refresh`, z.null(), {});
+	ok(await shownError(10_000), "A reloaded window lost the install failure");
 	strictEqual(
 		plistValue(installedApp, "CFBundleShortVersionString"),
 		installedVersion,

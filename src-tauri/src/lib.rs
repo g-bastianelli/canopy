@@ -1,5 +1,3 @@
-use tauri::Emitter;
-
 mod menu;
 mod updater;
 
@@ -30,12 +28,18 @@ pub fn run() {
         .menu(menu::build)
         .on_menu_event(|app, event| {
             if event.id() == menu::CHECK_FOR_UPDATES_MENU_ID {
-                let _ = app.emit(updater::MENU_CHECK_EVENT, ());
+                updater::request_check(app.clone(), true);
             }
         })
+        .setup(|app| {
+            updater::request_check(app.handle().clone(), false);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
+            updater::get_update_status,
             updater::check_for_update,
             updater::install_update,
+            updater::dismiss_update,
         ]);
 
     let builder = if updater::is_plugin_configured(context.config().plugins.0.get("updater")) {

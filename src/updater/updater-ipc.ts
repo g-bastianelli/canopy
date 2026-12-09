@@ -1,20 +1,9 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
-import {
-	Context,
-	Effect,
-	Layer,
-	Option,
-	Predicate,
-	Queue,
-	Schema,
-	Stream,
-} from "effect";
+import { Context, Effect, Layer, Option, Queue, Schema, Stream } from "effect";
 import { UiSchema } from "effect/ui";
 
-const MENU_CHECK_EVENT = "canopy://menu-check-for-updates";
-const DOWNLOAD_PROGRESS_EVENT = "canopy://update-download-progress";
-const INSTALL_FINISHED_EVENT = "canopy://update-install-finished";
+const STATUS_EVENT = "canopy://update-status";
 
 export const UnavailableReason = Schema.Literals([
 	"unconfigured",
@@ -23,151 +12,34 @@ export const UnavailableReason = Schema.Literals([
 ]);
 export type UnavailableReason = typeof UnavailableReason.Type;
 
-export const UpdateCheckOutcome = UiSchema.TaggedEnum({
+export const UpdateStatus = UiSchema.TaggedEnum({
+	Idle: {},
+	Checking: { visible: Schema.Boolean },
 	Available: {
 		version: Schema.String,
-		currentVersion: Schema.String,
 		notes: Schema.NullOr(Schema.String),
 	},
-	UpToDate: {
-		currentVersion: Schema.String,
-	},
+	UpToDate: { currentVersion: Schema.String },
+	Unavailable: { reason: UnavailableReason },
+	CheckFailed: { reason: Schema.String },
 	Installing: {
 		version: Schema.String,
-		currentVersion: Schema.String,
+		downloadedBytes: Schema.Finite,
+		totalBytes: Schema.NullOr(Schema.Finite),
+		hidden: Schema.Boolean,
 	},
-	Unavailable: {
-		reason: UnavailableReason,
-		currentVersion: Schema.String,
-	},
-});
-export type UpdateCheckOutcome = typeof UpdateCheckOutcome.Type;
-
-const DownloadProgress = Schema.Struct({
-	version: Schema.String,
-	downloadedBytes: Schema.Finite,
-	totalBytes: Schema.NullOr(Schema.Finite),
-});
-type DownloadProgress = typeof DownloadProgress.Type;
-
-const UpdateCommandFailure = UiSchema.TaggedEnum({
-	CheckInProgress: {},
-	InstallInProgress: { version: Schema.String },
-	NoPendingUpdate: { requestedVersion: Schema.String },
-	Network: { message: Schema.String },
-	InvalidRelease: { message: Schema.String },
-	SignatureVerification: { message: Schema.String },
-	InstallFailed: { message: Schema.String },
-});
-
-export const UpdaterErrorKind = Schema.Literals([
-	"busy",
-	"staleUpdate",
-	"network",
-	"invalidRelease",
-	"signatureVerification",
-	"installFailed",
-	"protocol",
-]);
-export type UpdaterErrorKind = typeof UpdaterErrorKind.Type;
-
-export class UpdaterIpcError extends Schema.TaggedError<
-	UpdaterIpcError,
-	{ readonly brand: unique symbol }
->()("UpdaterIpcError", {
-	kind: UpdaterErrorKind,
-	reason: Schema.String,
-}) {}
-
-const decodeOutcome = Schema.decodeUnknownEffect(UpdateCheckOutcome);
-const decodeCommandFailure = Schema.decodeUnknownOption(UpdateCommandFailure);
-const decodeProgress = Schema.decodeUnknownOption(DownloadProgress);
-const decodeInstallFinished = Schema.decodeUnknownOption(
-	Schema.Struct({
+	Restarting: { version: Schema.String },
+	InstallFailed: {
 		version: Schema.String,
-		error: Schema.NullOr(UpdateCommandFailure),
-	}),
+		reason: Schema.String,
+		retry: Schema.Literals(["install", "check"]),
+	},
+});
+export type UpdateStatus = typeof UpdateStatus.Type;
+
+const decodeSnapshot = Schema.decodeUnknownOption(
+	Schema.Struct({ revision: Schema.Finite, status: UpdateStatus }),
 );
-
-type InstallFinished = {
-	readonly version: string;
-	readonly failure: UpdaterIpcError | null;
-};
-
-function mapInvokeFailure(cause: unknown): UpdaterIpcError {
-	const parsed = decodeCommandFailure(cause);
-	if (Option.isSome(parsed)) {
-		return UpdateCommandFailure.match(parsed.value, {
-			CheckInProgress: () =>
-				new UpdaterIpcError({
-					kind: "busy",
-					reason: "An update check is already running.",
-				}),
-			InstallInProgress: () =>
-				new UpdaterIpcError({
-					kind: "busy",
-					reason: "An update installation is already running.",
-				}),
-			NoPendingUpdate: ({ requestedVersion }) =>
-				new UpdaterIpcError({
-					kind: "staleUpdate",
-					reason: `Version v${requestedVersion} is no longer queued. Check for updates again.`,
-				}),
-			Network: ({ message }) =>
-				new UpdaterIpcError({
-					kind: "network",
-					reason: `Could not fetch the update from GitHub Releases (${message}).`,
-				}),
-			InvalidRelease: ({ message }) =>
-				new UpdaterIpcError({
-					kind: "invalidRelease",
-					reason: `Invalid release manifest (${message}).`,
-				}),
-			SignatureVerification: ({ message }) =>
-				new UpdaterIpcError({
-					kind: "signatureVerification",
-					reason: `Update signature verification failed (${message}).`,
-				}),
-			InstallFailed: ({ message }) =>
-				new UpdaterIpcError({
-					kind: "installFailed",
-					reason: message,
-				}),
-		});
-	}
-
-	if (cause instanceof Error && cause.message !== "") {
-		return new UpdaterIpcError({ kind: "protocol", reason: cause.message });
-	}
-	if (Predicate.isString(cause) && cause !== "") {
-		return new UpdaterIpcError({ kind: "protocol", reason: cause });
-	}
-	return new UpdaterIpcError({
-		kind: "protocol",
-		reason: "Unexpected updater bridge failure.",
-	});
-}
-
-function subscribeToEvent(
-	transport: AppUpdaterTransport,
-	event: string,
-	onEvent: (payload: unknown) => void,
-) {
-	return Effect.acquireRelease(
-		Effect.tryPromise({
-			try: () => transport.listen(event, onEvent),
-			catch: mapInvokeFailure,
-		}).pipe(
-			Effect.catch((error) =>
-				Effect.logWarning("Failed to subscribe to updater event", {
-					event,
-					reason: error.reason,
-				}).pipe(Effect.as(() => {})),
-			),
-		),
-		(unlisten) => Effect.sync(() => unlisten()),
-	);
-}
 
 export interface AppUpdaterTransport {
 	readonly invoke: (
@@ -181,83 +53,59 @@ export interface AppUpdaterTransport {
 }
 
 export interface AppUpdaterService {
-	readonly checkForUpdate: Effect.Effect<UpdateCheckOutcome, UpdaterIpcError>;
-	readonly installUpdate: (
-		version: string,
-	) => Effect.Effect<void, UpdaterIpcError>;
-	readonly menuCheckRequests: Stream.Stream<void>;
-	readonly downloadProgress: Stream.Stream<DownloadProgress>;
-	readonly installFinished: Stream.Stream<InstallFinished>;
+	readonly statusChanges: Stream.Stream<UpdateStatus>;
+	readonly checkForUpdate: Effect.Effect<void>;
+	readonly installUpdate: (version: string) => Effect.Effect<void>;
+	readonly dismissUpdate: Effect.Effect<void>;
 }
 
 export function makeAppUpdater(
 	transport: AppUpdaterTransport,
 ): AppUpdaterService {
-	const checkForUpdate = Effect.gen(function* () {
-		const raw = yield* Effect.tryPromise({
-			try: () => transport.invoke("check_for_update"),
-			catch: mapInvokeFailure,
-		});
-		return yield* decodeOutcome(raw).pipe(
-			Effect.mapError(
-				(error) =>
-					new UpdaterIpcError({
-						kind: "protocol",
-						reason: `Invalid update check payload: ${error.message}`,
-					}),
+	// Rust owns the status, so a failed call leaves nothing for the banner to show.
+	function invoke(command: string, args?: Record<string, unknown>) {
+		return Effect.tryPromise(() => transport.invoke(command, args)).pipe(
+			Effect.catch((error) =>
+				Effect.logWarning("Updater command failed", {
+					command,
+					cause: error.cause,
+				}).pipe(Effect.as(undefined)),
 			),
 		);
-	}).pipe(Effect.withSpan("AppUpdater.checkForUpdate"));
+	}
 
-	const installUpdate = Effect.fn("AppUpdater.installUpdate")(function* (
-		version: string,
-	) {
-		yield* Effect.tryPromise({
-			try: () => transport.invoke("install_update", { version }),
-			catch: mapInvokeFailure,
-		});
-	});
-
-	const menuCheckRequests = Stream.callback<void>(
+	const statusChanges = Stream.callback<UpdateStatus>(
 		Effect.fnUntraced(function* (queue) {
-			yield* subscribeToEvent(transport, MENU_CHECK_EVENT, () => {
-				Queue.offerUnsafe(queue, undefined);
-			});
-		}),
-	);
-
-	const downloadProgress = Stream.callback<DownloadProgress>(
-		Effect.fnUntraced(function* (queue) {
-			yield* subscribeToEvent(transport, DOWNLOAD_PROGRESS_EVENT, (payload) => {
-				const decoded = decodeProgress(payload);
-				if (Option.isSome(decoded)) {
-					Queue.offerUnsafe(queue, decoded.value);
+			let revision = -1;
+			const offer = (payload: unknown) => {
+				const snapshot = decodeSnapshot(payload);
+				if (Option.isSome(snapshot) && snapshot.value.revision > revision) {
+					revision = snapshot.value.revision;
+					Queue.offerUnsafe(queue, snapshot.value.status);
 				}
-			});
-		}),
-	);
-
-	const installFinished = Stream.callback<InstallFinished>(
-		Effect.fnUntraced(function* (queue) {
-			yield* subscribeToEvent(transport, INSTALL_FINISHED_EVENT, (payload) => {
-				const decoded = decodeInstallFinished(payload);
-				if (Option.isSome(decoded)) {
-					const { version, error } = decoded.value;
-					Queue.offerUnsafe(queue, {
-						version,
-						failure: error === null ? null : mapInvokeFailure(error),
-					});
-				}
-			});
+			};
+			yield* Effect.acquireRelease(
+				Effect.tryPromise(() => transport.listen(STATUS_EVENT, offer)).pipe(
+					Effect.catch((error) =>
+						Effect.logWarning("Failed to subscribe to update status", {
+							cause: error.cause,
+						}).pipe(Effect.as(() => {})),
+					),
+				),
+				(unlisten) => Effect.sync(() => unlisten()),
+			);
+			// Read after listening, so a change in between arrives as an event and
+			// the revision drops whichever of the two is older.
+			offer(yield* invoke("get_update_status"));
 		}),
 	);
 
 	return {
-		checkForUpdate,
-		installUpdate,
-		menuCheckRequests,
-		downloadProgress,
-		installFinished,
+		statusChanges,
+		checkForUpdate: Effect.asVoid(invoke("check_for_update")),
+		installUpdate: (version) =>
+			Effect.asVoid(invoke("install_update", { version })),
+		dismissUpdate: Effect.asVoid(invoke("dismiss_update")),
 	};
 }
 

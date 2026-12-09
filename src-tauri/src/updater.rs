@@ -1,17 +1,15 @@
 use std::ffi::OsStr;
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use reqwest::redirect;
 use rustix::fs::StatVfsMountFlags;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State, Url};
+use tauri::{AppHandle, Emitter, Manager, State, Url};
 use tauri_plugin_updater::{Config as UpdaterConfig, Error as PluginError, Update, UpdaterExt};
 
-pub(crate) const MENU_CHECK_EVENT: &str = "canopy://menu-check-for-updates";
-const DOWNLOAD_PROGRESS_EVENT: &str = "canopy://update-download-progress";
-const INSTALL_FINISHED_EVENT: &str = "canopy://update-install-finished";
+const STATUS_EVENT: &str = "canopy://update-status";
 const ALLOWED_RELEASE_PATH_PREFIX: &str = "/g-bastianelli/canopy/releases/";
 const ALLOWED_DOWNLOAD_PATH_PREFIX: &str = "/g-bastianelli/canopy/releases/download/";
 const MAX_RELEASE_REDIRECTS: usize = 5;
@@ -28,82 +26,89 @@ pub(crate) enum UnavailableReason {
     ReadOnlyLocation,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum RetryMode {
+    Install,
+    Check,
+}
+
+/// The one source of truth for the banner: a reloaded webview reads it back
+/// instead of reconstructing it from command results.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(tag = "_tag")]
-pub(crate) enum UpdateCheckOutcome {
-    #[serde(rename_all = "camelCase")]
+pub(crate) enum UpdateStatus {
+    #[default]
+    Idle,
+    Checking {
+        visible: bool,
+    },
     Available {
         version: String,
-        current_version: String,
         notes: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
-    UpToDate { current_version: String },
-    #[serde(rename_all = "camelCase")]
-    Installing {
-        version: String,
+    UpToDate {
         current_version: String,
     },
-    #[serde(rename_all = "camelCase")]
     Unavailable {
         reason: UnavailableReason,
-        current_version: String,
     },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "_tag")]
-pub(crate) enum UpdateCommandError {
-    CheckInProgress,
-    #[serde(rename_all = "camelCase")]
-    InstallInProgress {
-        version: String,
+    CheckFailed {
+        reason: String,
     },
     #[serde(rename_all = "camelCase")]
-    NoPendingUpdate {
-        requested_version: String,
-    },
-    #[serde(rename_all = "camelCase")]
-    Network {
-        message: String,
-    },
-    #[serde(rename_all = "camelCase")]
-    InvalidRelease {
-        message: String,
-    },
-    #[serde(rename_all = "camelCase")]
-    SignatureVerification {
-        message: String,
-    },
-    #[serde(rename_all = "camelCase")]
-    InstallFailed {
-        message: String,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct InstallFinishedPayload<'a> {
-    version: &'a str,
-    error: Option<&'a UpdateCommandError>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DownloadProgressPayload {
-    version: String,
-    downloaded_bytes: u64,
-    total_bytes: Option<u64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-enum Activity {
-    #[default]
-    Idle,
-    Checking,
     Installing {
         version: String,
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
+        hidden: bool,
     },
+    Restarting {
+        version: String,
+    },
+    InstallFailed {
+        version: String,
+        reason: String,
+        retry: RetryMode,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct StatusSnapshot {
+    revision: u64,
+    status: UpdateStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UpdateError {
+    Network(String),
+    InvalidRelease(String),
+    SignatureVerification(String),
+    InstallFailed(String),
+}
+
+impl UpdateError {
+    fn reason(&self) -> String {
+        match self {
+            Self::Network(cause) => {
+                format!("Could not fetch the update from GitHub Releases ({cause}).")
+            }
+            Self::InvalidRelease(cause) => format!("Invalid release manifest ({cause})."),
+            Self::SignatureVerification(cause) => {
+                format!("Update signature verification failed ({cause}).")
+            }
+            Self::InstallFailed(cause) => cause.clone(),
+        }
+    }
+
+    fn retry_mode(&self) -> RetryMode {
+        match self {
+            Self::Network(_) | Self::InstallFailed(_) => RetryMode::Install,
+            // A bad release must not stay installable: only a fresh check may queue one.
+            Self::InvalidRelease(_) | Self::SignatureVerification(_) => RetryMode::Check,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -113,130 +118,231 @@ struct PendingEntry<T> {
 }
 
 #[derive(Debug)]
-struct Coordinator<T> {
-    activity: Activity,
+enum CheckResult<T> {
+    Available {
+        entry: PendingEntry<T>,
+        notes: Option<String>,
+    },
+    UpToDate {
+        current_version: String,
+    },
+    Unavailable(UnavailableReason),
+    Failed(UpdateError),
+}
+
+#[derive(Debug)]
+struct UpdaterState<T> {
+    revision: u64,
+    status: UpdateStatus,
     pending: Option<PendingEntry<T>>,
 }
 
-impl<T> Default for Coordinator<T> {
+impl<T> Default for UpdaterState<T> {
     fn default() -> Self {
         Self {
-            activity: Activity::Idle,
+            revision: 0,
+            status: UpdateStatus::Idle,
             pending: None,
         }
     }
 }
 
-impl<T: Clone> Coordinator<T> {
-    fn begin_check(&mut self) -> Result<(), UpdateCommandError> {
-        match &self.activity {
-            Activity::Idle => {
-                self.activity = Activity::Checking;
-                Ok(())
-            }
-            Activity::Checking => Err(UpdateCommandError::CheckInProgress),
-            Activity::Installing { version } => Err(UpdateCommandError::InstallInProgress {
-                version: version.clone(),
-            }),
+impl<T: Clone> UpdaterState<T> {
+    fn snapshot(&self) -> StatusSnapshot {
+        StatusSnapshot {
+            revision: self.revision,
+            status: self.status.clone(),
         }
     }
 
-    fn begin_install(&mut self, requested_version: &str) -> Result<T, UpdateCommandError> {
-        match &self.activity {
-            Activity::Checking => Err(UpdateCommandError::CheckInProgress),
-            Activity::Installing { version } => Err(UpdateCommandError::InstallInProgress {
-                version: version.clone(),
-            }),
-            Activity::Idle => {
-                let Some(entry) = self
-                    .pending
-                    .as_ref()
-                    .filter(|entry| entry.version == requested_version)
-                else {
-                    return Err(UpdateCommandError::NoPendingUpdate {
-                        requested_version: requested_version.to_owned(),
-                    });
-                };
-                let item = entry.item.clone();
-                self.activity = Activity::Installing {
-                    version: requested_version.to_owned(),
-                };
-                Ok(item)
+    fn set_status(&mut self, status: UpdateStatus) {
+        if self.status != status {
+            self.status = status;
+            self.revision += 1;
+        }
+    }
+
+    /// Returns whether a new check must run.
+    fn request_check(&mut self, visible: bool) -> bool {
+        match &mut self.status {
+            UpdateStatus::Checking { visible: shown } => {
+                if visible && !*shown {
+                    *shown = true;
+                    self.revision += 1;
+                }
+                false
+            }
+            // A menu check shows a dismissed install again instead of checking.
+            UpdateStatus::Installing { hidden, .. } => {
+                if visible && *hidden {
+                    *hidden = false;
+                    self.revision += 1;
+                }
+                false
+            }
+            UpdateStatus::Restarting { .. } => false,
+            UpdateStatus::Idle
+            | UpdateStatus::Available { .. }
+            | UpdateStatus::UpToDate { .. }
+            | UpdateStatus::Unavailable { .. }
+            | UpdateStatus::CheckFailed { .. }
+            | UpdateStatus::InstallFailed { .. } => {
+                self.set_status(UpdateStatus::Checking { visible });
+                true
             }
         }
     }
 
-    fn finish(&mut self, pending: Option<PendingEntry<T>>) {
-        self.activity = Activity::Idle;
+    fn finish_check(&mut self, result: CheckResult<T>) {
+        // The startup check stays silent unless it finds an update.
+        let visible = matches!(self.status, UpdateStatus::Checking { visible: true });
+        let quiet = |status| if visible { status } else { UpdateStatus::Idle };
+        let (status, pending) = match result {
+            CheckResult::Available { entry, notes } => (
+                UpdateStatus::Available {
+                    version: entry.version.clone(),
+                    notes,
+                },
+                Some(entry),
+            ),
+            CheckResult::UpToDate { current_version } => {
+                (quiet(UpdateStatus::UpToDate { current_version }), None)
+            }
+            CheckResult::Unavailable(reason) => (quiet(UpdateStatus::Unavailable { reason }), None),
+            CheckResult::Failed(error) => (
+                quiet(UpdateStatus::CheckFailed {
+                    reason: error.reason(),
+                }),
+                None,
+            ),
+        };
         self.pending = pending;
+        self.set_status(status);
     }
 
-    fn reset_activity(&mut self) {
-        self.activity = Activity::Idle;
+    /// Returns the queued update when `version` is the one the banner offers.
+    fn request_install(&mut self, version: &str) -> Option<T> {
+        let offered = match &self.status {
+            UpdateStatus::Available {
+                version: queued, ..
+            }
+            | UpdateStatus::InstallFailed {
+                version: queued,
+                retry: RetryMode::Install,
+                ..
+            } => queued == version,
+            UpdateStatus::Idle
+            | UpdateStatus::Checking { .. }
+            | UpdateStatus::UpToDate { .. }
+            | UpdateStatus::Unavailable { .. }
+            | UpdateStatus::CheckFailed { .. }
+            | UpdateStatus::Installing { .. }
+            | UpdateStatus::Restarting { .. }
+            | UpdateStatus::InstallFailed {
+                retry: RetryMode::Check,
+                ..
+            } => false,
+        };
+        if !offered {
+            return None;
+        }
+        let item = self
+            .pending
+            .as_ref()
+            .filter(|entry| entry.version == version)?
+            .item
+            .clone();
+        self.set_status(UpdateStatus::Installing {
+            version: version.to_owned(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            hidden: false,
+        });
+        Some(item)
     }
-}
 
-struct Store<T> {
-    inner: Mutex<Coordinator<T>>,
-}
-
-impl<T> Default for Store<T> {
-    fn default() -> Self {
-        Self {
-            inner: Mutex::new(Coordinator::default()),
+    fn record_progress(&mut self, downloaded: u64, total: Option<u64>) {
+        if let UpdateStatus::Installing {
+            downloaded_bytes,
+            total_bytes,
+            ..
+        } = &mut self.status
+            && (*downloaded_bytes, *total_bytes) != (downloaded, total)
+        {
+            *downloaded_bytes = downloaded;
+            *total_bytes = total;
+            self.revision += 1;
         }
     }
-}
 
-impl<T: Clone> Store<T> {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Coordinator<T>> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    fn finish_install(&mut self, version: String, result: Result<(), UpdateError>) {
+        let status = match result {
+            Ok(()) => {
+                self.pending = None;
+                UpdateStatus::Restarting { version }
+            }
+            Err(error) => {
+                let retry = error.retry_mode();
+                if retry == RetryMode::Check {
+                    self.pending = None;
+                }
+                UpdateStatus::InstallFailed {
+                    version,
+                    reason: error.reason(),
+                    retry,
+                }
+            }
+        };
+        self.set_status(status);
     }
 
-    fn start_check(&self) -> Result<ActivityGuard<'_, T>, UpdateCommandError> {
-        self.lock().begin_check()?;
-        Ok(ActivityGuard {
-            store: self,
-            armed: true,
-        })
-    }
-
-    fn start_install(
-        &self,
-        requested_version: &str,
-    ) -> Result<(T, ActivityGuard<'_, T>), UpdateCommandError> {
-        let item = self.lock().begin_install(requested_version)?;
-        Ok((
-            item,
-            ActivityGuard {
-                store: self,
-                armed: true,
-            },
-        ))
+    fn dismiss(&mut self) {
+        match &mut self.status {
+            UpdateStatus::Checking { visible } => {
+                if *visible {
+                    *visible = false;
+                    self.revision += 1;
+                }
+            }
+            // Dismissing hides an install without stopping it.
+            UpdateStatus::Installing { hidden, .. } => {
+                if !*hidden {
+                    *hidden = true;
+                    self.revision += 1;
+                }
+            }
+            UpdateStatus::Idle | UpdateStatus::Restarting { .. } => {}
+            UpdateStatus::Available { .. }
+            | UpdateStatus::UpToDate { .. }
+            | UpdateStatus::Unavailable { .. }
+            | UpdateStatus::CheckFailed { .. }
+            | UpdateStatus::InstallFailed { .. } => self.set_status(UpdateStatus::Idle),
+        }
     }
 }
 
 #[derive(Default)]
-pub(crate) struct UpdaterStore(Store<Update>);
+pub(crate) struct UpdaterStore(Mutex<UpdaterState<Update>>);
 
-struct ActivityGuard<'a, T: Clone> {
-    store: &'a Store<T>,
-    armed: bool,
-}
-
-impl<T: Clone> ActivityGuard<'_, T> {
-    fn finish(mut self, pending: Option<PendingEntry<T>>) {
-        self.store.lock().finish(pending);
-        self.armed = false;
+impl UpdaterStore {
+    fn lock(&self) -> MutexGuard<'_, UpdaterState<Update>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-impl<T: Clone> Drop for ActivityGuard<'_, T> {
-    fn drop(&mut self) {
-        if self.armed {
-            self.store.lock().reset_activity();
-        }
+// Emitted after the lock is released; the revision lets the webview drop a stale event.
+fn change_state<R>(app: &AppHandle, change: impl FnOnce(&mut UpdaterState<Update>) -> R) -> R {
+    let store = app.state::<UpdaterStore>();
+    let (result, changed) = {
+        let mut state = store.lock();
+        let before = state.revision;
+        let result = change(&mut state);
+        (result, (state.revision != before).then(|| state.snapshot()))
+    };
+    if let Some(snapshot) = changed {
+        let _ = app.emit(STATUS_EVENT, snapshot);
     }
+    result
 }
 
 pub(crate) fn is_plugin_configured(plugin_config: Option<&serde_json::Value>) -> bool {
@@ -390,39 +496,38 @@ fn error_message(error: &dyn std::error::Error) -> String {
     message
 }
 
-fn classify_error(
-    error: &PluginError,
-    fallback: fn(String) -> UpdateCommandError,
-) -> UpdateCommandError {
+fn classify_error(error: &PluginError, fallback: fn(String) -> UpdateError) -> UpdateError {
     let message = error_message(error);
     match error {
         // The plugin raises `Network` only for a non-2xx download, which means the
         // release changed since the check.
-        PluginError::Network(_) => UpdateCommandError::InvalidRelease { message },
+        PluginError::Network(_) => UpdateError::InvalidRelease(message),
         PluginError::Reqwest(req_err) if req_err.is_decode() || req_err.is_redirect() => {
-            UpdateCommandError::InvalidRelease { message }
+            UpdateError::InvalidRelease(message)
         }
-        PluginError::Reqwest(_) | PluginError::ReleaseNotFound => {
-            UpdateCommandError::Network { message }
-        }
+        PluginError::Reqwest(_) | PluginError::ReleaseNotFound => UpdateError::Network(message),
         PluginError::Minisign(_)
         | PluginError::Base64(_)
         | PluginError::SignatureUtf8(_)
         | PluginError::SignedVersionMismatch { .. }
-        | PluginError::MissingSignedVersion => {
-            UpdateCommandError::SignatureVerification { message }
-        }
+        | PluginError::MissingSignedVersion => UpdateError::SignatureVerification(message),
         _ => fallback(message),
     }
 }
 
-/// Exposed instead of `updater:default` so the bundle, URL and concurrency guards
-/// stay in Rust.
-#[tauri::command]
-pub(crate) async fn check_for_update(
-    app: AppHandle,
-    store: State<'_, UpdaterStore>,
-) -> Result<UpdateCheckOutcome, UpdateCommandError> {
+/// Starts a check unless one or an install is running. The startup check is not
+/// `visible`, so it stays silent unless it finds an update.
+pub(crate) fn request_check(app: AppHandle, visible: bool) {
+    if !change_state(&app, |state| state.request_check(visible)) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let result = check(&app).await;
+        change_state(&app, |state| state.finish_check(result));
+    });
+}
+
+async fn check(app: &AppHandle) -> CheckResult<Update> {
     let current_version = app.package_info().version.to_string();
     let plugin_config = app.config().plugins.0.get("updater").cloned();
     let unavailable = tauri::async_runtime::spawn_blocking(move || {
@@ -438,28 +543,8 @@ pub(crate) async fn check_for_update(
     // The guards panicked, so nothing vouches for this instance.
     .unwrap_or(Some(UnavailableReason::NotBundled));
     if let Some(reason) = unavailable {
-        return Ok(UpdateCheckOutcome::Unavailable {
-            reason,
-            current_version,
-        });
+        return CheckResult::Unavailable(reason);
     }
-
-    let guard = match store.0.start_check() {
-        Ok(guard) => guard,
-        // A reloaded webview lost its banner, so report the running install instead of failing.
-        Err(UpdateCommandError::InstallInProgress { version }) => {
-            return Ok(UpdateCheckOutcome::Installing {
-                version,
-                current_version,
-            });
-        }
-        Err(error) => return Err(error),
-    };
-    let classify = |error: PluginError| {
-        classify_error(&error, |message| UpdateCommandError::InvalidRelease {
-            message,
-        })
-    };
 
     // `build` only fails on the running executable (path, symlink, architecture),
     // never on the release, so this instance cannot be updated.
@@ -474,145 +559,112 @@ pub(crate) async fn check_for_update(
         })
         .build()
     else {
-        guard.finish(None);
-        return Ok(UpdateCheckOutcome::Unavailable {
-            reason: UnavailableReason::NotBundled,
-            current_version,
-        });
+        return CheckResult::Unavailable(UnavailableReason::NotBundled);
     };
 
     let update = match updater.check().await {
-        Ok(update) => update,
-        // Only the latest successful check may leave an update installable.
+        Ok(Some(update)) => update,
+        Ok(None) => return CheckResult::UpToDate { current_version },
         Err(error) => {
-            guard.finish(None);
-            return Err(classify(error));
+            return CheckResult::Failed(classify_error(&error, UpdateError::InvalidRelease));
         }
     };
-
-    let Some(update) = update else {
-        guard.finish(None);
-        return Ok(UpdateCheckOutcome::UpToDate { current_version });
-    };
-
     if !is_github_release_url(&update.download_url, ALLOWED_DOWNLOAD_PATH_PREFIX) {
-        guard.finish(None);
-        return Err(UpdateCommandError::InvalidRelease {
-            message: format!(
-                "Refusing non-GitHub release asset URL: {}",
-                update.download_url
-            ),
-        });
+        return CheckResult::Failed(UpdateError::InvalidRelease(format!(
+            "Refusing non-GitHub release asset URL: {}",
+            update.download_url
+        )));
     }
-
-    let version = update.version.clone();
     let notes = normalize_notes(update.body.clone());
-    guard.finish(Some(PendingEntry {
-        version: version.clone(),
-        item: update,
-    }));
-
-    Ok(UpdateCheckOutcome::Available {
-        version,
-        current_version,
+    CheckResult::Available {
+        entry: PendingEntry {
+            version: update.version.clone(),
+            item: update,
+        },
         notes,
-    })
+    }
+}
+
+fn request_install(app: AppHandle, version: String) {
+    let Some(update) = change_state(&app, |state| state.request_install(&version)) else {
+        return;
+    };
+    tauri::async_runtime::spawn(async move {
+        let result = install(&app, update).await;
+        let installed = result.is_ok();
+        change_state(&app, |state| state.finish_install(version, result));
+        if installed {
+            app.request_restart();
+        }
+    });
+}
+
+async fn install(app: &AppHandle, update: Update) -> Result<(), UpdateError> {
+    let classify = |error: PluginError| classify_error(&error, UpdateError::InstallFailed);
+    let mut downloaded_bytes: u64 = 0;
+    let mut last_recorded_bytes: Option<u64> = None;
+    let bytes = update
+        .download(
+            |chunk_length, total_bytes| {
+                let chunk_u64 = u64::try_from(chunk_length).unwrap_or(u64::MAX);
+                downloaded_bytes = downloaded_bytes.saturating_add(chunk_u64);
+                if should_emit_progress(last_recorded_bytes, downloaded_bytes, total_bytes) {
+                    last_recorded_bytes = Some(downloaded_bytes);
+                    change_state(app, |state| {
+                        state.record_progress(downloaded_bytes, total_bytes);
+                    });
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(classify)?;
+
+    // Without a Content-Length the chunks never reach a total, so the banner
+    // would never switch to "Installing".
+    let total = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    change_state(app, |state| state.record_progress(total, Some(total)));
+
+    tauri::async_runtime::spawn_blocking(move || update.install(bytes))
+        .await
+        .map_err(|join_error| {
+            UpdateError::InstallFailed(format!("Updater installer task failed: {join_error}"))
+        })?
+        .map_err(classify)
+}
+
+/// Lets a webview that loads or reloads during a check or an install show it.
+#[tauri::command]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri passes command arguments by value"
+)]
+pub(crate) fn get_update_status(store: State<'_, UpdaterStore>) -> StatusSnapshot {
+    store.lock().snapshot()
+}
+
+/// Exposed instead of `updater:default` so the bundle, URL and concurrency guards
+/// stay in Rust. The result arrives as a status change.
+#[tauri::command]
+pub(crate) fn check_for_update(app: AppHandle) {
+    request_check(app, true);
 }
 
 /// Exposed instead of `updater:default` and `process:default` so only a checked,
 /// signature-verified update can replace the bundle and restart the app.
 #[tauri::command]
-pub(crate) async fn install_update(
-    app: AppHandle,
-    store: State<'_, UpdaterStore>,
-    version: String,
-) -> Result<(), UpdateCommandError> {
-    let current_exe = std::env::current_exe().ok();
-    if runtime_unavailability_reason(
-        tauri::is_dev(),
-        current_exe.as_deref(),
-        app.config().plugins.0.get("updater"),
-    )
-    .is_some()
-    {
-        return Err(UpdateCommandError::InstallFailed {
-            message: "Updates can only be installed from a packaged Canopy.app bundle.".to_owned(),
-        });
-    }
+pub(crate) fn install_update(app: AppHandle, version: String) {
+    request_install(app, version);
+}
 
-    let (update, guard) = store.0.start_install(&version)?;
-    let classify = |error: PluginError| {
-        classify_error(&error, |message| UpdateCommandError::InstallFailed {
-            message,
-        })
-    };
-
-    let mut downloaded_bytes: u64 = 0;
-    let mut last_emitted_bytes: Option<u64> = None;
-    let progress_app = app.clone();
-    let progress_version = version.clone();
-
-    let result = async {
-        let bytes = update
-            .download(
-                move |chunk_length, total_bytes| {
-                    let chunk_u64 = u64::try_from(chunk_length).unwrap_or(u64::MAX);
-                    downloaded_bytes = downloaded_bytes.saturating_add(chunk_u64);
-                    if should_emit_progress(last_emitted_bytes, downloaded_bytes, total_bytes) {
-                        last_emitted_bytes = Some(downloaded_bytes);
-                        let _ = progress_app.emit(
-                            DOWNLOAD_PROGRESS_EVENT,
-                            DownloadProgressPayload {
-                                version: progress_version.clone(),
-                                downloaded_bytes,
-                                total_bytes,
-                            },
-                        );
-                    }
-                },
-                || {},
-            )
-            .await
-            .map_err(classify)?;
-
-        tauri::async_runtime::spawn_blocking(move || update.install(bytes))
-            .await
-            .map_err(|join_error| UpdateCommandError::InstallFailed {
-                message: format!("Updater installer task failed: {join_error}"),
-            })?
-            .map_err(classify)
-    }
-    .await;
-
-    match &result {
-        // A bad release must not stay installable: only a fresh check may queue one.
-        Ok(())
-        | Err(
-            UpdateCommandError::SignatureVerification { .. }
-            | UpdateCommandError::InvalidRelease { .. },
-        ) => guard.finish(None),
-        Err(
-            UpdateCommandError::Network { .. }
-            | UpdateCommandError::InstallFailed { .. }
-            | UpdateCommandError::CheckInProgress
-            | UpdateCommandError::InstallInProgress { .. }
-            | UpdateCommandError::NoPendingUpdate { .. },
-        ) => drop(guard),
-    }
-
-    // A reloaded webview never receives this command's result. Emitted once the
-    // store is idle, so a Retry it triggers is not refused as busy.
-    let _ = app.emit(
-        INSTALL_FINISHED_EVENT,
-        InstallFinishedPayload {
-            version: &version,
-            error: result.as_ref().err(),
-        },
-    );
-    if result.is_ok() {
-        app.request_restart();
-    }
-    result
+/// Hides the banner in the shared status, so a reloaded webview keeps it hidden.
+#[tauri::command]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri passes command arguments by value"
+)]
+pub(crate) fn dismiss_update(app: AppHandle) {
+    change_state(&app, UpdaterState::dismiss);
 }
 
 #[cfg(test)]
@@ -805,133 +857,198 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn a_check_finished_without_an_update_clears_the_queue() -> Result<(), UpdateCommandError> {
-        let store: Store<&'static str> = Store::default();
-        store.start_check()?.finish(Some(PendingEntry {
+    fn available(version: &str) -> CheckResult<&'static str> {
+        CheckResult::Available {
+            entry: PendingEntry {
+                version: version.to_owned(),
+                item: "payload",
+            },
+            notes: None,
+        }
+    }
+
+    fn installing(hidden: bool) -> UpdateStatus {
+        UpdateStatus::Installing {
             version: "0.2.0".to_owned(),
-            item: "payload-0.2.0",
-        }));
-        store.start_check()?.finish(None);
-        assert_eq!(
-            store.start_install("0.2.0").err(),
-            Some(UpdateCommandError::NoPendingUpdate {
-                requested_version: "0.2.0".to_owned()
-            })
-        );
-        Ok(())
+            downloaded_bytes: 0,
+            total_bytes: None,
+            hidden,
+        }
     }
 
     #[test]
-    fn store_serializes_checks_and_installs_and_recovers_on_drop() -> Result<(), UpdateCommandError>
-    {
-        let store: Store<&'static str> = Store::default();
-
-        {
-            let guard = store.start_check()?;
-            assert_eq!(
-                store.start_check().err(),
-                Some(UpdateCommandError::CheckInProgress)
-            );
-            assert_eq!(
-                store.start_install("0.2.0").err(),
-                Some(UpdateCommandError::CheckInProgress)
-            );
-            // Simulate an aborted check that never calls `finish`.
-            drop(guard);
+    fn the_startup_check_stays_silent_unless_it_finds_an_update() {
+        let mut state: UpdaterState<&'static str> = UpdaterState::default();
+        for result in [
+            CheckResult::UpToDate {
+                current_version: "0.1.0".to_owned(),
+            },
+            CheckResult::Unavailable(UnavailableReason::NotBundled),
+            CheckResult::Failed(UpdateError::Network("offline".to_owned())),
+        ] {
+            assert!(state.request_check(false));
+            state.finish_check(result);
+            assert_eq!(state.status, UpdateStatus::Idle);
         }
 
-        let guard = store.start_check()?;
-        guard.finish(Some(PendingEntry {
-            version: "0.2.0".to_owned(),
-            item: "payload-0.2.0",
-        }));
-
+        assert!(state.request_check(false));
+        state.finish_check(available("0.2.0"));
         assert_eq!(
-            store.start_install("0.3.0").err(),
-            Some(UpdateCommandError::NoPendingUpdate {
-                requested_version: "0.3.0".to_owned()
-            })
+            state.status,
+            UpdateStatus::Available {
+                version: "0.2.0".to_owned(),
+                notes: None
+            }
         );
+    }
 
-        {
-            let (payload, install_guard) = store.start_install("0.2.0")?;
-            assert_eq!(payload, "payload-0.2.0");
-            assert_eq!(
-                store.start_check().err(),
-                Some(UpdateCommandError::InstallInProgress {
-                    version: "0.2.0".to_owned()
-                })
-            );
-            assert_eq!(
-                store.start_install("0.2.0").err(),
-                Some(UpdateCommandError::InstallInProgress {
-                    version: "0.2.0".to_owned()
-                })
-            );
-            // Simulate a transient download error: pending update stays retryable.
-            drop(install_guard);
-        }
-
-        let (payload, install_guard) = store.start_install("0.2.0")?;
-        assert_eq!(payload, "payload-0.2.0");
-        install_guard.finish(None);
-
+    #[test]
+    fn a_menu_check_shows_a_running_check_and_reports_every_outcome() {
+        let mut state: UpdaterState<&'static str> = UpdaterState::default();
+        assert!(state.request_check(false));
+        assert!(!state.request_check(true));
+        assert_eq!(state.status, UpdateStatus::Checking { visible: true });
+        state.finish_check(CheckResult::Failed(UpdateError::Network(
+            "offline".to_owned(),
+        )));
         assert_eq!(
-            store.start_install("0.2.0").err(),
-            Some(UpdateCommandError::NoPendingUpdate {
-                requested_version: "0.2.0".to_owned()
-            })
+            state.status,
+            UpdateStatus::CheckFailed {
+                reason: "Could not fetch the update from GitHub Releases (offline).".to_owned()
+            }
         );
-        Ok(())
+    }
+
+    #[test]
+    fn a_check_finished_without_an_update_clears_the_queue() {
+        let mut state: UpdaterState<&'static str> = UpdaterState::default();
+        state.request_check(true);
+        state.finish_check(available("0.2.0"));
+        assert!(state.request_check(true));
+        assert_eq!(state.request_install("0.2.0"), None);
+        state.finish_check(CheckResult::UpToDate {
+            current_version: "0.1.0".to_owned(),
+        });
+        assert_eq!(state.request_install("0.2.0"), None);
+        assert!(state.pending.is_none());
+    }
+
+    #[test]
+    fn only_the_offered_version_installs_and_a_bad_release_needs_a_new_check() {
+        let mut state: UpdaterState<&'static str> = UpdaterState::default();
+        state.request_check(false);
+        state.finish_check(available("0.2.0"));
+        assert_eq!(state.request_install("0.3.0"), None);
+        assert_eq!(state.request_install("0.2.0"), Some("payload"));
+        assert_eq!(state.status, installing(false));
+        assert!(!state.request_check(false));
+        assert_eq!(state.request_install("0.2.0"), None);
+
+        state.finish_install(
+            "0.2.0".to_owned(),
+            Err(UpdateError::Network("timed out".to_owned())),
+        );
+        assert_eq!(state.request_install("0.2.0"), Some("payload"));
+
+        state.finish_install(
+            "0.2.0".to_owned(),
+            Err(UpdateError::SignatureVerification("bad key".to_owned())),
+        );
+        assert_eq!(
+            state.status,
+            UpdateStatus::InstallFailed {
+                version: "0.2.0".to_owned(),
+                reason: "Update signature verification failed (bad key).".to_owned(),
+                retry: RetryMode::Check,
+            }
+        );
+        assert_eq!(state.request_install("0.2.0"), None);
+        assert!(state.request_check(true));
+    }
+
+    #[test]
+    fn a_dismissed_install_keeps_running_and_a_menu_check_shows_it_again() {
+        let mut state: UpdaterState<&'static str> = UpdaterState::default();
+        state.request_check(false);
+        state.finish_check(available("0.2.0"));
+        state.request_install("0.2.0");
+        state.dismiss();
+        assert_eq!(state.status, installing(true));
+        state.record_progress(10, Some(100));
+        assert!(!state.request_check(true));
+        assert_eq!(
+            state.status,
+            UpdateStatus::Installing {
+                version: "0.2.0".to_owned(),
+                downloaded_bytes: 10,
+                total_bytes: Some(100),
+                hidden: false,
+            }
+        );
+        state.finish_install("0.2.0".to_owned(), Ok(()));
+        assert_eq!(
+            state.status,
+            UpdateStatus::Restarting {
+                version: "0.2.0".to_owned()
+            }
+        );
+        assert!(!state.request_check(true));
+        state.dismiss();
+        assert!(matches!(state.status, UpdateStatus::Restarting { .. }));
+    }
+
+    #[test]
+    fn the_revision_moves_only_when_the_status_changes() {
+        let mut state: UpdaterState<&'static str> = UpdaterState::default();
+        state.dismiss();
+        assert_eq!(state.revision, 0);
+        state.request_check(true);
+        state.request_check(true);
+        assert_eq!(state.revision, 1);
+        state.finish_check(available("0.2.0"));
+        state.request_install("0.2.0");
+        state.record_progress(5, Some(10));
+        state.record_progress(5, Some(10));
+        assert_eq!(state.revision, 4);
     }
 
     #[test]
     fn classify_errors_distinguishes_network_manifest_signature_and_install_failures() {
-        let classify_check_error = |error: &PluginError| {
-            classify_error(error, |message| UpdateCommandError::InvalidRelease {
-                message,
-            })
-        };
-        let classify_install_error = |error: &PluginError| {
-            classify_error(error, |message| UpdateCommandError::InstallFailed {
-                message,
-            })
-        };
         assert_eq!(
-            classify_install_error(&PluginError::Network(
-                "Download request failed with status: 404 Not Found".to_owned()
-            )),
-            UpdateCommandError::InvalidRelease {
-                message: "`Download request failed with status: 404 Not Found`".to_owned()
-            }
+            classify_error(
+                &PluginError::Network(
+                    "Download request failed with status: 404 Not Found".to_owned()
+                ),
+                UpdateError::InstallFailed
+            ),
+            UpdateError::InvalidRelease(
+                "`Download request failed with status: 404 Not Found`".to_owned()
+            )
         );
         assert_eq!(
-            classify_check_error(&PluginError::ReleaseNotFound),
-            UpdateCommandError::Network {
-                message: PluginError::ReleaseNotFound.to_string()
-            }
+            classify_error(&PluginError::ReleaseNotFound, UpdateError::InvalidRelease),
+            UpdateError::Network(PluginError::ReleaseNotFound.to_string())
         );
         let bad_json_error = serde_json::from_str::<serde_json::Value>("not-json")
             .expect_err("invalid JSON literal must fail to parse");
         let plugin_json_error = PluginError::Serialization(bad_json_error);
         assert_eq!(
-            classify_check_error(&plugin_json_error),
-            UpdateCommandError::InvalidRelease {
-                message: plugin_json_error.to_string()
-            }
+            classify_error(&plugin_json_error, UpdateError::InvalidRelease),
+            UpdateError::InvalidRelease(plugin_json_error.to_string())
         );
         assert_eq!(
-            classify_check_error(&PluginError::MissingSignedVersion),
-            UpdateCommandError::SignatureVerification {
-                message: PluginError::MissingSignedVersion.to_string()
-            }
+            classify_error(
+                &PluginError::MissingSignedVersion,
+                UpdateError::InvalidRelease
+            ),
+            UpdateError::SignatureVerification(PluginError::MissingSignedVersion.to_string())
         );
         assert_eq!(
-            classify_install_error(&PluginError::TempDirNotOnSameMountPoint),
-            UpdateCommandError::InstallFailed {
-                message: PluginError::TempDirNotOnSameMountPoint.to_string()
-            }
+            classify_error(
+                &PluginError::TempDirNotOnSameMountPoint,
+                UpdateError::InstallFailed
+            ),
+            UpdateError::InstallFailed(PluginError::TempDirNotOnSameMountPoint.to_string())
         );
     }
 
@@ -962,29 +1079,43 @@ mod tests {
 
     #[test]
     fn ipc_wire_format_uses_effect_tagged_enum_shape() -> Result<(), serde_json::Error> {
-        let outcome = UpdateCheckOutcome::Available {
-            version: "0.2.0".to_owned(),
-            current_version: "0.1.0".to_owned(),
-            notes: Some("Faster graph rendering".to_owned()),
+        let snapshot = StatusSnapshot {
+            revision: 3,
+            status: UpdateStatus::Installing {
+                version: "0.2.0".to_owned(),
+                downloaded_bytes: 10,
+                total_bytes: None,
+                hidden: false,
+            },
         };
         assert_eq!(
-            serde_json::to_value(outcome)?,
+            serde_json::to_value(snapshot)?,
             json!({
-                "_tag": "Available",
-                "version": "0.2.0",
-                "currentVersion": "0.1.0",
-                "notes": "Faster graph rendering",
+                "revision": 3,
+                "status": {
+                    "_tag": "Installing",
+                    "version": "0.2.0",
+                    "downloadedBytes": 10,
+                    "totalBytes": null,
+                    "hidden": false,
+                },
             })
         );
-
-        let error = UpdateCommandError::NoPendingUpdate {
-            requested_version: "0.2.0".to_owned(),
-        };
         assert_eq!(
-            serde_json::to_value(error)?,
+            serde_json::to_value(UpdateStatus::Idle)?,
+            json!({ "_tag": "Idle" })
+        );
+        assert_eq!(
+            serde_json::to_value(UpdateStatus::InstallFailed {
+                version: "0.2.0".to_owned(),
+                reason: "Read timed out".to_owned(),
+                retry: RetryMode::Install,
+            })?,
             json!({
-                "_tag": "NoPendingUpdate",
-                "requestedVersion": "0.2.0",
+                "_tag": "InstallFailed",
+                "version": "0.2.0",
+                "reason": "Read timed out",
+                "retry": "install",
             })
         );
         Ok(())
