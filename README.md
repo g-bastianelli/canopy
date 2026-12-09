@@ -53,5 +53,8 @@ startup checks against GitHub Releases):
    password-protected) to the GitHub `release` environment secrets so the
    Release workflow uploads the signed `.app.tar.gz`, `.sig` and
    `latest.json` assets to the draft release.
-4. Publish that draft on GitHub. The updater reads the latest published
-   release, so installed apps only see the new version after this step.
+4. Publish that draft on GitHub as the latest release, without marking it as
+   a pre-release. The updater reads only the latest release, which GitHub
+   never assigns to a draft or a pre-release, so installed apps see the new
+   version only after this step. Alpha and beta builds carry a semver
+   pre-release version (`0.1.0-alpha.1`), which the updater orders correctly.
