@@ -1,6 +1,6 @@
 {
 	"name": "canopy",
-	"version": "0.1.0-alpha.1",
+	"version": "0.1.0-alpha.2",
 	"private": true,
 	"description": "A fast git client built around the branch graph. No AI, no account.",
 	"type": "module",

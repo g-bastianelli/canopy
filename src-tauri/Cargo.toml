@@ -1,6 +1,6 @@
 [package]
 name = "canopy"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 description = "A fast git client built around the branch graph"
 authors = ["Guillaume Bastianelli"]
 edition = "2024"
