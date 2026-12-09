@@ -127,7 +127,6 @@ components:
     padding: "0 6px"
     height: "20px"
   pill-local:
-    backgroundColor: "{colors.pine-canvas}"
     textColor: "{colors.pine-white}"
     rounded: "{rounded.sm}"
     padding: "0 6px"
@@ -138,15 +137,15 @@ components:
     rounded: "{rounded.pill}"
     padding: "0 7px"
     height: "20px"
-  pr-badge:
-    backgroundColor: "{colors.pine-canvas}"
+  pr-badge-merged:
+    backgroundColor: "color-mix(in srgb, #c49bff 14%, #0f1b18)"
     textColor: "{colors.iris-merged}"
     rounded: "{rounded.sm}"
     padding: "0 6px"
     height: "20px"
   operation-banner:
-    backgroundColor: "{colors.pine-surface}"
-    textColor: "{colors.amber-warning}"
+    backgroundColor: "color-mix(in srgb, #f2c96b 10%, #162620)"
+    textColor: "{colors.pine-sage-muted}"
     padding: "7px 14px"
   panel-side:
     backgroundColor: "{colors.pine-surface}"
