@@ -1,5 +1,12 @@
+mod commands;
+mod git;
+pub mod ipc_bindings;
 mod menu;
+mod repositories;
+mod shell_env;
 mod updater;
+
+use tauri::Manager;
 
 /// Starts the Canopy desktop app and blocks until it exits.
 ///
@@ -23,15 +30,23 @@ pub fn run() {
         }
     }
 
+    let shell_env = shell_env::ShellEnv::detect();
+    let startup_executables = shell_env.info();
+    let backend = commands::BackendState::new(shell_env);
+
     let builder = tauri::Builder::default()
         .manage(updater::UpdaterStore::default())
+        .manage(backend)
         .menu(menu::build)
         .on_menu_event(|app, event| {
             if event.id() == menu::CHECK_FOR_UPDATES_MENU_ID {
                 updater::request_check(app.clone(), true);
             }
         })
-        .setup(|app| {
+        .setup(move |app| {
+            if let Ok(log_dir) = app.path().app_log_dir() {
+                shell_env::write_startup_log(&log_dir, &startup_executables);
+            }
             updater::request_check(app.handle().clone(), false);
             Ok(())
         })
@@ -40,6 +55,10 @@ pub fn run() {
             updater::check_for_update,
             updater::install_update,
             updater::dismiss_update,
+            commands::environment::get_executables,
+            commands::repositories::open_repository,
+            commands::repositories::close_repository,
+            commands::repositories::list_repositories,
         ]);
 
     let builder = if updater::is_plugin_configured(context.config().plugins.0.get("updater")) {

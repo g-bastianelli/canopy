@@ -61,7 +61,7 @@ jobs:
 
           {
             echo "frontend=$(match_scope '^(src/|scripts/|e2e/|src-tauri/(icons/|tauri\.conf\.json$)|index\.html$|package\.json$|bun\.lock$|bunfig\.toml$|tsconfig(\.tools)?\.json$|.*\.config\.ts$|moon\.yml$|\.moon/|\.prototools$|\.github/(workflows/ci\.yml|actions/))')"
-            echo "rust=$(match_scope '^(src-tauri/|e2e/|rust-toolchain\.toml$|moon\.yml$|\.moon/|\.prototools$|\.github/(workflows/ci\.yml|actions/))')"
+            echo "rust=$(match_scope '^(src-tauri/|e2e/|src/ipc/bindings\.ts$|rust-toolchain\.toml$|moon\.yml$|\.moon/|\.prototools$|\.github/(workflows/ci\.yml|actions/))')"
             echo "security=$(match_scope '^(package\.json$|bun\.lock$|bunfig\.toml$|src-tauri/(Cargo\.toml|Cargo\.lock|deny\.toml)$|rust-toolchain\.toml$|\.github/(workflows/|actions/))')"
             echo "workflows=$(match_scope '^\.github/(workflows/|actions/|zizmor\.yml$)')"
           } >> "$GITHUB_OUTPUT"
@@ -215,9 +215,9 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - name: Run Rust format, clippy, and tests
+      - name: Run Rust format, clippy, tests, and IPC bindings check
         if: needs.changes.outputs.rust == 'true'
-        run: moon run --no-actions --summary normal canopy:rust-format canopy:rust-lint canopy:rust-test
+        run: moon run --no-actions --summary normal canopy:rust-format canopy:rust-lint canopy:rust-test canopy:bindings-check
 
       - name: Smoke-test the native macOS app
         id: smoke

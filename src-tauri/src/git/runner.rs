@@ -1,0 +1,668 @@
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+
+use crate::git::error::{CommandError, FailureClass, format_command_line};
+use crate::shell_env::{ExecutableKind, ShellEnv};
+
+/// Distinguishes read-only git commands (which disable optional locks) from
+/// mutating commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GitRunMode {
+    Read,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used by mutating git commands starting in slice 2"
+        )
+    )]
+    Mutation,
+}
+
+/// Captured result of running an external CLI process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProcessOutput {
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
+    pub(crate) exit_code: Option<i32>,
+    pub(crate) success: bool,
+    pub(crate) command: String,
+}
+
+/// Runs `git`, `gh` and `paradev` non-interactively using argument arrays and
+/// the executables resolved at startup.
+#[derive(Debug, Clone)]
+pub(crate) struct ProcessRunner {
+    shell_env: Arc<ShellEnv>,
+}
+
+impl ProcessRunner {
+    pub(crate) const fn new(shell_env: Arc<ShellEnv>) -> Self {
+        Self { shell_env }
+    }
+
+    pub(crate) fn shell_env(&self) -> &ShellEnv {
+        &self.shell_env
+    }
+
+    /// Runs `git` with an argument array in `cwd`. On a non-zero exit, detects
+    /// whether `index.lock` is held and returns a typed `CommandError`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "foundation git runner used by slice 1+ commands")
+    )]
+    pub(crate) fn run_git<I, S>(
+        &self,
+        cwd: &Path,
+        mode: GitRunMode,
+        args: I,
+    ) -> Result<ProcessOutput, CommandError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let output = self.run_git_output(cwd, mode, args)?;
+        if output.success {
+            return Ok(output);
+        }
+
+        let failure_class = self
+            .detect_index_lock(cwd)
+            .map_or(FailureClass::Other, |lock_path| FailureClass::IndexLocked {
+                lock_path: lock_path.to_string_lossy().into_owned(),
+            });
+
+        Err(CommandError::from_git_failure(
+            output.command,
+            output.exit_code,
+            &output.stdout,
+            &output.stderr,
+            failure_class,
+        ))
+    }
+
+    /// Runs `git` and returns its raw `ProcessOutput` even on non-zero exits,
+    /// spawning the executable once with no retries.
+    pub(crate) fn run_git_output<I, S>(
+        &self,
+        cwd: &Path,
+        mode: GitRunMode,
+        args: I,
+    ) -> Result<ProcessOutput, CommandError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let args_vec = collect_args(args);
+        let executable = self
+            .shell_env
+            .executable(ExecutableKind::Git)
+            .ok_or_else(|| CommandError::executable_not_found(ExecutableKind::Git.binary_name()))?;
+        let display_command = format_command_line(ExecutableKind::Git.binary_name(), &args_vec);
+
+        let mut command = Command::new(executable);
+        command
+            .args(&args_vec)
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("PATH", self.shell_env.path())
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_EDITOR", ":")
+            .env("GIT_SEQUENCE_EDITOR", ":");
+
+        match mode {
+            GitRunMode::Read => {
+                command.env("GIT_OPTIONAL_LOCKS", "0");
+            }
+            GitRunMode::Mutation => {}
+        }
+
+        let raw = command
+            .output()
+            .map_err(|error| CommandError::spawn_failed(display_command.clone(), &error))?;
+
+        Ok(ProcessOutput {
+            stdout: raw.stdout,
+            stderr: raw.stderr,
+            exit_code: raw.status.code(),
+            success: raw.status.success(),
+            command: display_command,
+        })
+    }
+
+    /// Resolves `path` to its canonical git working-copy root using
+    /// `git rev-parse --show-toplevel`, rejecting non-repositories and bare
+    /// repositories without a working tree.
+    pub(crate) fn resolve_working_copy_root(&self, path: &Path) -> Result<PathBuf, CommandError> {
+        if !path.is_dir() {
+            return Err(CommandError::not_a_repository(
+                path,
+                format!("Path `{}` is not an existing directory.", path.display()),
+                None,
+            ));
+        }
+
+        let output =
+            self.run_git_output(path, GitRunMode::Read, ["rev-parse", "--show-toplevel"])?;
+        if !output.success {
+            return Err(CommandError::not_a_repository(
+                path,
+                crate::git::error::combine_output(&output.stdout, &output.stderr),
+                Some(output.command),
+            ));
+        }
+
+        let trimmed = trim_trailing_newlines(&output.stdout);
+        if trimmed.is_empty() {
+            return Err(CommandError::not_a_repository(
+                path,
+                "Git did not return a working tree path.".to_owned(),
+                Some(output.command),
+            ));
+        }
+
+        let toplevel = Path::new(OsStr::from_bytes(trimmed));
+        let resolved = if toplevel.is_absolute() {
+            toplevel.to_path_buf()
+        } else {
+            path.join(toplevel)
+        };
+        fs::canonicalize(&resolved).map_err(|error| {
+            CommandError::not_a_repository(
+                path,
+                format!("Failed to canonicalize `{}`: {error}", resolved.display()),
+                Some(output.command),
+            )
+        })
+    }
+
+    /// Checks whether `git rev-parse --git-path index.lock` exists on disk.
+    /// Never modifies or deletes the lock file.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used by run_git on failure in slice 1+")
+    )]
+    pub(crate) fn detect_index_lock(&self, cwd: &Path) -> Option<PathBuf> {
+        let output = self
+            .run_git_output(
+                cwd,
+                GitRunMode::Read,
+                ["rev-parse", "--git-path", "index.lock"],
+            )
+            .ok()?;
+        if !output.success {
+            return None;
+        }
+        let trimmed = trim_trailing_newlines(&output.stdout);
+        if trimmed.is_empty() {
+            return None;
+        }
+        let raw_path = Path::new(OsStr::from_bytes(trimmed));
+        let resolved = if raw_path.is_absolute() {
+            raw_path.to_path_buf()
+        } else {
+            cwd.join(raw_path)
+        };
+        resolved.try_exists().ok()?.then_some(resolved)
+    }
+
+    /// Runs `gh` non-interactively with an argument array in `cwd`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "foundation runner used by slice 3 pull-request integration (NOT-1001)"
+        )
+    )]
+    pub(crate) fn run_gh<I, S>(&self, cwd: &Path, args: I) -> Result<ProcessOutput, CommandError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.run_tool(ExecutableKind::Gh, cwd, args)
+    }
+
+    /// Runs `paradev` non-interactively with an argument array in `cwd`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "foundation runner used by slice 1 worktree integration (NOT-989)"
+        )
+    )]
+    pub(crate) fn run_paradev<I, S>(
+        &self,
+        cwd: &Path,
+        args: I,
+    ) -> Result<ProcessOutput, CommandError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.run_tool(ExecutableKind::Paradev, cwd, args)
+    }
+
+    fn run_tool<I, S>(
+        &self,
+        kind: ExecutableKind,
+        cwd: &Path,
+        args: I,
+    ) -> Result<ProcessOutput, CommandError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let args_vec = collect_args(args);
+        let binary = kind.binary_name();
+        let executable = self
+            .shell_env
+            .executable(kind)
+            .ok_or_else(|| CommandError::executable_not_found(binary))?;
+        let display_command = format_command_line(binary, &args_vec);
+
+        let raw = Command::new(executable)
+            .args(&args_vec)
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("PATH", self.shell_env.path())
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .output()
+            .map_err(|error| CommandError::spawn_failed(display_command.clone(), &error))?;
+
+        let output = ProcessOutput {
+            stdout: raw.stdout,
+            stderr: raw.stderr,
+            exit_code: raw.status.code(),
+            success: raw.status.success(),
+            command: display_command,
+        };
+
+        if output.success {
+            Ok(output)
+        } else {
+            Err(CommandError::from_process_failure(
+                binary,
+                output.command,
+                output.exit_code,
+                &output.stdout,
+                &output.stderr,
+            ))
+        }
+    }
+}
+
+fn collect_args<I, S>(args: I) -> Vec<OsString>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    args.into_iter()
+        .map(|arg| arg.as_ref().to_os_string())
+        .collect()
+}
+
+fn trim_trailing_newlines(bytes: &[u8]) -> &[u8] {
+    let mut end = bytes.len();
+    while end > 0 && matches!(bytes[end - 1], b'\n' | b'\r') {
+        end -= 1;
+    }
+    &bytes[..end]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell_env::{PathSource, ResolvedExecutables};
+    use std::fs::File;
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use tempfile::TempDir;
+
+    fn write_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        let mut file = File::create(&path).expect("create script");
+        file.write_all(body.as_bytes()).expect("write script");
+        let mut perms = fs::metadata(&path).expect("stat script").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&path, perms).expect("chmod script");
+        path
+    }
+
+    fn real_git_runner() -> ProcessRunner {
+        let env = ShellEnv::detect();
+        assert!(
+            env.executable(ExecutableKind::Git).is_some(),
+            "system must have a working git executable for integration tests"
+        );
+        ProcessRunner::new(Arc::new(env))
+    }
+
+    fn init_throwaway_repo(runner: &ProcessRunner, dir: &Path) {
+        runner
+            .run_git(dir, GitRunMode::Mutation, ["init", "-b", "main"])
+            .expect("git init");
+        runner
+            .run_git(
+                dir,
+                GitRunMode::Mutation,
+                ["config", "user.email", "canopy@example.com"],
+            )
+            .expect("git config email");
+        runner
+            .run_git(
+                dir,
+                GitRunMode::Mutation,
+                ["config", "user.name", "Canopy Test"],
+            )
+            .expect("git config name");
+        fs::write(dir.join("README.md"), "hello\n").expect("write README");
+        runner
+            .run_git(dir, GitRunMode::Mutation, ["add", "README.md"])
+            .expect("git add");
+        runner
+            .run_git(
+                dir,
+                GitRunMode::Mutation,
+                ["commit", "--no-gpg-sign", "-m", "initial"],
+            )
+            .expect("git commit");
+    }
+
+    #[test]
+    fn fake_git_receives_non_interactive_env_closed_stdin_and_verbatim_args() {
+        let temp = TempDir::new().expect("temp dir");
+        let counter_file = temp.path().join("invocations");
+        let stdin_file = temp.path().join("stdin.bin");
+        let script = format!(
+            "#!/bin/sh
+printf '1\\n' >> \"{counter}\"
+cat > \"{stdin}\"
+printf 'PROMPT=%s\\n' \"$GIT_TERMINAL_PROMPT\"
+printf 'EDITOR=%s\\n' \"$GIT_EDITOR\"
+printf 'SEQ_EDITOR=%s\\n' \"$GIT_SEQUENCE_EDITOR\"
+printf 'OPT_LOCKS=%s\\n' \"${{GIT_OPTIONAL_LOCKS-unset}}\"
+printf 'ARGC=%s\\n' \"$#\"
+for arg in \"$@\"; do
+  printf 'ARG=%s\\n' \"$arg\"
+done
+",
+            counter = counter_file.display(),
+            stdin = stdin_file.display()
+        );
+        let fake_git = write_script(temp.path(), "git", &script);
+        let env = ShellEnv::with_executables(
+            temp.path().as_os_str().to_os_string(),
+            PathSource::LoginShell,
+            ResolvedExecutables {
+                git: Some(fake_git),
+                gh: None,
+                paradev: None,
+            },
+        );
+        let runner = ProcessRunner::new(Arc::new(env));
+
+        let unusual_args = [
+            "commit",
+            "-m",
+            "feat: keep 'quotes' \"double\" $HOME `id` ; rm -rf /",
+            "--",
+            "file with spaces & unicode café.txt",
+        ];
+        let read_out = runner
+            .run_git(temp.path(), GitRunMode::Read, unusual_args)
+            .expect("run fake git read");
+        let read_stdout = String::from_utf8_lossy(&read_out.stdout);
+        assert!(read_stdout.contains("PROMPT=0\n"));
+        assert!(read_stdout.contains("EDITOR=:\n"));
+        assert!(read_stdout.contains("SEQ_EDITOR=:\n"));
+        assert!(read_stdout.contains("OPT_LOCKS=0\n"));
+        assert!(read_stdout.contains("ARGC=5\n"));
+        assert!(read_stdout.contains("ARG=feat: keep 'quotes' \"double\" $HOME `id` ; rm -rf /\n"));
+        assert!(read_stdout.contains("ARG=file with spaces & unicode café.txt\n"));
+        assert_eq!(fs::read(&stdin_file).expect("read stdin"), b"");
+
+        let mutation_out = runner
+            .run_git(temp.path(), GitRunMode::Mutation, ["status"])
+            .expect("run fake git mutation");
+        let mutation_stdout = String::from_utf8_lossy(&mutation_out.stdout);
+        assert!(mutation_stdout.contains("OPT_LOCKS=unset\n"));
+        assert_eq!(
+            fs::read_to_string(&counter_file)
+                .expect("read counter")
+                .lines()
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn failed_git_command_is_never_retried() {
+        let temp = TempDir::new().expect("temp dir");
+        let counter_file = temp.path().join("invocations");
+        let script = format!(
+            "#!/bin/sh
+printf '1\\n' >> \"{counter}\"
+printf 'fatal: simulated failure\\n' >&2
+exit 128
+",
+            counter = counter_file.display()
+        );
+        let fake_git = write_script(temp.path(), "git", &script);
+        let env = ShellEnv::with_executables(
+            temp.path().as_os_str().to_os_string(),
+            PathSource::LoginShell,
+            ResolvedExecutables {
+                git: Some(fake_git),
+                gh: None,
+                paradev: None,
+            },
+        );
+        let runner = ProcessRunner::new(Arc::new(env));
+
+        let err = runner
+            .run_git(temp.path(), GitRunMode::Mutation, ["push"])
+            .expect_err("expected failure");
+        assert_eq!(err.failure_class, FailureClass::Other);
+        assert_eq!(err.exit_code, Some(128));
+        assert!(err.output.contains("simulated failure"));
+        // 1 call for `git push`, plus 1 read-only `git rev-parse --git-path index.lock`.
+        // The failed `push` itself was never retried.
+        assert_eq!(
+            fs::read_to_string(&counter_file)
+                .expect("read counter")
+                .lines()
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn runs_gh_and_paradev_with_argument_arrays_and_errors_when_missing() {
+        let temp = TempDir::new().expect("temp dir");
+        let fake_gh = write_script(
+            temp.path(),
+            "gh",
+            "#!/bin/sh\nprintf 'GH:%s|%s\\n' \"$GIT_TERMINAL_PROMPT\" \"$*\"\n",
+        );
+        let fake_paradev = write_script(
+            temp.path(),
+            "paradev",
+            "#!/bin/sh\nprintf 'PARADEV:%s\\n' \"$1\"\n",
+        );
+        let env = ShellEnv::with_executables(
+            temp.path().as_os_str().to_os_string(),
+            PathSource::LoginShell,
+            ResolvedExecutables {
+                git: None,
+                gh: Some(fake_gh),
+                paradev: Some(fake_paradev),
+            },
+        );
+        let runner = ProcessRunner::new(Arc::new(env));
+
+        let gh_out = runner
+            .run_gh(temp.path(), ["api", "graphql", "-f", "query=q"])
+            .expect("run fake gh");
+        assert_eq!(
+            String::from_utf8_lossy(&gh_out.stdout),
+            "GH:0|api graphql -f query=q\n"
+        );
+
+        let paradev_out = runner
+            .run_paradev(temp.path(), ["ws list --local"])
+            .expect("run fake paradev");
+        assert_eq!(
+            String::from_utf8_lossy(&paradev_out.stdout),
+            "PARADEV:ws list --local\n"
+        );
+
+        let missing_git = runner
+            .run_git(temp.path(), GitRunMode::Read, ["status"])
+            .expect_err("missing git should error");
+        assert!(missing_git.message.contains("`git`"));
+    }
+
+    #[test]
+    fn resolves_working_copy_root_and_rejects_non_repositories() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("repo");
+        let nested_dir = repo_dir.join("nested").join("deep");
+        fs::create_dir_all(&nested_dir).expect("create nested dirs");
+        init_throwaway_repo(&runner, &repo_dir);
+
+        let expected_root = fs::canonicalize(&repo_dir).expect("canonical repo root");
+        assert_eq!(
+            runner
+                .resolve_working_copy_root(&repo_dir)
+                .expect("resolve root"),
+            expected_root
+        );
+        assert_eq!(
+            runner
+                .resolve_working_copy_root(&nested_dir)
+                .expect("resolve nested"),
+            expected_root
+        );
+
+        let non_repo = temp.path().join("plain-folder");
+        fs::create_dir_all(&non_repo).expect("create plain folder");
+        let err = runner
+            .resolve_working_copy_root(&non_repo)
+            .expect_err("non-repo must fail");
+        assert!(err.message.contains("not inside a git working copy"));
+    }
+
+    #[test]
+    fn reports_index_locked_with_lock_path_and_never_deletes_lock_file() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("repo");
+        fs::create_dir_all(&repo_dir).expect("create repo dir");
+        init_throwaway_repo(&runner, &repo_dir);
+
+        let lock_rel = runner
+            .run_git(
+                &repo_dir,
+                GitRunMode::Read,
+                ["rev-parse", "--git-path", "index.lock"],
+            )
+            .expect("resolve index.lock path");
+        let lock_path = repo_dir
+            .join(String::from_utf8_lossy(trim_trailing_newlines(&lock_rel.stdout)).as_ref());
+        fs::write(&lock_path, "locked by another process\n").expect("create index.lock");
+        assert!(lock_path.exists());
+
+        fs::write(repo_dir.join("dirty.txt"), "change\n").expect("write dirty file");
+
+        // Reads run with GIT_OPTIONAL_LOCKS=0 and succeed even while index.lock exists.
+        runner
+            .run_git(
+                &repo_dir,
+                GitRunMode::Read,
+                ["status", "--porcelain=v2", "-z"],
+            )
+            .expect("read succeeds with index.lock held");
+
+        // Mutations fail with IndexLocked and preserve the lock file.
+        let err = runner
+            .run_git(&repo_dir, GitRunMode::Mutation, ["add", "dirty.txt"])
+            .expect_err("mutation must fail while index.lock is held");
+
+        assert_eq!(
+            err.failure_class,
+            FailureClass::IndexLocked {
+                lock_path: lock_path.to_string_lossy().into_owned(),
+            }
+        );
+        assert_ne!(err.output, "");
+        assert!(
+            err.command
+                .as_deref()
+                .is_some_and(|cmd| cmd.contains("git add dirty.txt"))
+        );
+        assert!(lock_path.exists(), "Canopy must never delete index.lock");
+    }
+
+    #[test]
+    fn detects_index_lock_in_linked_worktree() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let main_repo = temp.path().join("main-repo");
+        let worktree_dir = temp.path().join("linked-wt");
+        fs::create_dir_all(&main_repo).expect("create main repo dir");
+        init_throwaway_repo(&runner, &main_repo);
+
+        runner
+            .run_git(
+                &main_repo,
+                GitRunMode::Mutation,
+                [
+                    OsStr::new("worktree"),
+                    OsStr::new("add"),
+                    OsStr::new("-b"),
+                    OsStr::new("feature"),
+                    worktree_dir.as_os_str(),
+                ],
+            )
+            .expect("create linked worktree");
+
+        let lock_output = runner
+            .run_git(
+                &worktree_dir,
+                GitRunMode::Read,
+                ["rev-parse", "--git-path", "index.lock"],
+            )
+            .expect("resolve worktree index.lock");
+        let raw_lock = Path::new(OsStr::from_bytes(trim_trailing_newlines(
+            &lock_output.stdout,
+        )));
+        let lock_path = if raw_lock.is_absolute() {
+            raw_lock.to_path_buf()
+        } else {
+            worktree_dir.join(raw_lock)
+        };
+        fs::write(&lock_path, "locked\n").expect("create worktree index.lock");
+        fs::write(worktree_dir.join("wt.txt"), "worktree change\n").expect("write wt file");
+
+        let err = runner
+            .run_git(&worktree_dir, GitRunMode::Mutation, ["add", "wt.txt"])
+            .expect_err("worktree mutation must fail with IndexLocked");
+
+        assert_eq!(
+            err.failure_class,
+            FailureClass::IndexLocked {
+                lock_path: lock_path.to_string_lossy().into_owned(),
+            }
+        );
+        assert!(lock_path.exists());
+    }
+}

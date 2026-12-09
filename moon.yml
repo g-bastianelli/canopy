@@ -11,6 +11,7 @@ fileGroups:
     - "tsconfig.json"
   rust:
     - "src-tauri/src/**/*"
+    - "src-tauri/examples/**/*"
     - "src-tauri/build.rs"
     - "src-tauri/Cargo.toml"
     - "src-tauri/Cargo.lock"
@@ -160,3 +161,19 @@ tasks:
     deps: ["~:build"]
     inputs:
       - "@group(rust)"
+
+  bindings:
+    command: "cargo run --manifest-path src-tauri/Cargo.toml --locked --example generate_bindings"
+    toolchains: ["system"]
+    deps: ["~:build"]
+    options:
+      cache: false
+      runInCI: false
+
+  bindings-check:
+    command: "cargo run --manifest-path src-tauri/Cargo.toml --locked --example generate_bindings -- --check"
+    toolchains: ["system"]
+    deps: ["~:build"]
+    inputs:
+      - "@group(rust)"
+      - "src/ipc/bindings.ts"

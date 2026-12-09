@@ -1,0 +1,534 @@
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+const DEFAULT_SHELL: &str = "/bin/zsh";
+const LOG_FILE_NAME: &str = "canopy.log";
+const PATH_START_MARKER: &[u8] = b"__CANOPY_PATH_START__";
+const PATH_END_MARKER: &[u8] = b"__CANOPY_PATH_END__";
+const SHELL_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const GIT_VERSION_TIMEOUT: Duration = Duration::from_secs(5);
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+/// Origin of the `PATH` used to locate external CLI executables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum PathSource {
+    LoginShell,
+    InheritedFallback,
+}
+
+/// External CLI tools invoked by Canopy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExecutableKind {
+    Git,
+    Gh,
+    Paradev,
+}
+
+impl ExecutableKind {
+    pub(crate) const fn binary_name(self) -> &'static str {
+        match self {
+            Self::Git => "git",
+            Self::Gh => "gh",
+            Self::Paradev => "paradev",
+        }
+    }
+}
+
+/// Concrete paths to external executables, injectable for tests.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ResolvedExecutables {
+    pub(crate) git: Option<PathBuf>,
+    pub(crate) gh: Option<PathBuf>,
+    pub(crate) paradev: Option<PathBuf>,
+}
+
+/// Resolved executable paths exposed to the frontend over IPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutablesInfo {
+    pub git: Option<String>,
+    pub gh: Option<String>,
+    pub paradev: Option<String>,
+    pub path_source: PathSource,
+}
+
+/// Startup environment holding the resolved `PATH` and executable locations.
+#[derive(Debug, Clone)]
+pub(crate) struct ShellEnv {
+    path: OsString,
+    path_source: PathSource,
+    executables: ResolvedExecutables,
+}
+
+impl ShellEnv {
+    /// Reads the user's login-shell `PATH` once at startup, falling back to the
+    /// inherited `PATH` if the login shell fails or times out.
+    pub(crate) fn detect() -> Self {
+        let shell = std::env::var_os("SHELL")
+            .filter(|value| !value.is_empty())
+            .map_or_else(|| PathBuf::from(DEFAULT_SHELL), PathBuf::from);
+        let inherited_path = std::env::var_os("PATH");
+        Self::detect_with_shell(&shell, inherited_path, SHELL_PROBE_TIMEOUT)
+    }
+
+    pub(crate) fn detect_with_shell(
+        shell: &Path,
+        inherited_path: Option<OsString>,
+        timeout: Duration,
+    ) -> Self {
+        if let Some(login_path) = probe_login_shell_path(shell, timeout) {
+            return Self::from_path(login_path, PathSource::LoginShell);
+        }
+
+        let fallback = inherited_path.unwrap_or_default();
+        Self::from_path(fallback, PathSource::InheritedFallback)
+    }
+
+    pub(crate) fn from_path(path: OsString, path_source: PathSource) -> Self {
+        let executables = ResolvedExecutables {
+            git: resolve_git(&path),
+            gh: resolve_binary(&path, ExecutableKind::Gh.binary_name()),
+            paradev: resolve_binary(&path, ExecutableKind::Paradev.binary_name()),
+        };
+        Self {
+            path,
+            path_source,
+            executables,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_executables(
+        path: OsString,
+        path_source: PathSource,
+        executables: ResolvedExecutables,
+    ) -> Self {
+        Self {
+            path,
+            path_source,
+            executables,
+        }
+    }
+
+    pub(crate) fn path(&self) -> &OsStr {
+        &self.path
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn path_source(&self) -> PathSource {
+        self.path_source
+    }
+
+    pub(crate) fn executable(&self, kind: ExecutableKind) -> Option<&Path> {
+        match kind {
+            ExecutableKind::Git => self.executables.git.as_deref(),
+            ExecutableKind::Gh => self.executables.gh.as_deref(),
+            ExecutableKind::Paradev => self.executables.paradev.as_deref(),
+        }
+    }
+
+    pub(crate) fn info(&self) -> ExecutablesInfo {
+        ExecutablesInfo {
+            git: self
+                .executables
+                .git
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned()),
+            gh: self
+                .executables
+                .gh
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned()),
+            paradev: self
+                .executables
+                .paradev
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned()),
+            path_source: self.path_source,
+        }
+    }
+}
+
+/// Appends the startup executable resolution summary to `canopy.log`.
+pub(crate) fn write_startup_log(log_dir: &Path, info: &ExecutablesInfo) {
+    if fs::create_dir_all(log_dir).is_err() {
+        return;
+    }
+    let log_path = log_dir.join(LOG_FILE_NAME);
+    let Ok(mut file) = OpenOptions::new().create(true).append(true).open(log_path) else {
+        return;
+    };
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs());
+    let source = match info.path_source {
+        PathSource::LoginShell => "loginShell",
+        PathSource::InheritedFallback => "inheritedFallback",
+    };
+    let git = info.git.as_deref().unwrap_or("<missing>");
+    let gh = info.gh.as_deref().unwrap_or("<missing>");
+    let paradev = info.paradev.as_deref().unwrap_or("<missing>");
+    let _ = writeln!(
+        file,
+        "[{timestamp}] startup executables source={source} git={git} gh={gh} paradev={paradev}"
+    );
+}
+
+fn probe_login_shell_path(shell: &Path, timeout: Duration) -> Option<OsString> {
+    let is_fish = shell
+        .file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| name == "fish");
+    let script = if is_fish {
+        "printf '__CANOPY_PATH_START__%s__CANOPY_PATH_END__' (string join : $PATH)"
+    } else {
+        "printf '__CANOPY_PATH_START__%s__CANOPY_PATH_END__' \"$PATH\""
+    };
+
+    // Interactive login shells read `.zshrc`/`.bashrc`, which is where Homebrew
+    // and user shims (e.g., `~/.paradev/bin`) are commonly added on macOS.
+    // Fall back to a non-interactive login shell if interactive init fails.
+    run_shell_probe(shell, &["-l", "-i", "-c", script], timeout)
+        .or_else(|| run_shell_probe(shell, &["-l", "-c", script], timeout))
+}
+
+fn run_shell_probe(shell: &Path, args: &[&str], timeout: Duration) -> Option<OsString> {
+    let (stdout, exited_ok) = run_command_with_timeout(Command::new(shell).args(args), timeout)?;
+    if !exited_ok {
+        return None;
+    }
+    extract_marked_path(&stdout)
+}
+
+fn extract_marked_path(stdout: &[u8]) -> Option<OsString> {
+    let start_idx = stdout
+        .windows(PATH_START_MARKER.len())
+        .rposition(|window| window == PATH_START_MARKER)?;
+    let value_start = start_idx + PATH_START_MARKER.len();
+    let tail = stdout.get(value_start..)?;
+    let end_rel = tail
+        .windows(PATH_END_MARKER.len())
+        .position(|window| window == PATH_END_MARKER)?;
+    let raw_path = tail.get(..end_rel)?;
+    if raw_path.is_empty() {
+        return None;
+    }
+    Some(OsString::from_vec(raw_path.to_vec()))
+}
+
+fn resolve_git(path_env: &OsStr) -> Option<PathBuf> {
+    for dir in std::env::split_paths(path_env) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let candidate = dir.join(ExecutableKind::Git.binary_name());
+        if is_executable_file(&candidate) && validate_git_binary(&candidate, path_env) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn resolve_binary(path_env: &OsStr, binary_name: &str) -> Option<PathBuf> {
+    for dir in std::env::split_paths(path_env) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let candidate = dir.join(binary_name);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    metadata.is_file() && (metadata.permissions().mode() & 0o111) != 0
+}
+
+fn validate_git_binary(candidate: &Path, path_env: &OsStr) -> bool {
+    let mut command = Command::new(candidate);
+    command
+        .arg("--version")
+        .env("PATH", path_env)
+        .env("GIT_TERMINAL_PROMPT", "0");
+
+    run_command_with_timeout(&mut command, GIT_VERSION_TIMEOUT)
+        .is_some_and(|(_, exited_ok)| exited_ok)
+}
+
+fn run_command_with_timeout(command: &mut Command, timeout: Duration) -> Option<(Vec<u8>, bool)> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let stdout_handle = thread::spawn(move || -> Vec<u8> {
+        let mut buf = Vec::new();
+        if let Some(mut reader) = stdout_pipe {
+            let _ = reader.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_handle = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut reader) = stderr_pipe {
+            let _ = reader.read_to_end(&mut buf);
+        }
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                thread::sleep(POLL_INTERVAL);
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+
+    let stdout = stdout_handle.join().unwrap_or_default();
+    let _ = stderr_handle.join();
+
+    status.map(|exit_status| (stdout, exit_status.success()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::File;
+    use tempfile::TempDir;
+
+    fn write_executable(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        let mut file = File::create(&path).expect("create fake executable");
+        file.write_all(body.as_bytes())
+            .expect("write fake executable");
+        let mut perms = fs::metadata(&path)
+            .expect("stat fake executable")
+            .permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&path, perms).expect("chmod fake executable");
+        path
+    }
+
+    #[test]
+    fn detects_path_from_fake_login_shell_with_banner_noise() {
+        let temp = TempDir::new().expect("create temp dir");
+        let bin_dir = temp.path().join("bin");
+        fs::create_dir_all(&bin_dir).expect("create bin dir");
+
+        let fake_git = write_executable(&bin_dir, "git", "#!/bin/sh\nexit 0\n");
+        let fake_gh = write_executable(&bin_dir, "gh", "#!/bin/sh\nexit 0\n");
+        let fake_paradev = write_executable(&bin_dir, "paradev", "#!/bin/sh\nexit 0\n");
+
+        let args_log = temp.path().join("shell-args.log");
+        let shell_script = format!(
+            "#!/bin/sh
+printf '%s\\n' \"$*\" >> \"{log}\"
+printf 'banner noise before\\n'
+PATH=\"{bin}\"
+while [ \"$#\" -gt 0 ]; do
+  if [ \"$1\" = \"-c\" ]; then
+    shift
+    eval \"$1\"
+    break
+  fi
+  shift
+done
+printf '\\nbanner noise after\\n'
+",
+            log = args_log.display(),
+            bin = bin_dir.display()
+        );
+        let fake_shell = write_executable(temp.path(), "fake-shell", &shell_script);
+
+        let env = ShellEnv::detect_with_shell(
+            &fake_shell,
+            Some(OsString::from("/usr/bin")),
+            Duration::from_secs(2),
+        );
+
+        let logged_args = fs::read_to_string(&args_log).expect("read shell args log");
+        assert_eq!(logged_args.lines().count(), 1);
+        assert!(logged_args.starts_with("-l -i -c "));
+        assert_eq!(env.path_source(), PathSource::LoginShell);
+        assert_eq!(env.path(), bin_dir.as_os_str());
+        assert_eq!(
+            env.executable(ExecutableKind::Git),
+            Some(fake_git.as_path())
+        );
+        assert_eq!(env.executable(ExecutableKind::Gh), Some(fake_gh.as_path()));
+        assert_eq!(
+            env.executable(ExecutableKind::Paradev),
+            Some(fake_paradev.as_path())
+        );
+    }
+
+    #[test]
+    fn falls_back_from_interactive_to_non_interactive_login_shell() {
+        let temp = TempDir::new().expect("create temp dir");
+        let bin_dir = temp.path().join("bin");
+        fs::create_dir_all(&bin_dir).expect("create bin dir");
+        let fake_git = write_executable(&bin_dir, "git", "#!/bin/sh\nexit 0\n");
+
+        let shell_script = format!(
+            "#!/bin/sh
+for arg in \"$@\"; do
+  if [ \"$arg\" = \"-i\" ]; then
+    exit 1
+  fi
+done
+PATH=\"{bin}\"
+while [ \"$#\" -gt 0 ]; do
+  if [ \"$1\" = \"-c\" ]; then
+    shift
+    eval \"$1\"
+    break
+  fi
+  shift
+done
+",
+            bin = bin_dir.display()
+        );
+        let fake_shell = write_executable(temp.path(), "fake-shell", &shell_script);
+
+        let env = ShellEnv::detect_with_shell(
+            &fake_shell,
+            Some(OsString::from("/usr/bin")),
+            Duration::from_secs(2),
+        );
+
+        assert_eq!(env.path_source(), PathSource::LoginShell);
+        assert_eq!(
+            env.executable(ExecutableKind::Git),
+            Some(fake_git.as_path())
+        );
+    }
+
+    #[test]
+    fn falls_back_to_inherited_path_when_shell_fails_or_is_missing() {
+        let temp = TempDir::new().expect("create temp dir");
+        let fallback_bin = temp.path().join("fallback-bin");
+        fs::create_dir_all(&fallback_bin).expect("create fallback bin dir");
+        let fake_git = write_executable(&fallback_bin, "git", "#!/bin/sh\nexit 0\n");
+
+        let failing_shell = write_executable(temp.path(), "failing-shell", "#!/bin/sh\nexit 1\n");
+        let env = ShellEnv::detect_with_shell(
+            &failing_shell,
+            Some(fallback_bin.as_os_str().to_os_string()),
+            Duration::from_secs(2),
+        );
+
+        assert_eq!(env.path_source(), PathSource::InheritedFallback);
+        assert_eq!(
+            env.executable(ExecutableKind::Git),
+            Some(fake_git.as_path())
+        );
+        assert_eq!(env.executable(ExecutableKind::Gh), None);
+
+        let missing_shell = temp.path().join("does-not-exist");
+        let env_missing = ShellEnv::detect_with_shell(
+            &missing_shell,
+            Some(fallback_bin.as_os_str().to_os_string()),
+            Duration::from_secs(2),
+        );
+        assert_eq!(env_missing.path_source(), PathSource::InheritedFallback);
+        assert_eq!(
+            env_missing.executable(ExecutableKind::Git),
+            Some(fake_git.as_path())
+        );
+    }
+
+    #[test]
+    fn falls_back_when_login_shell_times_out() {
+        let temp = TempDir::new().expect("create temp dir");
+        let fallback_bin = temp.path().join("fallback-bin");
+        fs::create_dir_all(&fallback_bin).expect("create fallback bin dir");
+        let fake_git = write_executable(&fallback_bin, "git", "#!/bin/sh\nexit 0\n");
+
+        let hanging_shell = write_executable(temp.path(), "hanging-shell", "#!/bin/sh\nsleep 5\n");
+        let env = ShellEnv::detect_with_shell(
+            &hanging_shell,
+            Some(fallback_bin.as_os_str().to_os_string()),
+            Duration::from_millis(80),
+        );
+
+        assert_eq!(env.path_source(), PathSource::InheritedFallback);
+        assert_eq!(
+            env.executable(ExecutableKind::Git),
+            Some(fake_git.as_path())
+        );
+    }
+
+    #[test]
+    fn skips_git_shim_whose_version_check_exits_nonzero() {
+        let temp = TempDir::new().expect("create temp dir");
+        let shim_dir = temp.path().join("shim");
+        let real_dir = temp.path().join("real");
+        fs::create_dir_all(&shim_dir).expect("create shim dir");
+        fs::create_dir_all(&real_dir).expect("create real dir");
+
+        write_executable(&shim_dir, "git", "#!/bin/sh\nexit 1\n");
+        let real_git = write_executable(&real_dir, "git", "#!/bin/sh\nexit 0\n");
+
+        let joined_only_shim = std::env::join_paths([&shim_dir]).expect("join shim path");
+        let env_only_shim = ShellEnv::from_path(joined_only_shim, PathSource::LoginShell);
+        assert_eq!(env_only_shim.executable(ExecutableKind::Git), None);
+
+        let joined_both = std::env::join_paths([&shim_dir, &real_dir]).expect("join paths");
+        let env_both = ShellEnv::from_path(joined_both, PathSource::LoginShell);
+        assert_eq!(
+            env_both.executable(ExecutableKind::Git),
+            Some(real_git.as_path())
+        );
+    }
+
+    #[test]
+    fn writes_startup_log_entry() {
+        let temp = TempDir::new().expect("create temp dir");
+        let info = ExecutablesInfo {
+            git: Some("/opt/homebrew/bin/git".to_owned()),
+            gh: Some("/opt/homebrew/bin/gh".to_owned()),
+            paradev: None,
+            path_source: PathSource::LoginShell,
+        };
+
+        write_startup_log(temp.path(), &info);
+        let content =
+            fs::read_to_string(temp.path().join(LOG_FILE_NAME)).expect("read startup log");
+        assert!(content.contains("source=loginShell"));
+        assert!(content.contains("git=/opt/homebrew/bin/git"));
+        assert!(content.contains("gh=/opt/homebrew/bin/gh"));
+        assert!(content.contains("paradev=<missing>"));
+    }
+}
