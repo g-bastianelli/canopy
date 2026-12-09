@@ -15,6 +15,7 @@ use ts_rs::TS;
 const DEFAULT_SHELL: &str = "/bin/zsh";
 const LOG_FILE_NAME: &str = "canopy.log";
 const MAX_PROBE_WINDOW_BYTES: usize = 128 * 1024;
+const MAX_PROBE_PATH_BYTES: usize = 1024 * 1024;
 const MAX_CHUNKS_PER_POLL: usize = 8;
 const POST_EXIT_DRAIN_CAP: Duration = Duration::from_millis(50);
 const PATH_START_MARKER: &[u8] = b"__CANOPY_PATH_START__";
@@ -318,19 +319,18 @@ impl ProbeStdoutCollector {
         if let Some(found) = extract_marked_path_bytes(&self.window) {
             self.last_captured = Some(found);
         }
-        // Keep any trailing unclosed start marker (within half the window) or
-        // enough bytes to avoid splitting a start marker across reads.
-        let half_window = MAX_PROBE_WINDOW_BYTES / 2;
-        let retain_from = self
+        // Discard output before an unclosed start marker so banners cannot push
+        // a large PATH out of the window, while still bounding malformed input.
+        let unclosed_start = self
             .window
             .windows(PATH_START_MARKER.len())
             .rposition(|window| window == PATH_START_MARKER)
-            .filter(|idx| self.window.len().saturating_sub(*idx) <= half_window)
-            .unwrap_or_else(|| {
-                self.window
-                    .len()
-                    .saturating_sub(PATH_START_MARKER.len().saturating_sub(1))
-            });
+            .filter(|idx| self.window.len().saturating_sub(*idx) <= MAX_PROBE_PATH_BYTES);
+        let retain_from = unclosed_start.unwrap_or_else(|| {
+            self.window
+                .len()
+                .saturating_sub(PATH_START_MARKER.len().saturating_sub(1))
+        });
         if retain_from > 0 {
             self.window.drain(..retain_from);
         }
@@ -350,12 +350,13 @@ fn drain_nonblocking<R: Read>(
     reader: &mut Option<R>,
     collector: Option<&mut ProbeStdoutCollector>,
     deadline: Instant,
-) {
+) -> bool {
     let Some(stream) = reader.as_mut() else {
-        return;
+        return false;
     };
     let mut chunk = [0_u8; 4096];
     let mut out = collector;
+    let mut made_progress = false;
     for _ in 0..MAX_CHUNKS_PER_POLL {
         if Instant::now() >= deadline {
             break;
@@ -363,9 +364,11 @@ fn drain_nonblocking<R: Read>(
         match stream.read(&mut chunk) {
             Ok(0) => {
                 *reader = None;
+                made_progress = true;
                 break;
             }
             Ok(count) => {
+                made_progress = true;
                 if let Some(buffer) = out.as_deref_mut() {
                     buffer.push(&chunk[..count]);
                 }
@@ -378,6 +381,7 @@ fn drain_nonblocking<R: Read>(
             }
         }
     }
+    made_progress
 }
 
 fn run_command_with_timeout(
@@ -404,8 +408,8 @@ fn run_command_with_timeout(
     let mut collector = ProbeStdoutCollector::new(capture_markers);
     let deadline = Instant::now() + timeout;
     let exit_status = loop {
-        drain_nonblocking(&mut stdout_pipe, Some(&mut collector), deadline);
-        drain_nonblocking(&mut stderr_pipe, None, deadline);
+        let stdout_progress = drain_nonblocking(&mut stdout_pipe, Some(&mut collector), deadline);
+        let stderr_progress = drain_nonblocking(&mut stderr_pipe, None, deadline);
 
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
@@ -415,7 +419,9 @@ fn run_command_with_timeout(
                     let _ = child.wait();
                     break None;
                 }
-                thread::sleep(POLL_INTERVAL);
+                if !stdout_progress && !stderr_progress {
+                    thread::sleep(POLL_INTERVAL);
+                }
             }
             Err(_) => {
                 let _ = child.kill();
@@ -425,14 +431,14 @@ fn run_command_with_timeout(
         }
     }?;
 
-    // Drain already-buffered bytes up to the remaining deadline without letting
-    // noisy descendants bypass startup bounds.
-    let final_deadline = deadline.min(Instant::now() + POST_EXIT_DRAIN_CAP);
+    // Drain any buffered bytes left after a successful exit using a short,
+    // bounded budget so nonblocking reads complete even near the poll deadline.
+    let final_deadline = Instant::now() + POST_EXIT_DRAIN_CAP;
     while Instant::now() < final_deadline && (stdout_pipe.is_some() || stderr_pipe.is_some()) {
-        let prev_stdout = collector.window.len();
-        drain_nonblocking(&mut stdout_pipe, Some(&mut collector), final_deadline);
-        drain_nonblocking(&mut stderr_pipe, None, final_deadline);
-        if collector.window.len() == prev_stdout {
+        let stdout_progress =
+            drain_nonblocking(&mut stdout_pipe, Some(&mut collector), final_deadline);
+        let stderr_progress = drain_nonblocking(&mut stderr_pipe, None, final_deadline);
+        if !stdout_progress && !stderr_progress {
             break;
         }
     }
@@ -619,9 +625,13 @@ done
         let mut collector = ProbeStdoutCollector::new(true);
         let noise = vec![b'x'; 200 * 1024];
         collector.push(&noise);
-        collector.push(b"__CANOPY_PATH_START__/opt/custom/bin__CANOPY_PATH_END__");
+        collector.push(b"__CANOPY_PATH_START__");
+        let large_path = vec![b'a'; 150 * 1024];
+        collector.push(&large_path);
+        collector.push(b"__CANOPY_PATH_END__");
         collector.push(&noise);
-        assert_eq!(collector.finish(), Some(OsString::from("/opt/custom/bin")));
+        let expected = String::from_utf8(large_path).expect("ascii");
+        assert_eq!(collector.finish(), Some(OsString::from(expected)));
     }
 
     #[test]
