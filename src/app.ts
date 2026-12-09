@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { Html } from "effect/ui/html";
 import canopyLogo from "../src-tauri/icons/canopy.svg";
+import { UpdateBanner } from "./updater";
 
 export const App = Html.component({
 	name: "App",
@@ -13,6 +14,7 @@ export const App = Html.component({
 		h.main
 			.class("app")
 			.children(
+				UpdateBanner(h, {}),
 				h.div
 					.class("app-brand")
 					.children(

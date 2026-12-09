@@ -41,3 +41,17 @@ Run the Release workflow from `main` or push a matching version tag on a
 commit already in `main`. Review the ref when approving the `release`
 environment. Configure the Apple signing and notarization secrets in that
 environment for signed, notarized builds.
+
+To enable signed in-app auto-updates (`Canopy > Check for Updates…` and silent
+startup checks against GitHub Releases):
+
+1. Generate a Tauri updater signing keypair once:
+   `./node_modules/.bin/tauri signer generate -w ~/.tauri/canopy.key`
+2. Paste the generated public key (`~/.tauri/canopy.key.pub`) into
+   `plugins.updater.pubkey` in `src-tauri/tauri.conf.json` and commit it.
+3. Add `TAURI_SIGNING_PRIVATE_KEY` (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if
+   password-protected) to the GitHub `release` environment secrets so the
+   Release workflow uploads the signed `.app.tar.gz`, `.sig` and
+   `latest.json` assets to the draft release.
+4. Publish that draft on GitHub. The updater reads the latest published
+   release, so installed apps only see the new version after this step.

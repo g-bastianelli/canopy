@@ -13,9 +13,10 @@ work. Design decisions live in `DESIGN.md`, feature specs in `docs/acid-prophet/
 ## Non-negotiables
 
 - **No AI features, no telemetry, no account.** The only network traffic is
-  `git` talking to remotes, the GitHub pull request lookup through `gh`, and
-  the Paradev workspace lookup through `paradev`. Pull request pages open
-  in the user's browser.
+  `git` talking to remotes, the GitHub pull request lookup through `gh`, the
+  Paradev workspace lookup through `paradev`, and signed app update checks and
+  downloads from GitHub Releases. Pull request pages open in the user's
+  browser.
 - **Git runs through the user's installed `git` CLI**, spawned from Rust with an
   argument array (`std::process::Command`), never a shell string. SSH agent,
   credential helpers, hooks and config then behave exactly as in the terminal.
@@ -69,6 +70,7 @@ bun install                        # also installs the lefthook git hooks
 moon run canopy:dev                # run the app with hot reload
 moon run canopy:demo-repo          # create a disposable Git fixture
 moon run canopy:macos-smoke         # check the native macOS window
+moon run canopy:update-e2e          # install a signed update end to end, locally
 moon ci                            # every CI check on affected files
 moon run canopy:lint canopy:typecheck canopy:test canopy:format canopy:knip
 moon run canopy:rust-format canopy:rust-lint canopy:rust-test

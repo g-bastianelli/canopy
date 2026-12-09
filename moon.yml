@@ -65,6 +65,16 @@ tasks:
       os: "macos"
       outputStyle: "stream"
 
+  # Builds two throwaway signed versions and drives a real install through the
+  # banner against a loopback release server. Slow, so it stays out of CI.
+  update-e2e:
+    command: "bun e2e/update-e2e.ts"
+    options:
+      cache: false
+      os: "macos"
+      outputStyle: "stream"
+      runInCI: false
+
   # effect-tsgo is tsc plus the Effect diagnostics configured in tsconfig.json.
   # The version is explicit: without it, a `typescript` that effect-tsgo does
   # not ship is silently replaced by another. Renovate bumps both together.
@@ -102,6 +112,7 @@ tasks:
     command: "vitest run --passWithNoTests"
     inputs:
       - "@group(sources)"
+      - "scripts/**/*.ts"
       - "package.json"
       - "/bun.lock"
     options:

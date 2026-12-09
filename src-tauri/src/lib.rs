@@ -1,3 +1,6 @@
+mod menu;
+mod updater;
+
 /// Starts the Canopy desktop app and blocks until it exits.
 ///
 /// # Panics
@@ -9,10 +12,6 @@
     reason = "fatal startup failure when the Tauri runtime cannot initialize"
 )]
 pub fn run() {
-    let builder = tauri::Builder::default();
-    #[cfg(all(feature = "macos-smoke", target_os = "macos", debug_assertions))]
-    let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
-
     let mut context = tauri::generate_context!();
     if tauri::is_dev()
         && let Some((_, worktree)) = context.config().identifier.rsplit_once(".dev-")
@@ -23,6 +22,34 @@ pub fn run() {
             window.profile_identifier.get_or_insert(profile);
         }
     }
+
+    let builder = tauri::Builder::default()
+        .manage(updater::UpdaterStore::default())
+        .menu(menu::build)
+        .on_menu_event(|app, event| {
+            if event.id() == menu::CHECK_FOR_UPDATES_MENU_ID {
+                updater::request_check(app.clone(), true);
+            }
+        })
+        .setup(|app| {
+            updater::request_check(app.handle().clone(), false);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            updater::get_update_status,
+            updater::check_for_update,
+            updater::install_update,
+            updater::dismiss_update,
+        ]);
+
+    let builder = if updater::is_plugin_configured(context.config().plugins.0.get("updater")) {
+        builder.plugin(tauri_plugin_updater::Builder::new().build())
+    } else {
+        builder
+    };
+
+    #[cfg(all(feature = "macos-smoke", target_os = "macos", debug_assertions))]
+    let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
 
     builder
         .run(context)
