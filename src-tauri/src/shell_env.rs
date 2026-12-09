@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
@@ -95,7 +96,10 @@ impl ShellEnv {
         if let Some(login_path) = probe_login_shell_path(shell, timeout) {
             let (env, env_too_large) =
                 Self::resolve_with_source(login_path, PathSource::LoginShell);
-            if !env_too_large {
+            let spawnable = !env_too_large
+                && (env.executable(ExecutableKind::Git).is_some()
+                    || can_spawn_with_path(shell, env.path()));
+            if spawnable {
                 return env;
             }
         }
@@ -254,12 +258,13 @@ enum GitValidation {
 
 fn resolve_git(path_env: &OsStr) -> (Option<PathBuf>, bool) {
     let mut saw_env_too_large = false;
+    let mut seen_candidates = HashSet::new();
     for dir in std::env::split_paths(path_env) {
         if dir.as_os_str().is_empty() {
             continue;
         }
         let candidate = absolutize_path(dir.join(ExecutableKind::Git.binary_name()));
-        if !is_executable_file(&candidate) {
+        if !seen_candidates.insert(candidate.clone()) || !is_executable_file(&candidate) {
             continue;
         }
         match validate_git_binary(&candidate, path_env) {
@@ -269,6 +274,25 @@ fn resolve_git(path_env: &OsStr) -> (Option<PathBuf>, bool) {
         }
     }
     (None, saw_env_too_large)
+}
+
+fn can_spawn_with_path(shell: &Path, path_env: &OsStr) -> bool {
+    let probe_bin = if Path::new("/usr/bin/true").exists() {
+        Path::new("/usr/bin/true")
+    } else if Path::new("/bin/true").exists() {
+        Path::new("/bin/true")
+    } else {
+        shell
+    };
+    !matches!(
+        Command::new(probe_bin)
+            .env("PATH", path_env)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status(),
+        Err(error) if error.kind() == io::ErrorKind::ArgumentListTooLong
+    )
 }
 
 fn resolve_binary(path_env: &OsStr, binary_name: &str) -> Option<PathBuf> {
@@ -339,6 +363,7 @@ enum CommandTimeoutOutcome {
 struct ProbeStdoutCollector {
     capture_markers: bool,
     window: Vec<u8>,
+    scanned_offset: usize,
     last_captured: Option<Vec<u8>>,
 }
 
@@ -347,6 +372,7 @@ impl ProbeStdoutCollector {
         Self {
             capture_markers,
             window: Vec::new(),
+            scanned_offset: 0,
             last_captured: None,
         }
     }
@@ -356,31 +382,45 @@ impl ProbeStdoutCollector {
             return;
         }
         self.window.extend_from_slice(bytes);
-        if self.window.len() > MAX_PROBE_WINDOW_BYTES
-            || self
-                .window
-                .windows(PATH_END_MARKER.len())
-                .any(|window| window == PATH_END_MARKER)
-        {
-            self.compact();
+        let overlap = PATH_END_MARKER.len().saturating_sub(1);
+        let scan_from = self.scanned_offset.saturating_sub(overlap);
+        let found_end = self.window[scan_from..]
+            .windows(PATH_END_MARKER.len())
+            .any(|window| window == PATH_END_MARKER);
+        self.scanned_offset = self.window.len();
+
+        if found_end || self.window.len() > MAX_PROBE_WINDOW_BYTES {
+            self.compact(found_end);
         }
     }
 
-    fn compact(&mut self) {
-        if let Some((found, frame_end)) = extract_marked_path_frame(&self.window) {
+    fn compact(&mut self, check_frame: bool) {
+        if check_frame && let Some((found, frame_end)) = extract_marked_path_frame(&self.window) {
             self.last_captured = (!found.is_empty()).then_some(found);
             self.window.drain(..frame_end);
+            self.scanned_offset = self.window.len();
         }
         if self.window.len() <= MAX_PROBE_WINDOW_BYTES {
             return;
         }
-        // Discard banner bytes before an unclosed start marker so banners cannot
-        // push an in-progress PATH out of the window.
+        // Check tail only when compacting due to window overflow; avoid rescanning
+        // an entire multi-hundred-KiB unfinished PATH frame on every read.
+        let search_tail_from = self
+            .window
+            .len()
+            .saturating_sub(MAX_PROBE_WINDOW_BYTES)
+            .min(self.window.len());
         let unclosed_start = self
             .window
             .windows(PATH_START_MARKER.len())
-            .rposition(|window| window == PATH_START_MARKER)
-            .filter(|idx| self.window.len().saturating_sub(*idx) <= MAX_PROBE_PATH_BYTES);
+            .position(|window| window == PATH_START_MARKER)
+            .filter(|idx| self.window.len().saturating_sub(*idx) <= MAX_PROBE_PATH_BYTES)
+            .or_else(|| {
+                self.window[search_tail_from..]
+                    .windows(PATH_START_MARKER.len())
+                    .rposition(|window| window == PATH_START_MARKER)
+                    .map(|rel| search_tail_from + rel)
+            });
         let retain_from = unclosed_start.unwrap_or_else(|| {
             self.window
                 .len()
@@ -388,6 +428,7 @@ impl ProbeStdoutCollector {
         });
         if retain_from > 0 {
             self.window.drain(..retain_from);
+            self.scanned_offset = self.window.len();
         }
     }
 
@@ -747,21 +788,53 @@ done
         fs::write(&path_file, format!("{}:{padding}", huge_bin.display()))
             .expect("write huge path");
 
+        let probe_count_file = temp.path().join("probe-count");
         let shell_script = format!(
-            "#!/bin/sh\nprintf '__CANOPY_PATH_START__'\ncat \"{}\"\nprintf '__CANOPY_PATH_END__'\n",
+            "#!/bin/sh\nprintf '1\\n' >> \"{}\"\nprintf '__CANOPY_PATH_START__'\ncat \"{}\"\nprintf '__CANOPY_PATH_END__'\n",
+            probe_count_file.display(),
             path_file.display()
         );
         let fake_shell = write_executable(temp.path(), "huge-shell", &shell_script);
 
+        let started = Instant::now();
         let env = ShellEnv::detect_with_shell(
             &fake_shell,
             Some(fallback_bin.as_os_str().to_os_string()),
-            Duration::from_secs(2),
+            Duration::from_secs(5),
         );
 
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "large PATH capture + E2BIG fallback took too long: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            fs::read_to_string(&probe_count_file)
+                .expect("read probe count")
+                .lines()
+                .count(),
+            1,
+            "interactive login shell should succeed in returning the frame without falling back to second shell probe"
+        );
         assert_eq!(env.path_source(), PathSource::InheritedFallback);
         assert_eq!(
             env.executable(ExecutableKind::Git),
+            Some(fallback_git.as_path())
+        );
+
+        // Even without any git binary on the oversized PATH, E2BIG still triggers fallback.
+        let no_git_dir = temp.path().join("no-git-bin");
+        fs::create_dir_all(&no_git_dir).expect("create no-git dir");
+        fs::write(&path_file, format!("{}:{padding}", no_git_dir.display()))
+            .expect("write no-git huge path");
+        let env_no_git = ShellEnv::detect_with_shell(
+            &fake_shell,
+            Some(fallback_bin.as_os_str().to_os_string()),
+            Duration::from_secs(5),
+        );
+        assert_eq!(env_no_git.path_source(), PathSource::InheritedFallback);
+        assert_eq!(
+            env_no_git.executable(ExecutableKind::Git),
             Some(fallback_git.as_path())
         );
     }
