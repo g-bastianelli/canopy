@@ -131,11 +131,13 @@ export function decideMenuCheck(current: UpdateBannerModel): {
 			model: UpdateBannerModel.Checking({ visible: true }),
 			runCheck: false,
 		}),
+		// The check answers at once while installing, and frees a banner restored
+		// after a reload that missed its install's finished event.
 		Installing: (active) => ({
 			model: active.hidden
 				? UpdateBannerModel.Installing({ ...active, hidden: false })
 				: current,
-			runCheck: false,
+			runCheck: true,
 		}),
 		Restarting: () => ({ model: current, runCheck: false }),
 		Idle: () => startManualCheck,
@@ -195,7 +197,13 @@ export function resolveCheckOutcome(
 	outcome: UpdateCheckOutcome,
 ): UpdateBannerModel {
 	return UpdateBannerModel.match(current, {
-		Installing: () => current,
+		Installing: () =>
+			UpdateCheckOutcome.match(outcome, {
+				Installing: () => current,
+				Available: () => outcomeToBannerModel(outcome, true),
+				UpToDate: () => outcomeToBannerModel(outcome, true),
+				Unavailable: () => outcomeToBannerModel(outcome, true),
+			}),
 		Restarting: () => current,
 		Checking: ({ visible }) => outcomeToBannerModel(outcome, visible),
 		Idle: () => outcomeToBannerModel(outcome, false),

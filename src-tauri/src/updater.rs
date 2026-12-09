@@ -584,7 +584,24 @@ pub(crate) async fn install_update(
     }
     .await;
 
-    // A reloaded webview never receives this command's result, only events.
+    match &result {
+        // A bad release must not stay installable: only a fresh check may queue one.
+        Ok(())
+        | Err(
+            UpdateCommandError::SignatureVerification { .. }
+            | UpdateCommandError::InvalidRelease { .. },
+        ) => guard.finish(None),
+        Err(
+            UpdateCommandError::Network { .. }
+            | UpdateCommandError::InstallFailed { .. }
+            | UpdateCommandError::CheckInProgress
+            | UpdateCommandError::InstallInProgress { .. }
+            | UpdateCommandError::NoPendingUpdate { .. },
+        ) => drop(guard),
+    }
+
+    // A reloaded webview never receives this command's result. Emitted once the
+    // store is idle, so a Retry it triggers is not refused as busy.
     let _ = app.emit(
         INSTALL_FINISHED_EVENT,
         InstallFinishedPayload {
@@ -592,29 +609,10 @@ pub(crate) async fn install_update(
             error: result.as_ref().err(),
         },
     );
-
-    match result {
-        Ok(()) => {
-            guard.finish(None);
-            app.request_restart();
-            Ok(())
-        }
-        // A bad release must not stay installable: only a fresh check may queue one.
-        Err(
-            error @ (UpdateCommandError::SignatureVerification { .. }
-            | UpdateCommandError::InvalidRelease { .. }),
-        ) => {
-            guard.finish(None);
-            Err(error)
-        }
-        Err(
-            error @ (UpdateCommandError::Network { .. }
-            | UpdateCommandError::InstallFailed { .. }
-            | UpdateCommandError::CheckInProgress
-            | UpdateCommandError::InstallInProgress { .. }
-            | UpdateCommandError::NoPendingUpdate { .. }),
-        ) => Err(error),
+    if result.is_ok() {
+        app.request_restart();
     }
+    result
 }
 
 #[cfg(test)]
@@ -808,7 +806,7 @@ mod tests {
     }
 
     #[test]
-    fn a_check_without_a_result_leaves_no_update_installable() -> Result<(), UpdateCommandError> {
+    fn a_check_finished_without_an_update_clears_the_queue() -> Result<(), UpdateCommandError> {
         let store: Store<&'static str> = Store::default();
         store.start_check()?.finish(Some(PendingEntry {
             version: "0.2.0".to_owned(),

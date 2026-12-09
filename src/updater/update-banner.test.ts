@@ -64,6 +64,23 @@ describe("UpdateBanner Story", () => {
 					}),
 				);
 				expect(s.subscriptions).toContain('install:"0.2.0"');
+
+				// The finished event was missed: the menu check finds no install running.
+				s.send(UpdateBannerMessage.ReceivedMenuCheckRequest())
+					.expectExact(CheckForUpdate)
+					.resolve(
+						CheckForUpdate,
+						UpdateBannerMessage.SucceededCheckForUpdate({
+							outcome: UpdateCheckOutcome.Available({
+								version: "0.2.0",
+								currentVersion: "0.1.0",
+								notes: null,
+							}),
+						}),
+					);
+				expect(s.model).toEqual(
+					UpdateBannerModel.Available({ version: "0.2.0", notes: null }),
+				);
 			}),
 	);
 
@@ -222,9 +239,18 @@ describe("UpdateBanner Story", () => {
 					}),
 				);
 
-				s.keepPending(InstallUpdate).send(
-					UpdateBannerMessage.ReceivedMenuCheckRequest(),
-				);
+				s.keepPending(InstallUpdate)
+					.send(UpdateBannerMessage.ReceivedMenuCheckRequest())
+					.expectExact(InstallUpdate, CheckForUpdate)
+					.resolve(
+						CheckForUpdate,
+						UpdateBannerMessage.SucceededCheckForUpdate({
+							outcome: UpdateCheckOutcome.Installing({
+								version: "0.2.0",
+								currentVersion: "0.1.0",
+							}),
+						}),
+					);
 				expect(s.model).toEqual(
 					UpdateBannerModel.Installing({
 						version: "0.2.0",

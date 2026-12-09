@@ -83,7 +83,10 @@ const decodeOutcome = Schema.decodeUnknownEffect(UpdateCheckOutcome);
 const decodeCommandFailure = Schema.decodeUnknownOption(UpdateCommandFailure);
 const decodeProgress = Schema.decodeUnknownOption(DownloadProgress);
 const decodeInstallFinished = Schema.decodeUnknownOption(
-	Schema.Struct({ version: Schema.String, error: Schema.Unknown }),
+	Schema.Struct({
+		version: Schema.String,
+		error: Schema.NullOr(UpdateCommandFailure),
+	}),
 );
 
 type InstallFinished = {
