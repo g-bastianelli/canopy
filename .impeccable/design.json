@@ -1,6 +1,6 @@
 {
 	"schemaVersion": 2,
-	"generatedAt": "2026-12-09T17:32:00Z",
+	"generatedAt": "2026-12-09T17:38:00Z",
 	"title": "Design System: Canopy",
 	"extensions": {
 		"colorMeta": {
@@ -242,7 +242,7 @@
 		{
 			"name": "Local & Remote Branch Pill",
 			"kind": "chip",
-			"refersTo": "pill-head",
+			"refersTo": "pill-local",
 			"description": "Local branch pill tinted by its lane color with cloud indicator when mirrored on a remote.",
 			"html": "<span class=\"ds-pill-local\"><svg viewBox=\"0 0 16 16\" width=\"11\" height=\"11\" aria-hidden=\"true\"><path fill=\"currentColor\" d=\"M4.5 13a3.5 3.5 0 0 1-.4-7A4.5 4.5 0 0 1 12.8 6.5a3.25 3.25 0 0 1-.55 6.5z\"/></svg>feat/visual-world</span>",
 			"css": ".ds-pill-local { height: 20px; padding: 0 6px; border-radius: var(--radius-sm, 4px); display: inline-flex; align-items: center; gap: 4px; background: color-mix(in srgb, var(--color-lane-1, #3b8bff) 24%, var(--color-canvas, #0f1b18)); border: 1px solid color-mix(in srgb, var(--color-lane-1, #3b8bff) 70%, transparent); color: var(--color-text, #edf5ef); font: 550 11px/1 var(--font-ui, system-ui); }"
@@ -250,7 +250,7 @@
 		{
 			"name": "Pull Request Badge",
 			"kind": "chip",
-			"refersTo": "pill-tag",
+			"refersTo": "pr-badge",
 			"description": "GitHub pull request state badge attached to a branch label.",
 			"html": "<span class=\"ds-pr-merged\"><svg viewBox=\"0 0 16 16\" width=\"11\" height=\"11\" aria-hidden=\"true\"><circle cx=\"4.5\" cy=\"4\" r=\"1.7\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\"/><circle cx=\"4.5\" cy=\"12\" r=\"1.7\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\"/><circle cx=\"11.5\" cy=\"12\" r=\"1.7\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\"/><path fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" d=\"M4.5 5.7v4.6M8.5 4h2a1 1 0 0 1 1 1v5.3\"/></svg>#2535 Merged</span>",
 			"css": ".ds-pr-merged { height: 20px; padding: 0 6px; border-radius: var(--radius-sm, 4px); display: inline-flex; align-items: center; gap: 4px; background: color-mix(in srgb, var(--color-merged, #c49bff) 14%, var(--color-canvas, #0f1b18)); border: 1px solid color-mix(in srgb, var(--color-merged, #c49bff) 55%, transparent); color: var(--color-merged, #c49bff); font: 600 11px/1 var(--font-ui, system-ui); font-variant-numeric: tabular-nums; }"
@@ -258,8 +258,8 @@
 		{
 			"name": "Operation Banner",
 			"kind": "custom",
-			"refersTo": "panel-side",
-			"description": "In-progress merge, rebase, cherry-pick, or stash-apply banner with Continue and Abort.",
+			"refersTo": "operation-banner",
+			"description": "In-progress merge, rebase, or cherry-pick banner (Continue + Abort), or stash-apply conflict banner (Abort only).",
 			"html": "<div class=\"ds-op-banner\"><span><strong>Rebase in progress</strong> feat/visual-world onto main · 1 conflict</span><div class=\"ds-op-actions\"><button type=\"button\" class=\"ds-op-continue\" disabled>Continue</button><button type=\"button\" class=\"ds-op-abort\">Abort</button></div></div>",
 			"css": ".ds-op-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 14px; background: color-mix(in srgb, var(--color-warning, #f2c96b) 10%, var(--color-surface, #162620)); border-bottom: 1px solid color-mix(in srgb, var(--color-warning, #f2c96b) 40%, var(--color-border, #2e473d)); color: var(--color-text-muted, #9eb5a8); font: 400 12px/1.4 var(--font-ui, system-ui); } .ds-op-banner strong { color: var(--color-warning, #f2c96b); font-weight: 650; } .ds-op-actions { display: flex; gap: 6px; } .ds-op-continue { height: 24px; padding: 0 10px; border-radius: 4px; border: none; background: var(--color-accent, #79e6ac); color: var(--color-on-accent, #081e1e); font: 650 12px/1 var(--font-ui, system-ui); opacity: 0.42; } .ds-op-abort { height: 24px; padding: 0 10px; border-radius: 4px; border: 1px solid color-mix(in srgb, var(--color-danger, #f28b82) 60%, transparent); background: transparent; color: var(--color-danger, #f28b82); font: 600 12px/1 var(--font-ui, system-ui); }"
 		},
@@ -269,7 +269,7 @@
 			"refersTo": "dialog-surface",
 			"description": "Modal confirmation protecting irreversible actions such as branch deletion or discard.",
 			"html": "<div class=\"ds-dialog\"><h3>Delete branch refactor/plc-profile?</h3><p>2 commits are not reachable from any other branch or tag. This cannot be undone.</p><div class=\"ds-dialog-actions\"><button type=\"button\" class=\"ds-btn-ghost\">Cancel</button><button type=\"button\" class=\"ds-btn-danger\">Delete branch</button></div></div>",
-			"css": ".ds-dialog { max-width: 420px; padding: 16px; border-radius: var(--radius-lg, 10px); border: 1px solid var(--color-border, #2e473d); background: var(--color-surface-raised, #1f342d); color: var(--color-text, #edf5ef); box-shadow: 0 20px 48px rgba(0, 0, 0, 0.58); font-family: var(--font-ui, system-ui); } .ds-dialog h3 { margin: 0 0 6px; font-size: 14px; font-weight: 650; } .ds-dialog p { margin: 0 0 12px; font-size: 12px; color: var(--color-text-muted, #9eb5a8); line-height: 1.45; } .ds-dialog-actions { display: flex; justify-content: flex-end; gap: 6px; } .ds-btn-ghost { height: 26px; padding: 0 10px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--color-text-muted, #9eb5a8); font: 550 12px/1 inherit; } .ds-btn-danger { height: 26px; padding: 0 12px; border: 1px solid color-mix(in srgb, var(--color-danger, #f28b82) 60%, transparent); border-radius: 4px; background: color-mix(in srgb, var(--color-danger, #f28b82) 16%, var(--color-surface, #162620)); color: var(--color-danger, #f28b82); font: 600 12px/1 inherit; }"
+			"css": ".ds-dialog { max-width: 420px; padding: 16px; border-radius: var(--radius-lg, 10px); border: 1px solid var(--color-border, #2e473d); background: var(--color-surface-raised, #1f342d); color: var(--color-text, #edf5ef); box-shadow: 0 20px 48px rgba(0, 0, 0, 0.58); font-family: var(--font-ui, system-ui); } .ds-dialog h3 { margin: 0 0 6px; font-size: 14px; font-weight: 650; } .ds-dialog p { margin: 0 0 12px; font-size: 12px; color: var(--color-text-muted, #9eb5a8); line-height: 1.45; } .ds-dialog-actions { display: flex; justify-content: flex-end; gap: 6px; } .ds-btn-ghost { height: 26px; padding: 0 10px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--color-text-muted, #9eb5a8); font: 550 12px/1 var(--font-ui, system-ui); } .ds-btn-danger { height: 26px; padding: 0 12px; border: 1px solid color-mix(in srgb, var(--color-danger, #f28b82) 60%, transparent); border-radius: 4px; background: color-mix(in srgb, var(--color-danger, #f28b82) 16%, var(--color-surface, #162620)); color: var(--color-danger, #f28b82); font: 600 12px/1 var(--font-ui, system-ui); }"
 		}
 	],
 	"narrative": {

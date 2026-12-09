@@ -6,7 +6,6 @@
 	color: var(--color-text);
 	accent-color: var(--color-accent);
 	caret-color: var(--color-accent);
-	scrollbar-color: var(--color-border) transparent;
 	font-family: var(--font-ui);
 }
 

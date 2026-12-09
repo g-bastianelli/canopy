@@ -22,7 +22,7 @@ colors:
   iris-merged: "#c49bff"
   lane-cyan: "#26b6d4"
   lane-cobalt: "#3b8bff"
-  lane-violet: "#a855f7"
+  lane-violet: "#b062fa"
   lane-magenta: "#e040c8"
   lane-rose: "#f43f8e"
   lane-crimson: "#f25555"
@@ -126,12 +126,28 @@ components:
     rounded: "{rounded.sm}"
     padding: "0 6px"
     height: "20px"
+  pill-local:
+    backgroundColor: "{colors.pine-canvas}"
+    textColor: "{colors.pine-white}"
+    rounded: "{rounded.sm}"
+    padding: "0 6px"
+    height: "20px"
   pill-tag:
     backgroundColor: "{colors.pine-surface-raised}"
     textColor: "{colors.pine-sage-muted}"
     rounded: "{rounded.pill}"
     padding: "0 7px"
     height: "20px"
+  pr-badge:
+    backgroundColor: "{colors.pine-canvas}"
+    textColor: "{colors.iris-merged}"
+    rounded: "{rounded.sm}"
+    padding: "0 6px"
+    height: "20px"
+  operation-banner:
+    backgroundColor: "{colors.pine-surface}"
+    textColor: "{colors.amber-warning}"
+    padding: "7px 14px"
   panel-side:
     backgroundColor: "{colors.pine-surface}"
     textColor: "{colors.pine-white}"
@@ -168,7 +184,7 @@ The palette layers four pine neutral planes beneath a restrained semantic system
 ### Primary
 
 - **Mint Accent** (`#79e6ac`): Primary call-to-action fills (`Commit`, `Push`, `Install and restart`), keyboard `:focus-visible` outlines, active text selection, working-copy dashed indicator, and selected-row inset rule. Hover shifts to (`#94eebc`) and pressed shifts to (`#5fd698`).
-- **Deep Pine Ink** (`#081e1e`): Foreground text and icons on solid Mint Accent buttons and inside all 10 commit-node circles and `HEAD` branch pills (4.37:1 to 11.13:1 WCAG contrast).
+- **Deep Pine Ink** (`#081e1e`): Foreground text and icons on solid Mint Accent buttons and inside all 10 commit-node circles and `HEAD` branch pills (4.72:1 to 11.13:1 WCAG contrast).
 
 ### Neutral
 
@@ -189,7 +205,7 @@ The palette layers four pine neutral planes beneath a restrained semantic system
 
 ### Graph Lanes
 
-Ten saturated, hue-separated lane colors cycle modulo 10 (`--color-lane-0` through `--color-lane-9`) against `#0f1b18`: Cyan (`#26b6d4`), Cobalt (`#3b8bff`), Violet (`#a855f7`), Magenta (`#e040c8`), Rose (`#f43f8e`), Crimson (`#f25555`), Ember (`#f9733c`), Gold (`#f2ca33`), Lime (`#8ce646`), and Emerald (`#34d8a6`). Every lane pairs with `#081e1e` node ink (`--color-lane-*-ink`).
+Ten saturated, hue-separated lane colors cycle modulo 10 (`--color-lane-0` through `--color-lane-9`) against `#0f1b18`: Cyan (`#26b6d4`), Cobalt (`#3b8bff`), Violet (`#b062fa`), Magenta (`#e040c8`), Rose (`#f43f8e`), Crimson (`#f25555`), Ember (`#f9733c`), Gold (`#f2ca33`), Lime (`#8ce646`), and Emerald (`#34d8a6`). Every lane pairs with `#081e1e` node ink (`--color-lane-*-ink`).
 
 ### Named Rules
 
@@ -287,7 +303,7 @@ Every interactive component specifies all states: default, hover, `:focus-visibl
 
 ### Banners
 
-- **Operation Banner (Merge / Rebase / Cherry-Pick / Stash Apply):** Full-width strip above the graph tinted `10%` `--color-warning` over `--color-surface` with a `40%` warning bottom border, naming the active operation and remaining conflict count, with `Continue` (disabled until 0 conflicts), `Skip` when applicable, and `Abort` danger button.
+- **Operation Banner (Merge / Rebase / Cherry-Pick vs. Stash Apply):** Full-width strip above the graph tinted `10%` `--color-warning` over `--color-surface` with a `40%` warning bottom border, naming the active operation and remaining conflict count. Merge, rebase, and cherry-pick banners offer `Continue` (disabled until 0 conflicts), `Skip` when applicable, and `Abort` danger button; a conflicted stash apply or pop banner offers `Abort` only (no `Continue`) and dismisses automatically once every conflicted file is resolved (AC-029, AC-083).
 - **Update & Inline Notice Banners:** Fixed or docked `--color-surface` bar (`10px` radius, `--shadow-popover`), border accented with `--color-accent` for available/installing updates and `--color-danger` for failures (`Retry` + `Dismiss`), plus `<progress>` bar for downloads.
 
 ### Dialogs
