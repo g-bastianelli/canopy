@@ -1,6 +1,6 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -8,11 +8,13 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 const DEFAULT_SHELL: &str = "/bin/zsh";
 const LOG_FILE_NAME: &str = "canopy.log";
+const MAX_PROBE_STDOUT_BYTES: usize = 1024 * 1024;
 const PATH_START_MARKER: &[u8] = b"__CANOPY_PATH_START__";
 const PATH_END_MARKER: &[u8] = b"__CANOPY_PATH_END__";
 const SHELL_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -278,6 +280,43 @@ fn validate_git_binary(candidate: &Path, path_env: &OsStr) -> bool {
         .is_some_and(|(_, exited_ok)| exited_ok)
 }
 
+fn set_nonblocking<Fd: std::os::fd::AsFd>(fd: &Fd) {
+    if let Ok(flags) = fcntl_getfl(fd) {
+        let _ = fcntl_setfl(fd, flags | OFlags::NONBLOCK);
+    }
+}
+
+fn drain_nonblocking<R: Read>(reader: &mut Option<R>, sink: Option<&mut Vec<u8>>) {
+    let Some(stream) = reader.as_mut() else {
+        return;
+    };
+    let mut chunk = [0_u8; 4096];
+    let mut out = sink;
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => {
+                *reader = None;
+                break;
+            }
+            Ok(count) => {
+                if let Some(buffer) = out.as_deref_mut()
+                    && buffer.len() < MAX_PROBE_STDOUT_BYTES
+                {
+                    let remaining = MAX_PROBE_STDOUT_BYTES - buffer.len();
+                    let to_copy = count.min(remaining);
+                    buffer.extend_from_slice(&chunk[..to_copy]);
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => {
+                *reader = None;
+                break;
+            }
+        }
+    }
+}
+
 fn run_command_with_timeout(command: &mut Command, timeout: Duration) -> Option<(Vec<u8>, bool)> {
     let mut child = command
         .stdin(Stdio::null())
@@ -286,25 +325,21 @@ fn run_command_with_timeout(command: &mut Command, timeout: Duration) -> Option<
         .spawn()
         .ok()?;
 
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    if let Some(pipe) = stdout_pipe.as_ref() {
+        set_nonblocking(pipe);
+    }
+    if let Some(pipe) = stderr_pipe.as_ref() {
+        set_nonblocking(pipe);
+    }
 
-    let stdout_handle = thread::spawn(move || -> Vec<u8> {
-        let mut buf = Vec::new();
-        if let Some(mut reader) = stdout_pipe {
-            let _ = reader.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let stderr_handle = thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut reader) = stderr_pipe {
-            let _ = reader.read_to_end(&mut buf);
-        }
-    });
-
+    let mut stdout = Vec::new();
     let deadline = Instant::now() + timeout;
-    let status = loop {
+    let exit_status = loop {
+        drain_nonblocking(&mut stdout_pipe, Some(&mut stdout));
+        drain_nonblocking(&mut stderr_pipe, None);
+
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) => {
@@ -321,13 +356,12 @@ fn run_command_with_timeout(command: &mut Command, timeout: Duration) -> Option<
                 break None;
             }
         }
-    };
+    }?;
 
-    // Do not wait on pipe readers after timing out: a descendant spawned by the
-    // shell or a shim may still hold stdout/stderr open beyond the deadline.
-    let exit_status = status?;
-    let stdout = stdout_handle.join().unwrap_or_default();
-    let _ = stderr_handle.join();
+    // Drain any final bytes already flushed by the exited child without waiting
+    // on descendants that may still hold the pipe open.
+    drain_nonblocking(&mut stdout_pipe, Some(&mut stdout));
+    drain_nonblocking(&mut stderr_pipe, None);
 
     Some((stdout, exit_status.success()))
 }

@@ -364,20 +364,6 @@ mod tests {
         runner
             .run_git(dir, GitRunMode::Mutation, ["init", "-b", "main"])
             .expect("git init");
-        runner
-            .run_git(
-                dir,
-                GitRunMode::Mutation,
-                ["config", "user.email", "canopy@example.com"],
-            )
-            .expect("git config email");
-        runner
-            .run_git(
-                dir,
-                GitRunMode::Mutation,
-                ["config", "user.name", "Canopy Test"],
-            )
-            .expect("git config name");
         fs::write(dir.join("README.md"), "hello\n").expect("write README");
         runner
             .run_git(dir, GitRunMode::Mutation, ["add", "README.md"])
@@ -386,14 +372,19 @@ mod tests {
             .run_git(
                 dir,
                 GitRunMode::Mutation,
-                ["config", "core.hooksPath", "/dev/null"],
-            )
-            .expect("git config hooksPath");
-        runner
-            .run_git(
-                dir,
-                GitRunMode::Mutation,
-                ["commit", "--no-gpg-sign", "-m", "initial"],
+                [
+                    "-c",
+                    "user.email=canopy@example.com",
+                    "-c",
+                    "user.name=Canopy Test",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-m",
+                    "initial",
+                ],
             )
             .expect("git commit");
     }

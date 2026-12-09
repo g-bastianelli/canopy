@@ -98,6 +98,9 @@ impl RepositoryRegistry {
             id: id.clone(),
             name,
         };
+        guard
+            .locks_by_path
+            .retain(|_, weak| weak.strong_count() > 0);
         // Reuse any active lock still held for this canonical path so closing and
         // reopening a session while a mutation is in flight never breaks serialization.
         let operation_lock = guard
@@ -129,15 +132,10 @@ impl RepositoryRegistry {
         };
         guard.by_path.remove(&handle.canonical_path);
         guard.order.retain(|id| id != repository_id);
-        let path = handle.canonical_path.clone();
         drop(handle);
-        if guard
+        guard
             .locks_by_path
-            .get(&path)
-            .is_some_and(|weak| weak.strong_count() == 0)
-        {
-            guard.locks_by_path.remove(&path);
-        }
+            .retain(|_, weak| weak.strong_count() > 0);
         Ok(())
     }
 
@@ -334,20 +332,6 @@ mod tests {
         runner
             .run_git(dir, GitRunMode::Mutation, ["init", "-b", "main"])
             .expect("git init");
-        runner
-            .run_git(
-                dir,
-                GitRunMode::Mutation,
-                ["config", "user.email", "canopy@example.com"],
-            )
-            .expect("git config email");
-        runner
-            .run_git(
-                dir,
-                GitRunMode::Mutation,
-                ["config", "user.name", "Canopy Test"],
-            )
-            .expect("git config name");
         fs::write(dir.join("file.txt"), "hello\n").expect("write file");
         runner
             .run_git(dir, GitRunMode::Mutation, ["add", "file.txt"])
@@ -356,14 +340,19 @@ mod tests {
             .run_git(
                 dir,
                 GitRunMode::Mutation,
-                ["config", "core.hooksPath", "/dev/null"],
-            )
-            .expect("git config hooksPath");
-        runner
-            .run_git(
-                dir,
-                GitRunMode::Mutation,
-                ["commit", "--no-gpg-sign", "-m", "initial"],
+                [
+                    "-c",
+                    "user.email=canopy@example.com",
+                    "-c",
+                    "user.name=Canopy Test",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-m",
+                    "initial",
+                ],
             )
             .expect("git commit");
     }
@@ -590,6 +579,7 @@ mod tests {
             let active = Arc::new(AtomicUsize::new(0));
             let max_concurrent = Arc::new(AtomicUsize::new(0));
             let started_signal = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let release_first = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
             let reg_one = Arc::clone(&registry);
             let sink_one = Arc::clone(&sink);
@@ -597,16 +587,19 @@ mod tests {
             let active_one = Arc::clone(&active);
             let max_one = Arc::clone(&max_concurrent);
             let started_one = Arc::clone(&started_signal);
+            let release_one = Arc::clone(&release_first);
 
-            // Drop the first caller future as soon as the blocking task starts;
-            // the lock and `operation-finished` must still complete after the task ends.
+            // Hold op-dropped on `release_first` through abort, close, reopen, and
+            // queueing op-reopened so lock contention across reopen is deterministic.
             let dropped_task = tauri::async_runtime::spawn(async move {
                 reg_one
                     .run_mutating_operation(&id_one, "op-dropped", &sink_one, move |_| {
                         started_one.store(true, Ordering::SeqCst);
                         let current = active_one.fetch_add(1, Ordering::SeqCst) + 1;
                         max_one.fetch_max(current, Ordering::SeqCst);
-                        std::thread::sleep(std::time::Duration::from_millis(80));
+                        while !release_one.load(Ordering::SeqCst) {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
                         active_one.fetch_sub(1, Ordering::SeqCst);
                         Ok(())
                     })
@@ -618,21 +611,35 @@ mod tests {
             dropped_task.abort();
             let _ = dropped_task.await;
 
-            // Close and reopen the same canonical path while op-dropped is still running.
+            // Close and reopen the same canonical path while op-dropped is still blocked.
             registry.close(&session_one.id).expect("close session_one");
             let session_two = registry.register_canonical_path(repo_dir);
             assert_ne!(session_one.id, session_two.id);
 
+            let reg_two = Arc::clone(&registry);
+            let sink_two = Arc::clone(&sink);
+            let id_two = session_two.id.clone();
             let active_two = Arc::clone(&active);
             let max_two = Arc::clone(&max_concurrent);
-            registry
-                .run_mutating_operation(&session_two.id, "op-reopened", &sink, move |_| {
-                    let current = active_two.fetch_add(1, Ordering::SeqCst) + 1;
-                    max_two.fetch_max(current, Ordering::SeqCst);
-                    active_two.fetch_sub(1, Ordering::SeqCst);
-                    Ok(())
-                })
+            let reopened_task = tauri::async_runtime::spawn(async move {
+                reg_two
+                    .run_mutating_operation(&id_two, "op-reopened", &sink_two, move |_| {
+                        let current = active_two.fetch_add(1, Ordering::SeqCst) + 1;
+                        max_two.fetch_max(current, Ordering::SeqCst);
+                        active_two.fetch_sub(1, Ordering::SeqCst);
+                        Ok(())
+                    })
+                    .await
+            });
+
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            // op-reopened must still be waiting on op-dropped's lock.
+            assert_eq!(test_sink.snapshot().len(), 1);
+            release_first.store(true, Ordering::SeqCst);
+
+            reopened_task
                 .await
+                .expect("join reopened task")
                 .expect("reopened mutation succeeds");
 
             assert_eq!(max_concurrent.load(Ordering::SeqCst), 1);
