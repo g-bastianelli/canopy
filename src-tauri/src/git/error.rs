@@ -1,9 +1,12 @@
 use std::ffi::OsString;
 use std::fmt;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
+
+use crate::shell_env::PathSource;
 
 /// Machine-detectable failure classification returned to the UI without
 /// parsing localized git error messages.
@@ -29,13 +32,6 @@ pub struct CommandError {
 }
 
 impl CommandError {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by run_git when git commands fail in slice 1+"
-        )
-    )]
     pub(crate) fn from_git_failure(
         command: String,
         exit_code: Option<i32>,
@@ -87,10 +83,15 @@ impl CommandError {
         }
     }
 
-    pub(crate) fn executable_not_found(binary: &str) -> Self {
-        let message = format!(
-            "Could not find `{binary}` executable in the login shell PATH or inherited PATH."
-        );
+    pub(crate) fn executable_not_found(binary: &str, path_source: PathSource) -> Self {
+        let message = match path_source {
+            PathSource::LoginShell => {
+                format!("Could not find `{binary}` executable in the login shell PATH.")
+            }
+            PathSource::InheritedFallback => format!(
+                "Could not find `{binary}` executable in the inherited PATH (login shell PATH was unavailable)."
+            ),
+        };
         Self {
             message: message.clone(),
             output: message,
@@ -171,10 +172,40 @@ pub(crate) fn format_command_line(program: &str, args: &[OsString]) -> String {
     let mut parts = Vec::with_capacity(1 + args.len());
     parts.push(shell_quote(program));
     for arg in args {
-        let text = arg.to_string_lossy();
-        parts.push(shell_quote(&text));
+        if let Some(text) = arg.to_str() {
+            parts.push(shell_quote(text));
+        } else {
+            parts.push(shell_quote_bytes(arg.as_bytes()));
+        }
     }
     parts.join(" ")
+}
+
+fn shell_quote_bytes(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    let mut quoted = String::with_capacity(bytes.len() + 3);
+    quoted.push_str("$'");
+    for chunk in bytes.utf8_chunks() {
+        for ch in chunk.valid().chars() {
+            match ch {
+                '\'' => quoted.push_str("\\'"),
+                '\\' => quoted.push_str("\\\\"),
+                '\n' => quoted.push_str("\\n"),
+                '\r' => quoted.push_str("\\r"),
+                '\t' => quoted.push_str("\\t"),
+                c if c.is_ascii_control() => {
+                    let _ = write!(quoted, "\\{:03o}", c as u8);
+                }
+                c => quoted.push(c),
+            }
+        }
+        for &byte in chunk.invalid() {
+            let _ = write!(quoted, "\\{byte:03o}");
+        }
+    }
+    quoted.push('\'');
+    quoted
 }
 
 fn shell_quote(token: &str) -> String {
@@ -213,17 +244,32 @@ mod tests {
 
     #[test]
     fn formats_equivalent_command_line_with_unusual_arguments() {
+        use std::os::unix::ffi::OsStringExt;
+
         let args = vec![
             OsString::from("commit"),
             OsString::from("-m"),
             OsString::from("hello 'world' $HOME"),
             OsString::from(""),
             OsString::from("--path=a/b"),
+            OsString::from_vec(b"dir/bad\xffa.txt".to_vec()),
         ];
+        let formatted = format_command_line("git", &args);
         assert_eq!(
-            format_command_line("git", &args),
-            "git commit -m 'hello '\"'\"'world'\"'\"' $HOME' '' --path=a/b"
+            formatted,
+            "git commit -m 'hello '\"'\"'world'\"'\"' $HOME' '' --path=a/b $'dir/bad\\377a.txt'"
         );
+        assert!(!formatted.contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn executable_not_found_names_the_selected_path_source() {
+        let login_err = CommandError::executable_not_found("git", PathSource::LoginShell);
+        assert!(login_err.message.contains("login shell PATH"));
+        assert!(!login_err.message.contains("inherited PATH"));
+
+        let fallback_err = CommandError::executable_not_found("git", PathSource::InheritedFallback);
+        assert!(fallback_err.message.contains("inherited PATH"));
     }
 
     #[test]

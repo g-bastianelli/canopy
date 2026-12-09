@@ -30,9 +30,7 @@ pub fn run() {
         }
     }
 
-    let shell_env = shell_env::ShellEnv::detect();
-    let startup_executables = shell_env.info();
-    let backend = commands::BackendState::new(shell_env);
+    let backend = commands::BackendState::new_pending();
 
     let builder = tauri::Builder::default()
         .manage(updater::UpdaterStore::default())
@@ -44,9 +42,9 @@ pub fn run() {
             }
         })
         .setup(move |app| {
-            if let Ok(log_dir) = app.path().app_log_dir() {
-                shell_env::write_startup_log(&log_dir, &startup_executables);
-            }
+            let log_dir = app.path().app_log_dir().ok();
+            app.state::<commands::BackendState>()
+                .start_startup_detection(log_dir);
             updater::request_check(app.handle().clone(), false);
             Ok(())
         })

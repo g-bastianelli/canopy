@@ -101,7 +101,12 @@ impl ProcessRunner {
         let executable = self
             .shell_env
             .executable(ExecutableKind::Git)
-            .ok_or_else(|| CommandError::executable_not_found(ExecutableKind::Git.binary_name()))?;
+            .ok_or_else(|| {
+                CommandError::executable_not_found(
+                    ExecutableKind::Git.binary_name(),
+                    self.shell_env.path_source(),
+                )
+            })?;
         let display_command = format_command_line(ExecutableKind::Git.binary_name(), &args_vec);
 
         let mut command = self.build_git_command(executable, cwd, mode, &args_vec);
@@ -134,10 +139,12 @@ impl ProcessRunner {
         let output =
             self.run_git_output(path, GitRunMode::Read, ["rev-parse", "--show-toplevel"])?;
         if !output.success {
-            return Err(CommandError::not_a_repository(
-                path,
-                crate::git::error::combine_output(&output.stdout, &output.stderr),
-                Some(output.command),
+            return Err(CommandError::from_git_failure(
+                output.command,
+                output.exit_code,
+                &output.stdout,
+                &output.stderr,
+                FailureClass::Other,
             ));
         }
 
@@ -243,10 +250,9 @@ impl ProcessRunner {
     {
         let args_vec = collect_args(args);
         let binary = kind.binary_name();
-        let executable = self
-            .shell_env
-            .executable(kind)
-            .ok_or_else(|| CommandError::executable_not_found(binary))?;
+        let executable = self.shell_env.executable(kind).ok_or_else(|| {
+            CommandError::executable_not_found(binary, self.shell_env.path_source())
+        })?;
         let display_command = format_command_line(binary, &args_vec);
 
         let raw = Command::new(executable)
@@ -294,14 +300,16 @@ impl ProcessRunner {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            // Clear repository-selection overrides so opening or running git in
-            // one directory cannot be redirected to an inherited repository.
+            // Clear repository-selection and discovery-ceiling overrides so
+            // opening or running git in one directory (including nested folders)
+            // cannot be redirected or stopped by an inherited environment setting.
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
             .env_remove("GIT_COMMON_DIR")
             .env_remove("GIT_INDEX_FILE")
             .env_remove("GIT_OBJECT_DIRECTORY")
             .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+            .env_remove("GIT_CEILING_DIRECTORIES")
             .env("PATH", self.shell_env.path())
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_EDITOR", ":")
@@ -397,7 +405,7 @@ mod tests {
         let script = format!(
             "#!/bin/sh
 printf '1\\n' >> \"{counter}\"
-cat > \"{stdin}\"
+/bin/cat > \"{stdin}\" || exit 1
 printf 'PROMPT=%s\\n' \"$GIT_TERMINAL_PROMPT\"
 printf 'EDITOR=%s\\n' \"$GIT_EDITOR\"
 printf 'SEQ_EDITOR=%s\\n' \"$GIT_SEQUENCE_EDITOR\"
@@ -440,13 +448,42 @@ done
         assert!(read_stdout.contains("ARGC=5\n"));
         assert!(read_stdout.contains("ARG=feat: keep 'quotes' \"double\" $HOME `id` ; rm -rf /\n"));
         assert!(read_stdout.contains("ARG=file with spaces & unicode café.txt\n"));
+        assert!(
+            read_out.stderr.is_empty(),
+            "unexpected stderr from fake git: {}",
+            String::from_utf8_lossy(&read_out.stderr)
+        );
         assert_eq!(fs::read(&stdin_file).expect("read stdin"), b"");
 
+        let read_command = runner.build_git_command(
+            temp.path(),
+            temp.path(),
+            GitRunMode::Read,
+            &[OsString::from("status")],
+        );
+        let read_envs: Vec<(&OsStr, Option<&OsStr>)> = read_command.get_envs().collect();
+        assert!(read_envs.contains(&(OsStr::new("GIT_OPTIONAL_LOCKS"), Some(OsStr::new("0")))));
+
+        let mutation_command = runner.build_git_command(
+            temp.path(),
+            temp.path(),
+            GitRunMode::Mutation,
+            &[OsString::from("status")],
+        );
+        assert!(
+            !mutation_command
+                .get_envs()
+                .any(|(key, _)| key == OsStr::new("GIT_OPTIONAL_LOCKS")),
+            "mutation mode must not set or override GIT_OPTIONAL_LOCKS"
+        );
+
+        let expected_mutation_opt_locks =
+            std::env::var("GIT_OPTIONAL_LOCKS").unwrap_or_else(|_| "unset".to_owned());
         let mutation_out = runner
             .run_git(temp.path(), GitRunMode::Mutation, ["status"])
             .expect("run fake git mutation");
         let mutation_stdout = String::from_utf8_lossy(&mutation_out.stdout);
-        assert!(mutation_stdout.contains("OPT_LOCKS=unset\n"));
+        assert!(mutation_stdout.contains(&format!("OPT_LOCKS={expected_mutation_opt_locks}\n")));
         assert_eq!(
             fs::read_to_string(&counter_file)
                 .expect("read counter")
@@ -571,7 +608,49 @@ exit 128
         let err = runner
             .resolve_working_copy_root(&non_repo)
             .expect_err("non-repo must fail");
-        assert!(err.message.contains("not inside a git working copy"));
+        assert_eq!(err.exit_code, Some(128));
+        assert_ne!(err.output, "");
+        assert_eq!(err.message, err.output);
+
+        let missing_dir = temp.path().join("does-not-exist");
+        let missing_err = runner
+            .resolve_working_copy_root(&missing_dir)
+            .expect_err("missing dir must fail");
+        assert_eq!(missing_err.exit_code, None);
+        assert!(
+            missing_err
+                .message
+                .contains("not inside a git working copy")
+        );
+    }
+
+    #[test]
+    fn resolve_working_copy_root_preserves_git_diagnostic_and_exit_code() {
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("existing-folder");
+        fs::create_dir_all(&repo_dir).expect("create folder");
+        let fake_git = write_script(
+            temp.path(),
+            "git",
+            "#!/bin/sh\nprintf 'fatal: detected dubious ownership in repository\\n' >&2\nexit 128\n",
+        );
+        let env = ShellEnv::with_executables(
+            temp.path().as_os_str().to_os_string(),
+            PathSource::LoginShell,
+            ResolvedExecutables {
+                git: Some(fake_git),
+                gh: None,
+                paradev: None,
+            },
+        );
+        let runner = ProcessRunner::new(Arc::new(env));
+
+        let err = runner
+            .resolve_working_copy_root(&repo_dir)
+            .expect_err("failed probe must return error");
+        assert_eq!(err.exit_code, Some(128));
+        assert!(err.output.contains("dubious ownership"));
+        assert!(err.message.contains("dubious ownership"));
     }
 
     #[test]
@@ -705,6 +784,7 @@ exit 128
             "GIT_INDEX_FILE",
             "GIT_OBJECT_DIRECTORY",
             "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_CEILING_DIRECTORIES",
         ] {
             assert!(
                 envs.contains(&(OsStr::new(key), None)),

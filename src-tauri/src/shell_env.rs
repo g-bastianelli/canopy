@@ -4,12 +4,14 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+use rustix::process::{Pid, Signal, kill_process_group};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -19,8 +21,8 @@ const MAX_PROBE_WINDOW_BYTES: usize = 128 * 1024;
 const MAX_PROBE_PATH_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CHUNKS_PER_POLL: usize = 8;
 const POST_EXIT_DRAIN_CAP: Duration = Duration::from_millis(50);
-const PATH_START_MARKER: &[u8] = b"__CANOPY_PATH_START__";
-const PATH_END_MARKER: &[u8] = b"__CANOPY_PATH_END__";
+const PATH_START_MARKER: &[u8] = b"\0__CANOPY_PATH_START__\0";
+const PATH_END_MARKER: &[u8] = b"\0";
 const SHELL_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const GIT_VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -146,7 +148,6 @@ impl ShellEnv {
         &self.path
     }
 
-    #[cfg(test)]
     pub(crate) const fn path_source(&self) -> PathSource {
         self.path_source
     }
@@ -212,9 +213,9 @@ fn probe_login_shell_path(shell: &Path, timeout: Duration) -> Option<OsString> {
         .and_then(OsStr::to_str)
         .is_some_and(|name| name == "fish");
     let script = if is_fish {
-        "printf '__CANOPY_PATH_START__%s__CANOPY_PATH_END__' (string join : $PATH)"
+        "printf '\\0__CANOPY_PATH_START__\\0%s\\0' (string join : $PATH)"
     } else {
-        "printf '__CANOPY_PATH_START__%s__CANOPY_PATH_END__' \"$PATH\""
+        "printf '\\0__CANOPY_PATH_START__\\0%s\\0' \"$PATH\""
     };
 
     // Interactive login shells read `.zshrc`/`.bashrc`, which is where Homebrew
@@ -501,6 +502,7 @@ fn run_command_with_timeout_raw(
     capture_markers: bool,
 ) -> CommandTimeoutOutcome {
     let mut child = match command
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -529,8 +531,7 @@ fn run_command_with_timeout_raw(
             Ok(Some(status)) => break Some(status),
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    terminate_probe_process(&mut child);
                     break None;
                 }
                 if !stdout_progress && !stderr_progress {
@@ -538,8 +539,7 @@ fn run_command_with_timeout_raw(
                 }
             }
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                terminate_probe_process(&mut child);
                 break None;
             }
         }
@@ -565,6 +565,16 @@ fn run_command_with_timeout_raw(
         marked_path: collector.finish(),
         exited_ok: exit_status.success(),
     }
+}
+
+fn terminate_probe_process(child: &mut Child) {
+    if let Ok(raw_pid) = i32::try_from(child.id())
+        && let Some(pid) = Pid::from_raw(raw_pid)
+    {
+        let _ = kill_process_group(pid, Signal::KILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[cfg(test)]
@@ -742,14 +752,102 @@ done
     }
 
     #[test]
+    fn terminates_foreground_children_on_probe_timeout() {
+        use rustix::io::Errno;
+        use rustix::process::test_kill_process;
+
+        let temp = TempDir::new().expect("create temp dir");
+        let pid_file = temp.path().join("child.pid");
+        let fallback_bin = temp.path().join("fallback-bin");
+        fs::create_dir_all(&fallback_bin).expect("create fallback bin dir");
+        write_executable(&fallback_bin, "git", "#!/bin/sh\nexit 0\n");
+
+        let hanging_shell = write_executable(
+            temp.path(),
+            "hanging-child-shell",
+            &format!(
+                "#!/bin/sh\n/bin/sh -c 'printf \"%s\\n\" \"$$\" > \"{}\"; exec /bin/sleep 30'\n",
+                pid_file.display()
+            ),
+        );
+
+        let env = ShellEnv::detect_with_shell(
+            &hanging_shell,
+            Some(fallback_bin.as_os_str().to_os_string()),
+            Duration::from_millis(200),
+        );
+        assert_eq!(env.path_source(), PathSource::InheritedFallback);
+
+        let pid_text = fs::read_to_string(&pid_file).expect("child sleep should write pid file");
+        let raw_pid: i32 = pid_text.trim().parse().expect("parse child sleep pid");
+        let sleep_pid = Pid::from_raw(raw_pid).expect("positive child pid");
+
+        let wait_deadline = Instant::now() + Duration::from_secs(1);
+        let child_exited = loop {
+            match test_kill_process(sleep_pid) {
+                Err(Errno::SRCH) => break true,
+                Ok(()) if Instant::now() < wait_deadline => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Ok(()) | Err(_) => break false,
+            }
+        };
+        assert!(
+            child_exited,
+            "foreground child process {raw_pid} survived probe timeout"
+        );
+    }
+
+    #[test]
+    fn preserves_marker_text_inside_path_directory_name() {
+        let temp = TempDir::new().expect("create temp dir");
+        let bin_dir = temp
+            .path()
+            .join("bin__CANOPY_PATH_START____CANOPY_PATH_END__tools");
+        fs::create_dir_all(&bin_dir).expect("create marker-named dir");
+        let fake_git = write_executable(&bin_dir, "git", "#!/bin/sh\nexit 0\n");
+
+        let shell_script = format!(
+            "#!/bin/sh
+printf 'banner __CANOPY_PATH_START__ noise\\n'
+PATH=\"{bin}\"
+while [ \"$#\" -gt 0 ]; do
+  if [ \"$1\" = \"-c\" ]; then
+    shift
+    eval \"$1\"
+    break
+  fi
+  shift
+done
+printf 'trailing noise\\n'
+",
+            bin = bin_dir.display()
+        );
+        let fake_shell = write_executable(temp.path(), "fake-shell", &shell_script);
+
+        let env = ShellEnv::detect_with_shell(
+            &fake_shell,
+            Some(OsString::from("/usr/bin")),
+            Duration::from_secs(2),
+        );
+
+        assert_eq!(env.path_source(), PathSource::LoginShell);
+        assert_eq!(env.path(), bin_dir.as_os_str());
+        assert_eq!(
+            env.executable(ExecutableKind::Git),
+            Some(fake_git.as_path())
+        );
+    }
+
+    #[test]
     fn preserves_path_markers_beyond_stdout_window_cap() {
         let mut collector = ProbeStdoutCollector::new(true);
         let noise = vec![b'x'; 200 * 1024];
         collector.push(&noise);
-        collector.push(b"__CANOPY_PATH_START__");
+        collector.push(PATH_START_MARKER);
         let large_path = vec![b'a'; 150 * 1024];
         collector.push(&large_path);
-        collector.push(b"__CANOPY_PATH_END__");
+        collector.push(PATH_END_MARKER);
         collector.push(&noise);
         // Completed frame is drained immediately so trailing noise stays bounded.
         assert!(collector.window.len() <= MAX_PROBE_WINDOW_BYTES);
@@ -776,8 +874,11 @@ done
     #[test]
     fn clears_stale_capture_when_later_frame_is_empty() {
         let mut collector = ProbeStdoutCollector::new(true);
-        collector.push(b"__CANOPY_PATH_START__/opt/stale/bin__CANOPY_PATH_END__");
-        collector.push(b"__CANOPY_PATH_START____CANOPY_PATH_END__");
+        collector.push(PATH_START_MARKER);
+        collector.push(b"/opt/stale/bin");
+        collector.push(PATH_END_MARKER);
+        collector.push(PATH_START_MARKER);
+        collector.push(PATH_END_MARKER);
         assert_eq!(collector.finish(), None);
     }
 
@@ -803,7 +904,7 @@ done
 
         let probe_count_file = temp.path().join("probe-count");
         let shell_script = format!(
-            "#!/bin/sh\nprintf '1\\n' >> \"{}\"\nprintf '__CANOPY_PATH_START__'\ncat \"{}\"\nprintf '__CANOPY_PATH_END__'\n",
+            "#!/bin/sh\nprintf '1\\n' >> \"{}\"\nprintf '\\0__CANOPY_PATH_START__\\0'\n/bin/cat \"{}\"\nprintf '\\0'\n",
             probe_count_file.display(),
             path_file.display()
         );

@@ -12,9 +12,10 @@ pub(crate) async fn open_repository(
     path: String,
     state: State<'_, BackendState>,
 ) -> Result<RepositorySession, CommandError> {
+    let runner = state.runner().await?;
     state
         .repositories()
-        .open(state.runner(), PathBuf::from(path))
+        .open(&runner, PathBuf::from(path))
         .await
 }
 

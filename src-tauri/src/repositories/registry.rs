@@ -273,9 +273,46 @@ mod tests {
     use crate::shell_env::{ExecutableKind, ShellEnv};
     use std::fs;
     use std::os::unix::fs::symlink;
-    use std::sync::Barrier;
+    use std::sync::Condvar;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
     use tempfile::TempDir;
+
+    struct BoundedRendezvous {
+        arrived: Mutex<usize>,
+        ready: Condvar,
+    }
+
+    impl BoundedRendezvous {
+        fn new() -> Self {
+            Self {
+                arrived: Mutex::new(0),
+                ready: Condvar::new(),
+            }
+        }
+
+        fn arrive_and_wait(&self, timeout: Duration) -> bool {
+            let mut count = self.arrived.lock().unwrap_or_else(PoisonError::into_inner);
+            *count += 1;
+            if *count >= 2 {
+                self.ready.notify_all();
+                return true;
+            }
+            let deadline = Instant::now() + timeout;
+            while *count < 2 {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return false;
+                }
+                let (next_count, _) = self
+                    .ready
+                    .wait_timeout(count, remaining)
+                    .unwrap_or_else(PoisonError::into_inner);
+                count = next_count;
+            }
+            true
+        }
+    }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum RecordedEvent {
@@ -500,10 +537,12 @@ mod tests {
             let test_sink = Arc::new(TestEventSink::default());
             let sink: Arc<dyn RepositoryEventSink> = test_sink.clone();
 
-            // Two concurrent reads on the same repository overlap via a Barrier.
-            let read_barrier = Arc::new(Barrier::new(2));
-            let barrier_read_a = Arc::clone(&read_barrier);
-            let barrier_read_b = Arc::clone(&read_barrier);
+            let overlap_timeout = Duration::from_secs(5);
+
+            // Two concurrent reads on the same repository overlap via a bounded rendezvous.
+            let read_rendezvous = Arc::new(BoundedRendezvous::new());
+            let rendezvous_read_a = Arc::clone(&read_rendezvous);
+            let rendezvous_read_b = Arc::clone(&read_rendezvous);
             let reg_read_a = Arc::clone(&registry);
             let reg_read_b = Arc::clone(&registry);
             let repo_read_a = session.id.clone();
@@ -512,7 +551,10 @@ mod tests {
             let read_a = tauri::async_runtime::spawn(async move {
                 reg_read_a
                     .run_read_operation(&repo_read_a, move |_| {
-                        barrier_read_a.wait();
+                        assert!(
+                            rendezvous_read_a.arrive_and_wait(overlap_timeout),
+                            "same-repository reads failed to overlap within timeout"
+                        );
                         Ok(1_u32)
                     })
                     .await
@@ -520,7 +562,10 @@ mod tests {
             let read_b = tauri::async_runtime::spawn(async move {
                 reg_read_b
                     .run_read_operation(&repo_read_b, move |_| {
-                        barrier_read_b.wait();
+                        assert!(
+                            rendezvous_read_b.arrive_and_wait(overlap_timeout),
+                            "same-repository reads failed to overlap within timeout"
+                        );
                         Ok(2_u32)
                     })
                     .await
@@ -530,9 +575,9 @@ mod tests {
             assert_eq!(read_b.await.expect("join read 2").expect("read 2"), 2);
 
             // Mutations on distinct repositories overlap concurrently.
-            let repo_barrier = Arc::new(Barrier::new(2));
-            let barrier_a = Arc::clone(&repo_barrier);
-            let barrier_b = Arc::clone(&repo_barrier);
+            let repo_rendezvous = Arc::new(BoundedRendezvous::new());
+            let rendezvous_a = Arc::clone(&repo_rendezvous);
+            let rendezvous_b = Arc::clone(&repo_rendezvous);
             let reg_a = Arc::clone(&registry);
             let reg_b = Arc::clone(&registry);
             let sink_a = Arc::clone(&sink);
@@ -543,7 +588,10 @@ mod tests {
             let task_a = tauri::async_runtime::spawn(async move {
                 reg_a
                     .run_mutating_operation(&id_a, "op-a", &sink_a, move |_| {
-                        barrier_a.wait();
+                        assert!(
+                            rendezvous_a.arrive_and_wait(overlap_timeout),
+                            "cross-repository mutations failed to overlap within timeout"
+                        );
                         Ok(())
                     })
                     .await
@@ -551,7 +599,10 @@ mod tests {
             let task_b = tauri::async_runtime::spawn(async move {
                 reg_b
                     .run_mutating_operation(&id_b, "op-b", &sink_b, move |_| {
-                        barrier_b.wait();
+                        assert!(
+                            rendezvous_b.arrive_and_wait(overlap_timeout),
+                            "cross-repository mutations failed to overlap within timeout"
+                        );
                         Ok(())
                     })
                     .await
