@@ -48,8 +48,9 @@ panels. Add a subtle separator where adjacent regions need a clearer boundary.
 
 ## Components
 
-The startup screen pairs the shipped Canopy icon with the screen title. Its
-background, type and spacing use the shared theme tokens.
+The startup screen centers a horizontal lockup with the shipped icon and the
+hand-drawn Canopy wordmark. Its lettering uses the same green tones, tapered
+branches and ring-shaped nodes as the icon.
 
 Keep the shared mint outline visible when controls receive keyboard focus. Use
 an active indicator or label alongside color when a control changes state.

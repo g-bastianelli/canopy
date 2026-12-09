@@ -1,8 +1,6 @@
-<p align="center">
-  <img src="src-tauri/icons/icon.png" alt="Canopy logo" width="112" height="112">
-</p>
-
-# Canopy
+<h1 align="center">
+  <img src="docs/assets/canopy-banner.svg" alt="Canopy" width="520">
+</h1>
 
 A fast desktop git client built around one view of your whole repository: every
 branch, every merge, on a graph you actually want to look at. No AI, no

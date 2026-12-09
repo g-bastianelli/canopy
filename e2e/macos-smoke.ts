@@ -1,4 +1,4 @@
-import { strictEqual } from "node:assert/strict";
+import { ok, strictEqual } from "node:assert/strict";
 import { once } from "node:events";
 import { appendFile, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -86,41 +86,54 @@ async function smokeWindow(
 		});
 		const currentSession = `/session/${encodeURIComponent(sessionId)}`;
 		sessionPath = currentSession;
-		let headingError: unknown;
-		const heading = await pollUntil(Date.now() + 5000, async () => {
+		let wordmarkError: unknown;
+		const elementPath = await pollUntil(Date.now() + 5000, async () => {
 			try {
-				const [element] = await webdriver(
+				const matches = await webdriver(
 					origin,
 					`${currentSession}/elements`,
 					elements,
 					{
 						using: "css selector",
-						value: "main h1",
+						value: "main h1 img",
 					},
 				);
-				return element;
+				const element = matches.at(0);
+				if (!element) return undefined;
+
+				const path = `${currentSession}/element/${encodeURIComponent(element[elementKey])}`;
+				const complete = await webdriver(
+					origin,
+					`${path}/property/complete`,
+					z.boolean(),
+				);
+				return complete ? path : undefined;
 			} catch (error) {
-				headingError = error;
+				wordmarkError = error;
 				return undefined;
 			}
 		});
-		if (!heading) {
-			throw new Error("The macOS window did not render a main heading", {
-				cause: headingError,
-			});
+		if (!elementPath) {
+			throw new Error(
+				"The macOS window did not finish loading the Canopy wordmark",
+				{ cause: wordmarkError },
+			);
 		}
-		const elementPath = `${currentSession}/element/${encodeURIComponent(heading[elementKey])}`;
+		const naturalWidth = await webdriver(
+			origin,
+			`${elementPath}/property/naturalWidth`,
+			z.number(),
+		);
+		ok(naturalWidth > 0, "The Canopy wordmark image failed to decode");
 		strictEqual(
 			await webdriver(origin, `${elementPath}/displayed`, z.boolean()),
 			true,
 		);
 		strictEqual(
-			await webdriver(origin, `${elementPath}/text`, z.string()),
+			await webdriver(origin, `${elementPath}/attribute/alt`, z.string()),
 			"Canopy",
 		);
-		process.stdout.write(
-			"Canopy rendered its main heading in the macOS window.\n",
-		);
+		process.stdout.write("Canopy rendered its wordmark in the macOS window.\n");
 		return "passed";
 	} catch (error) {
 		const failureLog = join(artifacts, "failure.log");
