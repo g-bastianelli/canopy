@@ -190,7 +190,7 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "Apple Developer ID signing enabled."
           else
-            echo "APPLE_CERTIFICATE not set; building unsigned macOS bundle."
+            echo "APPLE_CERTIFICATE not set; building an ad-hoc signed macOS bundle."
           fi
 
           # Apple notarizes only Developer ID signatures, never the ad-hoc fallback.
