@@ -14,6 +14,7 @@ import { UiSchema } from "effect/ui";
 
 const MENU_CHECK_EVENT = "canopy://menu-check-for-updates";
 const DOWNLOAD_PROGRESS_EVENT = "canopy://update-download-progress";
+const INSTALL_FINISHED_EVENT = "canopy://update-install-finished";
 
 export const UnavailableReason = Schema.Literals([
 	"unconfigured",
@@ -51,7 +52,7 @@ type DownloadProgress = typeof DownloadProgress.Type;
 
 const UpdateCommandFailure = UiSchema.TaggedEnum({
 	CheckInProgress: {},
-	InstallInProgress: {},
+	InstallInProgress: { version: Schema.String },
 	NoPendingUpdate: { requestedVersion: Schema.String },
 	Network: { message: Schema.String },
 	InvalidRelease: { message: Schema.String },
@@ -81,6 +82,14 @@ export class UpdaterIpcError extends Schema.TaggedError<
 const decodeOutcome = Schema.decodeUnknownEffect(UpdateCheckOutcome);
 const decodeCommandFailure = Schema.decodeUnknownOption(UpdateCommandFailure);
 const decodeProgress = Schema.decodeUnknownOption(DownloadProgress);
+const decodeInstallFinished = Schema.decodeUnknownOption(
+	Schema.Struct({ version: Schema.String, error: Schema.Unknown }),
+);
+
+type InstallFinished = {
+	readonly version: string;
+	readonly failure: UpdaterIpcError | null;
+};
 
 function mapInvokeFailure(cause: unknown): UpdaterIpcError {
 	const parsed = decodeCommandFailure(cause);
@@ -175,6 +184,7 @@ export interface AppUpdaterService {
 	) => Effect.Effect<void, UpdaterIpcError>;
 	readonly menuCheckRequests: Stream.Stream<void>;
 	readonly downloadProgress: Stream.Stream<DownloadProgress>;
+	readonly installFinished: Stream.Stream<InstallFinished>;
 }
 
 export function makeAppUpdater(
@@ -224,11 +234,27 @@ export function makeAppUpdater(
 		}),
 	);
 
+	const installFinished = Stream.callback<InstallFinished>(
+		Effect.fnUntraced(function* (queue) {
+			yield* subscribeToEvent(transport, INSTALL_FINISHED_EVENT, (payload) => {
+				const decoded = decodeInstallFinished(payload);
+				if (Option.isSome(decoded)) {
+					const { version, error } = decoded.value;
+					Queue.offerUnsafe(queue, {
+						version,
+						failure: error === null ? null : mapInvokeFailure(error),
+					});
+				}
+			});
+		}),
+	);
+
 	return {
 		checkForUpdate,
 		installUpdate,
 		menuCheckRequests,
 		downloadProgress,
+		installFinished,
 	};
 }
 

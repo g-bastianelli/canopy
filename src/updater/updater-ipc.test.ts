@@ -137,6 +137,52 @@ describe("makeAppUpdater", () => {
 	);
 
 	it.effect(
+		"streams install results so a reloaded window can resolve the banner",
+		() =>
+			Effect.gen(function* () {
+				const subscribed = yield* Deferred.make<void>();
+				const fake = makeFakeTransport({
+					onSubscribed: (event) => {
+						if (event === "canopy://update-install-finished") {
+							Deferred.doneUnsafe(subscribed, Exit.void);
+						}
+					},
+				});
+				const updater = makeAppUpdater(fake.transport);
+
+				const fiber = yield* updater.installFinished.pipe(
+					Stream.take(2),
+					Stream.runCollect,
+					Effect.forkScoped,
+				);
+
+				yield* Deferred.await(subscribed);
+				fake.emit("canopy://update-install-finished", { malformed: true });
+				fake.emit("canopy://update-install-finished", {
+					version: "0.2.0",
+					error: { _tag: "Network", message: "timed out" },
+				});
+				fake.emit("canopy://update-install-finished", {
+					version: "0.2.0",
+					error: null,
+				});
+
+				const items = yield* Fiber.join(fiber);
+				expect(items).toEqual([
+					{
+						version: "0.2.0",
+						failure: new UpdaterIpcError({
+							kind: "network",
+							reason:
+								"Could not fetch the update from GitHub Releases (timed out).",
+						}),
+					},
+					{ version: "0.2.0", failure: null },
+				]);
+			}).pipe(Effect.scoped),
+	);
+
+	it.effect(
 		"streams validated download progress and unlistens on scope close",
 		() =>
 			Effect.gen(function* () {

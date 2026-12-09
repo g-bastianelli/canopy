@@ -63,7 +63,7 @@ describe("UpdateBanner Story", () => {
 						hidden: false,
 					}),
 				);
-				expect(s.subscriptions).toContain('download-progress:"0.2.0"');
+				expect(s.subscriptions).toContain('install:"0.2.0"');
 			}),
 	);
 
@@ -193,10 +193,7 @@ describe("UpdateBanner Story", () => {
 				);
 
 				s.send(UpdateBannerMessage.ClickedInstall()).expectExact(InstallUpdate);
-				expect(s.subscriptions).toEqual([
-					"menu-check",
-					'download-progress:"0.2.0"',
-				]);
+				expect(s.subscriptions).toEqual(["menu-check", 'install:"0.2.0"']);
 
 				s.keepPending(InstallUpdate).send(UpdateBannerMessage.ClickedDismiss());
 				expect(s.model).toEqual(
@@ -207,10 +204,7 @@ describe("UpdateBanner Story", () => {
 						hidden: true,
 					}),
 				);
-				expect(s.subscriptions).toEqual([
-					"menu-check",
-					'download-progress:"0.2.0"',
-				]);
+				expect(s.subscriptions).toEqual(["menu-check", 'install:"0.2.0"']);
 
 				s.keepPending(InstallUpdate).send(
 					UpdateBannerMessage.ReceivedDownloadProgress({
@@ -366,6 +360,7 @@ const fakeAppUpdaterLayer = Layer.succeed(
 			),
 		menuCheckRequests: Stream.empty,
 		downloadProgress: Stream.empty,
+		installFinished: Stream.empty,
 	}),
 );
 

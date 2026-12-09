@@ -11,6 +11,7 @@ use tauri_plugin_updater::{Config as UpdaterConfig, Error as PluginError, Update
 
 pub(crate) const MENU_CHECK_EVENT: &str = "canopy://menu-check-for-updates";
 const DOWNLOAD_PROGRESS_EVENT: &str = "canopy://update-download-progress";
+const INSTALL_FINISHED_EVENT: &str = "canopy://update-install-finished";
 const ALLOWED_RELEASE_PATH_PREFIX: &str = "/g-bastianelli/canopy/releases/";
 const ALLOWED_DOWNLOAD_PATH_PREFIX: &str = "/g-bastianelli/canopy/releases/download/";
 const MAX_RELEASE_REDIRECTS: usize = 5;
@@ -54,7 +55,10 @@ pub(crate) enum UpdateCheckOutcome {
 #[serde(tag = "_tag")]
 pub(crate) enum UpdateCommandError {
     CheckInProgress,
-    InstallInProgress,
+    #[serde(rename_all = "camelCase")]
+    InstallInProgress {
+        version: String,
+    },
     #[serde(rename_all = "camelCase")]
     NoPendingUpdate {
         requested_version: String,
@@ -75,6 +79,13 @@ pub(crate) enum UpdateCommandError {
     InstallFailed {
         message: String,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InstallFinishedPayload<'a> {
+    version: &'a str,
+    error: Option<&'a UpdateCommandError>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -124,14 +135,18 @@ impl<T: Clone> Coordinator<T> {
                 Ok(())
             }
             Activity::Checking => Err(UpdateCommandError::CheckInProgress),
-            Activity::Installing { .. } => Err(UpdateCommandError::InstallInProgress),
+            Activity::Installing { version } => Err(UpdateCommandError::InstallInProgress {
+                version: version.clone(),
+            }),
         }
     }
 
     fn begin_install(&mut self, requested_version: &str) -> Result<T, UpdateCommandError> {
         match &self.activity {
             Activity::Checking => Err(UpdateCommandError::CheckInProgress),
-            Activity::Installing { .. } => Err(UpdateCommandError::InstallInProgress),
+            Activity::Installing { version } => Err(UpdateCommandError::InstallInProgress {
+                version: version.clone(),
+            }),
             Activity::Idle => {
                 let Some(entry) = self
                     .pending
@@ -158,13 +173,6 @@ impl<T: Clone> Coordinator<T> {
 
     fn reset_activity(&mut self) {
         self.activity = Activity::Idle;
-    }
-
-    fn installing_version(&self) -> Option<String> {
-        match &self.activity {
-            Activity::Installing { version } => Some(version.clone()),
-            Activity::Idle | Activity::Checking => None,
-        }
     }
 }
 
@@ -436,14 +444,17 @@ pub(crate) async fn check_for_update(
         });
     }
 
-    // A reloaded webview lost its banner, so report the running install instead of failing.
-    if let Some(version) = store.0.lock().installing_version() {
-        return Ok(UpdateCheckOutcome::Installing {
-            version,
-            current_version,
-        });
-    }
-    let guard = store.0.start_check()?;
+    let guard = match store.0.start_check() {
+        Ok(guard) => guard,
+        // A reloaded webview lost its banner, so report the running install instead of failing.
+        Err(UpdateCommandError::InstallInProgress { version }) => {
+            return Ok(UpdateCheckOutcome::Installing {
+                version,
+                current_version,
+            });
+        }
+        Err(error) => return Err(error),
+    };
     let classify = |error: PluginError| {
         classify_error(&error, |message| UpdateCommandError::InvalidRelease {
             message,
@@ -463,6 +474,7 @@ pub(crate) async fn check_for_update(
         })
         .build()
     else {
+        guard.finish(None);
         return Ok(UpdateCheckOutcome::Unavailable {
             reason: UnavailableReason::NotBundled,
             current_version,
@@ -572,6 +584,15 @@ pub(crate) async fn install_update(
     }
     .await;
 
+    // A reloaded webview never receives this command's result, only events.
+    let _ = app.emit(
+        INSTALL_FINISHED_EVENT,
+        InstallFinishedPayload {
+            version: &version,
+            error: result.as_ref().err(),
+        },
+    );
+
     match result {
         Ok(()) => {
             guard.finish(None);
@@ -590,7 +611,7 @@ pub(crate) async fn install_update(
             error @ (UpdateCommandError::Network { .. }
             | UpdateCommandError::InstallFailed { .. }
             | UpdateCommandError::CheckInProgress
-            | UpdateCommandError::InstallInProgress
+            | UpdateCommandError::InstallInProgress { .. }
             | UpdateCommandError::NoPendingUpdate { .. }),
         ) => Err(error),
     }
@@ -787,6 +808,23 @@ mod tests {
     }
 
     #[test]
+    fn a_check_without_a_result_leaves_no_update_installable() -> Result<(), UpdateCommandError> {
+        let store: Store<&'static str> = Store::default();
+        store.start_check()?.finish(Some(PendingEntry {
+            version: "0.2.0".to_owned(),
+            item: "payload-0.2.0",
+        }));
+        store.start_check()?.finish(None);
+        assert_eq!(
+            store.start_install("0.2.0").err(),
+            Some(UpdateCommandError::NoPendingUpdate {
+                requested_version: "0.2.0".to_owned()
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
     fn store_serializes_checks_and_installs_and_recovers_on_drop() -> Result<(), UpdateCommandError>
     {
         let store: Store<&'static str> = Store::default();
@@ -821,14 +859,17 @@ mod tests {
         {
             let (payload, install_guard) = store.start_install("0.2.0")?;
             assert_eq!(payload, "payload-0.2.0");
-            assert_eq!(store.lock().installing_version().as_deref(), Some("0.2.0"));
             assert_eq!(
                 store.start_check().err(),
-                Some(UpdateCommandError::InstallInProgress)
+                Some(UpdateCommandError::InstallInProgress {
+                    version: "0.2.0".to_owned()
+                })
             );
             assert_eq!(
                 store.start_install("0.2.0").err(),
-                Some(UpdateCommandError::InstallInProgress)
+                Some(UpdateCommandError::InstallInProgress {
+                    version: "0.2.0".to_owned()
+                })
             );
             // Simulate a transient download error: pending update stays retryable.
             drop(install_guard);

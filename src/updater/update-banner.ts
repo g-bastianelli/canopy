@@ -76,16 +76,31 @@ const menuCheckStream = Stream.unwrap(
 	}),
 );
 
-function downloadProgressStream(expectedVersion: string) {
+// The finished event also reaches a reloaded webview, which never gets the
+// result of the `install_update` call made by the previous one.
+function installEventsStream(expectedVersion: string) {
 	return Stream.unwrap(
 		Effect.gen(function* () {
 			const updater = yield* AppUpdater;
-			return updater.downloadProgress.pipe(
-				Stream.filter((progress) => progress.version === expectedVersion),
+			const downloads = updater.downloadProgress.pipe(
+				Stream.filter(({ version }) => version === expectedVersion),
 				Stream.map((progress) =>
 					UpdateBannerMessage.ReceivedDownloadProgress(progress),
 				),
 			);
+			const finished = updater.installFinished.pipe(
+				Stream.filter(({ version }) => version === expectedVersion),
+				Stream.map(({ version, failure }) =>
+					failure === null
+						? UpdateBannerMessage.SucceededInstallUpdate({ version })
+						: UpdateBannerMessage.FailedInstallUpdate({
+								version,
+								kind: failure.kind,
+								reason: failure.reason,
+							}),
+				),
+			);
+			return Stream.merge(downloads, finished);
 		}),
 	);
 }
@@ -296,11 +311,7 @@ export const UpdateBannerNoDeps = Html.component({
 		return [
 			Subscription.make("menu-check", menuCheckStream),
 			installing !== null &&
-				Subscription.make(
-					"download-progress",
-					installing.version,
-					downloadProgressStream,
-				),
+				Subscription.make("install", installing.version, installEventsStream),
 		];
 	},
 	view: renderBanner,
