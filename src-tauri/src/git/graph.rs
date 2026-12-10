@@ -1675,7 +1675,7 @@ mod tests {
             ),
         )
         .expect("write primary config.worktree");
-        let err = read_graph_snapshot(&runner, &linked_dir, None)
+        let err = read_graph_snapshot(&wrapped_runner, &linked_dir, None)
             .expect_err("trusted primary config error must surface on symlink packed HEAD");
         assert!(
             err.output.contains("trusted-broken.cfg"),
@@ -1821,11 +1821,29 @@ mod tests {
             &checkout_dir,
             ["config", "--worktree", "diff.algorithm", "unrecognized"],
         );
+        git_run(
+            &runner,
+            &checkout_dir,
+            ["config", "--worktree", "patchid.verbatim", "not-a-bool"],
+        );
 
         let snapshot = read_graph_snapshot(&runner, &linked_dir, None)
-            .expect("primary-only invalid diff config must not abort linked graph");
+            .expect("primary-only invalid diff/patchid config must not abort linked graph");
         assert_eq!(snapshot.history.commits.len(), 1);
         assert_eq!(snapshot.worktrees[0].path, None);
+
+        let alt_cfg = temp.path().join("alt.cfg");
+        fs::write(&alt_cfg, "").expect("write empty GIT_CONFIG");
+        let shim_runner = runner_with_git_env_wrapper(
+            temp.path(),
+            &runner,
+            "git-diff-patchid-shim",
+            &[("GIT_CONFIG", &alt_cfg)],
+        );
+        let shim_snapshot = read_graph_snapshot(&shim_runner, &linked_dir, None)
+            .expect("invalid primary diff/patchid config must not abort under GIT_CONFIG shim");
+        assert_eq!(shim_snapshot.history.commits.len(), 1);
+        assert_eq!(shim_snapshot.worktrees[0].path, None);
     }
 
     #[test]

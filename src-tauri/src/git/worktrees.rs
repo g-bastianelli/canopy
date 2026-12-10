@@ -238,9 +238,10 @@ fn read_configured_primary_worktree(
     // checkout-scoped `safe.directory`, missing primary `HEAD`, or when a
     // `git` shim re-exports `GIT_CONFIG` after spawning): query shared config
     // files in `common_dir`'s primary context (`--git-dir` + `--work-tree`),
-    // reading `extensions.worktreeConfig` with `--no-includes`. Stage 1
-    // already cleared `GIT_CONFIG` in Rust and bounded discovery, so any error
-    // here indicates an undiscoverable `common_dir` and leaves primary unset.
+    // reading `extensions.worktreeConfig` with `--no-includes`. Only if a probe
+    // itself fails do we run a bounded gentle discovery check (`patch-id`) to
+    // tell an undiscoverable `common_dir` (leave unset) from a trusted config
+    // error masked by a shim's `GIT_CONFIG` (preserve error).
     let shared_config = common_dir.join("config");
     if !shared_config.is_file() {
         return Ok(None);
@@ -266,7 +267,9 @@ fn read_configured_primary_worktree(
     )? {
         ConfigProbe::Value(value) => value == b"true",
         ConfigProbe::Missing => false,
-        ConfigProbe::Failed => return Ok(None),
+        ConfigProbe::Failed(err) => {
+            return resolve_fallback_probe_failure(runner, repo_path, common_dir, err);
+        }
     };
 
     if worktree_config_enabled {
@@ -291,7 +294,9 @@ fn read_configured_primary_worktree(
             )? {
                 ConfigProbe::Value(value) => return Ok(Some(value)),
                 ConfigProbe::Missing => {}
-                ConfigProbe::Failed => return Ok(None),
+                ConfigProbe::Failed(err) => {
+                    return resolve_fallback_probe_failure(runner, repo_path, common_dir, err);
+                }
             }
         }
     }
@@ -314,14 +319,42 @@ fn read_configured_primary_worktree(
         ],
     )? {
         ConfigProbe::Value(value) => Ok(Some(value)),
-        ConfigProbe::Missing | ConfigProbe::Failed => Ok(None),
+        ConfigProbe::Missing => Ok(None),
+        ConfigProbe::Failed(err) => {
+            resolve_fallback_probe_failure(runner, repo_path, common_dir, err)
+        }
     }
 }
 
 enum ConfigProbe {
     Value(Vec<u8>),
     Missing,
-    Failed,
+    Failed(CommandError),
+}
+
+fn resolve_fallback_probe_failure(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    common_dir: &Path,
+    err: CommandError,
+) -> Result<Option<Vec<u8>>, CommandError> {
+    let output = runner.run_git_config_probe(
+        repo_path,
+        common_dir.parent(),
+        [
+            OsStr::new("-C"),
+            common_dir.as_os_str(),
+            OsStr::new("--work-tree"),
+            common_dir.as_os_str(),
+            OsStr::new("-c"),
+            OsStr::new("safe.bareRepository=all"),
+            OsStr::new("patch-id"),
+        ],
+    )?;
+    if output.success {
+        return Ok(None);
+    }
+    Err(err)
 }
 
 fn read_git_config_probe<I, S>(
@@ -341,7 +374,13 @@ where
     if output.exit_code == Some(1) {
         return Ok(ConfigProbe::Missing);
     }
-    Ok(ConfigProbe::Failed)
+    Ok(ConfigProbe::Failed(CommandError::from_git_failure(
+        output.command,
+        output.exit_code,
+        &output.stdout,
+        &output.stderr,
+        FailureClass::Other,
+    )))
 }
 
 fn read_primary_scoped_worktree(
