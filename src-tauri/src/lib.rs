@@ -87,6 +87,8 @@ pub fn run() {
             commands::tabs::get_running_operations,
             commands::graph::get_graph_snapshot,
             commands::graph::get_graph_history_page,
+            commands::commit_detail::get_commit_detail,
+            commands::commit_detail::get_commit_file_diff,
             commands::worktrees::open_worktree,
         ]);
 

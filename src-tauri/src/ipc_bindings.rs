@@ -3,6 +3,8 @@ use std::fmt::Write;
 use ts_rs::TS;
 
 use crate::commands::worktrees::OpenWorktreeResult;
+use crate::git::commit_detail::{ChangedFile, CommitDetail, FileChangeStatus};
+use crate::git::diff::{DiffHunk, DiffLine, DiffLineKind, FileDiff};
 use crate::git::error::{CommandError, FailureClass};
 use crate::git::graph::GraphSnapshot;
 use crate::git::history::{DEFAULT_HISTORY_PAGE_SIZE, GraphCommit, HistoryPage};
@@ -78,6 +80,13 @@ pub fn render_typescript_bindings() -> String {
         RepositoryRefs::decl(&cfg),
         WorktreeInfo::decl(&cfg),
         GraphSnapshot::decl(&cfg),
+        FileChangeStatus::decl(&cfg),
+        ChangedFile::decl(&cfg),
+        CommitDetail::decl(&cfg),
+        DiffLineKind::decl(&cfg),
+        DiffLine::decl(&cfg),
+        DiffHunk::decl(&cfg),
+        FileDiff::decl(&cfg),
         ParadevWorkspace::decl(&cfg),
         OpenWorktreeResult::decl(&cfg),
     ];
@@ -131,6 +140,13 @@ mod tests {
             "export type RepositoryRefs =",
             "export type WorktreeInfo =",
             "export type GraphSnapshot =",
+            "export type FileChangeStatus =",
+            "export type ChangedFile =",
+            "export type CommitDetail =",
+            "export type DiffLineKind =",
+            "export type DiffLine =",
+            "export type DiffHunk =",
+            "export type FileDiff =",
             "export type ParadevWorkspace =",
             "export type OpenWorktreeResult =",
         ] {

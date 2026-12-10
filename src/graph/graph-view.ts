@@ -4,6 +4,10 @@ import { Html, HtmlCommand } from "effect/ui/html";
 import { WorktreeActivation } from "../worktrees";
 import { GraphIpc } from "./graph-ipc";
 import {
+	resolveCommitHashSelection,
+	resolveRowNavSelection,
+} from "./graph-selection";
+import {
 	applyNextPageLoaded,
 	applySnapshotFailure,
 	applySnapshotLoaded,
@@ -11,7 +15,6 @@ import {
 	GraphViewMessage,
 	GraphViewModel,
 	needsNextPage,
-	resolveRowNavSelection,
 } from "./graph-view-model";
 import { renderGraphView, selectedRowRef } from "./graph-view-render";
 import { ObserveViewportHeight } from "./graph-viewport-mount";
@@ -111,6 +114,33 @@ function planNextPage(repositoryId: string, nextModel: GraphViewModel) {
 	} as const;
 }
 
+function applyRowSelection(
+	repositoryId: string,
+	model: GraphViewModel,
+	selection: { readonly rowId: string; readonly scrollTop: number },
+) {
+	const scrollChanged = selection.scrollTop !== model.scrollTop;
+	const nextModel: GraphViewModel = {
+		...model,
+		selectedRowId: selection.rowId,
+		openOverflowRowId: null,
+		scrollTop: selection.scrollTop,
+		keyboardScrollRevision: scrollChanged
+			? model.keyboardScrollRevision + 1
+			: model.keyboardScrollRevision,
+	};
+	const planned = planNextPage(repositoryId, nextModel);
+	const focusCmd = HtmlCommand.Focus.make({
+		ref: selectedRowRef,
+		options: { preventScroll: true },
+	}).pipe(Command.asNoop);
+	return {
+		model: planned.model,
+		nextPageCmd: planned.command,
+		focusCmd,
+	} as const;
+}
+
 export const GraphViewEvents = UiSchema.TaggedEnum({
 	WorktreeActivated: {
 		repositoryId: Schema.String,
@@ -193,6 +223,29 @@ export const GraphViewNoDeps = Html.component({
 		},
 		ClickedRow: ($, { rowId }) =>
 			$.evolve({ selectedRowId: rowId, openOverflowRowId: null }),
+		ClearedSelection: ($) => $.evolve({ selectedRowId: null }),
+		SelectedParentCommit: ($, { hash }) => {
+			if ($.model.data === null) {
+				return $.model;
+			}
+			const selection = resolveCommitHashSelection(
+				$.model.data.rows,
+				hash,
+				$.model.scrollTop,
+				$.model.viewportHeight,
+			);
+			if (selection === null) {
+				return $.model;
+			}
+			const applied = applyRowSelection(
+				$.props.repositoryId,
+				$.model,
+				selection,
+			);
+			return applied.nextPageCmd !== null
+				? $.set(applied.model).run(applied.nextPageCmd, applied.focusCmd)
+				: $.set(applied.model).run(applied.focusCmd);
+		},
 		ClickedWorktree: ($, { worktree }) =>
 			$.evolve({ openOverflowRowId: null }).emit(
 				GraphViewEvents.WorktreeActivated({
@@ -219,23 +272,14 @@ export const GraphViewNoDeps = Html.component({
 			if (selection === null) {
 				return $.model;
 			}
-			const scrollChanged = selection.scrollTop !== $.model.scrollTop;
-			const nextModel: GraphViewModel = {
-				...$.model,
-				selectedRowId: selection.rowId,
-				scrollTop: selection.scrollTop,
-				keyboardScrollRevision: scrollChanged
-					? $.model.keyboardScrollRevision + 1
-					: $.model.keyboardScrollRevision,
-			};
-			const planned = planNextPage($.props.repositoryId, nextModel);
-			const focusCmd = HtmlCommand.Focus.make({
-				ref: selectedRowRef,
-				options: { preventScroll: true },
-			}).pipe(Command.asNoop);
-			return planned.command !== null
-				? $.set(planned.model).run(planned.command, focusCmd)
-				: $.set(planned.model).run(focusCmd);
+			const applied = applyRowSelection(
+				$.props.repositoryId,
+				$.model,
+				selection,
+			);
+			return applied.nextPageCmd !== null
+				? $.set(applied.model).run(applied.nextPageCmd, applied.focusCmd)
+				: $.set(applied.model).run(applied.focusCmd);
 		},
 		SucceededLoadNextPage: ($, { page, generation }) => {
 			if (generation !== $.model.nextPageGeneration || $.model.data === null) {

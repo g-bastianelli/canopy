@@ -1,5 +1,6 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -33,6 +34,13 @@ pub(crate) struct ProcessOutput {
     pub(crate) command: String,
 }
 
+/// Captured stdout of a git command bounded to a maximum byte budget.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CappedProcessOutput {
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) truncated: bool,
+}
+
 /// Runs `git`, `gh` and `paradev` non-interactively using argument arrays and
 /// the executables resolved at startup.
 #[derive(Debug, Clone)]
@@ -64,6 +72,45 @@ impl ProcessRunner {
         let output = self.run_git_output(cwd, mode, args)?;
         if output.success {
             return Ok(output);
+        }
+
+        let failure_class = self
+            .detect_index_lock(cwd)
+            .map_or(FailureClass::Other, |lock_path| FailureClass::IndexLocked {
+                lock_path: lock_path.to_string_lossy().into_owned(),
+            });
+
+        Err(CommandError::from_git_failure(
+            output.command,
+            output.exit_code,
+            &output.stdout,
+            &output.stderr,
+            failure_class,
+        ))
+    }
+
+    /// Runs `git` and captures at most `max_bytes` of `stdout`, stopping the
+    /// process early once the budget is exceeded.
+    pub(crate) fn run_git_stdout_capped<I, S>(
+        &self,
+        cwd: &Path,
+        mode: GitRunMode,
+        args: I,
+        max_bytes: usize,
+    ) -> Result<CappedProcessOutput, CommandError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let args_vec = collect_args(args);
+        let (executable, display_command) = self.prepare_git_invocation(&args_vec)?;
+        let mut command = self.build_git_command(executable, cwd, mode, &args_vec);
+        let output = spawn_git_output_capped(&mut command, display_command, max_bytes)?;
+        if output.success || output.truncated {
+            return Ok(CappedProcessOutput {
+                stdout: output.stdout,
+                truncated: output.truncated,
+            });
         }
 
         let failure_class = self
@@ -338,6 +385,80 @@ impl ProcessRunner {
         }
         command
     }
+}
+
+struct RawCappedOutput {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    exit_code: Option<i32>,
+    success: bool,
+    truncated: bool,
+    command: String,
+}
+
+fn spawn_git_output_capped(
+    command: &mut Command,
+    display_command: String,
+    max_bytes: usize,
+) -> Result<RawCappedOutput, CommandError> {
+    let mut child = command
+        .spawn()
+        .map_err(|error| CommandError::spawn_failed(display_command.clone(), &error))?;
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let (stdout, stderr, truncated, status_res) = std::thread::scope(|scope| {
+        let stderr_handle = scope.spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut pipe) = stderr_pipe {
+                let _ = pipe.read_to_end(&mut buf);
+            }
+            buf
+        });
+
+        let mut stdout_buf = Vec::new();
+        let mut hit_limit = false;
+        if let Some(pipe) = stdout_pipe {
+            let limit = u64::try_from(max_bytes)
+                .unwrap_or(u64::MAX)
+                .saturating_add(1);
+            let _ = pipe.take(limit).read_to_end(&mut stdout_buf);
+            if stdout_buf.len() > max_bytes {
+                stdout_buf.truncate(max_bytes);
+                hit_limit = true;
+            }
+        }
+
+        if hit_limit {
+            let _ = child.kill();
+        }
+        let status = child.wait();
+        let stderr_buf = stderr_handle.join().unwrap_or_default();
+        (stdout_buf, stderr_buf, hit_limit, status)
+    });
+
+    if truncated {
+        return Ok(RawCappedOutput {
+            stdout,
+            stderr,
+            exit_code: None,
+            success: false,
+            truncated: true,
+            command: display_command,
+        });
+    }
+
+    let status =
+        status_res.map_err(|error| CommandError::spawn_failed(display_command.clone(), &error))?;
+    Ok(RawCappedOutput {
+        stdout,
+        stderr,
+        exit_code: status.code(),
+        success: status.success(),
+        truncated: false,
+        command: display_command,
+    })
 }
 
 fn spawn_git_output(
