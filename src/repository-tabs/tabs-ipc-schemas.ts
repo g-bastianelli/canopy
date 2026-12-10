@@ -5,15 +5,20 @@ import {
 	isRecord,
 	toCommandError,
 } from "../ipc/command-error";
+import { TabEntrySchema, TabsSnapshotSchema } from "../ipc/tabs-snapshot";
 import type {
 	ExecutablesInfo,
 	OperationStartedEvent,
 	SelectionSessionId,
-	TabEntry,
-	TabsSnapshot,
 } from "../ipc/bindings";
 
-export { CommandErrorSchema, isRecord, toCommandError };
+export {
+	CommandErrorSchema,
+	isRecord,
+	TabEntrySchema,
+	TabsSnapshotSchema,
+	toCommandError,
+};
 
 function isStringOrNull(value: unknown): value is string | null {
 	return typeof value === "string" || value === null;
@@ -33,28 +38,6 @@ function isExecutablesInfo(value: unknown): value is ExecutablesInfo {
 export const ExecutablesInfoSchema =
 	Schema.declare<ExecutablesInfo>(isExecutablesInfo);
 
-function isTabEntry(value: unknown): value is TabEntry {
-	if (!isRecord(value) || typeof value["id"] !== "string") {
-		return false;
-	}
-	if (value["status"] === "open") {
-		const repo = value["repository"];
-		return (
-			isRecord(repo) &&
-			typeof repo["id"] === "string" &&
-			typeof repo["name"] === "string"
-		);
-	}
-	return (
-		value["status"] === "notFound" &&
-		typeof value["name"] === "string" &&
-		typeof value["path"] === "string" &&
-		typeof value["reason"] === "string"
-	);
-}
-
-export const TabEntrySchema = Schema.declare<TabEntry>(isTabEntry);
-
 export function hasOperationFields(
 	value: Record<string, unknown>,
 ): value is { repositoryId: string; operation: string; revision: number } {
@@ -65,20 +48,6 @@ export function hasOperationFields(
 		Number.isFinite(value["revision"])
 	);
 }
-
-function isTabsSnapshot(value: unknown): value is TabsSnapshot {
-	return (
-		isRecord(value) &&
-		Array.isArray(value["tabs"]) &&
-		value["tabs"].every(isTabEntry) &&
-		(value["activeTabId"] === null ||
-			typeof value["activeTabId"] === "string") &&
-		typeof value["revision"] === "number" &&
-		Number.isFinite(value["revision"])
-	);
-}
-
-export const TabsSnapshotSchema = Schema.declare<TabsSnapshot>(isTabsSnapshot);
 
 export function isOperationStartedEvent(
 	value: unknown,

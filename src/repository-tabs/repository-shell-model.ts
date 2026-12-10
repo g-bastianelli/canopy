@@ -34,6 +34,7 @@ export const RepositoryShellModel = Schema.Struct({
 	shellError: Schema.NullOr(ShellErrorSchema),
 	worktreeNotice: Schema.NullOr(WorktreeNotice),
 	openingWorktreePath: Schema.NullOr(Schema.String),
+	worktreeActivationRevision: Schema.Finite,
 	openingFolder: Schema.Boolean,
 	closingTabIds: Schema.Array(Schema.String),
 	focusedTabId: Schema.NullOr(Schema.String),
@@ -79,10 +80,12 @@ export const RepositoryShellMessage = UiSchema.TaggedEnum({
 	SucceededOpenWorktree: {
 		result: OpenWorktreeResultSchema,
 		worktreePath: Schema.String,
+		activationRevision: Schema.Finite,
 	},
 	FailedOpenWorktree: {
 		error: CommandErrorSchema,
 		worktreePath: Schema.String,
+		activationRevision: Schema.Finite,
 	},
 	ClickedDismissWorktreeNotice: {},
 	FocusedTabTrigger: { tabId: Schema.String },
@@ -103,6 +106,7 @@ export function createInitialShellModel(): RepositoryShellModel {
 		shellError: null,
 		worktreeNotice: null,
 		openingWorktreePath: null,
+		worktreeActivationRevision: 0,
 		openingFolder: false,
 		closingTabIds: [],
 		focusedTabId: null,

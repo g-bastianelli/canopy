@@ -71,6 +71,7 @@ export const GraphViewModel = Schema.Struct({
 	blockedNextPageOffset: Schema.NullOr(Schema.Finite),
 	loadingNextPage: Schema.Boolean,
 	selectedRowId: Schema.NullOr(Schema.String),
+	openOverflowRowId: Schema.NullOr(Schema.String),
 	scrollTop: Schema.Finite,
 	keyboardScrollRevision: Schema.Finite,
 	viewportHeight: Schema.Finite,
@@ -93,6 +94,8 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 	ResizedViewport: { height: Schema.Finite },
 	ClickedRow: { rowId: Schema.String },
 	ClickedWorktree: { worktree: WorktreeActivation },
+	ToggledOverflow: { rowId: Schema.String },
+	ClosedOverflow: {},
 	PressedRowNav: { direction: RowNavDirection },
 	SucceededLoadNextPage: {
 		page: HistoryPageSchema,
@@ -116,6 +119,7 @@ export function createInitialGraphModel(): GraphViewModel {
 		blockedNextPageOffset: null,
 		loadingNextPage: false,
 		selectedRowId: null,
+		openOverflowRowId: null,
 		scrollTop: 0,
 		keyboardScrollRevision: 0,
 		viewportHeight: DEFAULT_VIEWPORT_HEIGHT,
@@ -160,6 +164,11 @@ export function applySnapshotLoaded(
 		blockedNextPageOffset: null,
 		loadingNextPage: false,
 		selectedRowId: selectionStillExists ? model.selectedRowId : null,
+		openOverflowRowId:
+			model.openOverflowRowId !== null &&
+			layout.rows.some((row) => row.id === model.openOverflowRowId)
+				? model.openOverflowRowId
+				: null,
 	};
 }
 

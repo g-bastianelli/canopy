@@ -737,7 +737,29 @@ describe("GraphView HtmlScene", () => {
 					)
 					.toHaveAttribute("data-worktree-missing", "true")
 					.expect(Locator.attr("aria-label", "1 more refs"))
-					.toExist()
+					.toHaveAttribute("aria-expanded", "false")
+					.click(HtmlLocator.role("button", { name: "1 more refs" }))
+					.expectNone()
+					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
+					.toHaveAttribute("aria-expanded", "true")
+					.click(
+						HtmlLocator.role("button", {
+							name: "Worktree: wt-second on feat/second (/repos/wt-second)",
+						}),
+					)
+					.emitted(
+						GraphViewEvents.WorktreeActivated({
+							repositoryId: "repo-wt",
+							worktree: {
+								name: "wt-second",
+								path: "/repos/wt-second",
+								isMissing: false,
+								missingReason: null,
+							},
+						}),
+					)
+					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
+					.toHaveAttribute("aria-expanded", "false")
 					.click(
 						HtmlLocator.role("button", {
 							name: "Detached worktree: wt-detached (/repos/wt-detached)",

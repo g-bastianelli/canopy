@@ -1,11 +1,7 @@
 import { Schema } from "effect";
-import type {
-	OpenWorktreeResult,
-	ParadevWorkspace,
-	TabEntry,
-	TabsSnapshot,
-} from "../ipc/bindings";
+import type { OpenWorktreeResult, ParadevWorkspace } from "../ipc/bindings";
 import { isCommandError, isRecord } from "../ipc/command-error";
+import { isTabsSnapshot } from "../ipc/tabs-snapshot";
 
 function isStringOrNull(value: unknown): value is string | null {
 	return typeof value === "string" || value === null;
@@ -18,38 +14,6 @@ function isParadevWorkspace(value: unknown): value is ParadevWorkspace {
 		typeof value["worktreePath"] === "string" &&
 		isStringOrNull(value["branch"]) &&
 		isStringOrNull(value["url"])
-	);
-}
-
-function isTabEntry(value: unknown): value is TabEntry {
-	if (!isRecord(value) || typeof value["id"] !== "string") {
-		return false;
-	}
-	if (value["status"] === "open") {
-		const repo = value["repository"];
-		return (
-			isRecord(repo) &&
-			typeof repo["id"] === "string" &&
-			typeof repo["name"] === "string"
-		);
-	}
-	return (
-		value["status"] === "notFound" &&
-		typeof value["name"] === "string" &&
-		typeof value["path"] === "string" &&
-		typeof value["reason"] === "string"
-	);
-}
-
-function isTabsSnapshot(value: unknown): value is TabsSnapshot {
-	return (
-		isRecord(value) &&
-		Array.isArray(value["tabs"]) &&
-		value["tabs"].every(isTabEntry) &&
-		(value["activeTabId"] === null ||
-			typeof value["activeTabId"] === "string") &&
-		typeof value["revision"] === "number" &&
-		Number.isFinite(value["revision"])
 	);
 }
 

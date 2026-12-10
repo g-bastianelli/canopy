@@ -189,7 +189,11 @@ export function renderRefsCell(
 	h: Html.H<GraphViewMessage>,
 	labels: ReadonlyArray<GraphRefLabel>,
 	worktrees: ReadonlyArray<WorktreeLabel>,
-	openUpward: boolean,
+	options: {
+		readonly rowId: string;
+		readonly openUpward: boolean;
+		readonly isOverflowOpen: boolean;
+	},
 ): View.Content<GraphViewMessage> {
 	if (labels.length === 0 && worktrees.length === 0) {
 		return h.div
@@ -210,22 +214,38 @@ export function renderRefsCell(
 				: View.text(""),
 			overflowCount > 0
 				? h.span
-						.class("ref-overflow", ...(openUpward ? ["ref-overflow-up"] : []))
-						.attrs({ tabindex: "0" })
+						.class(
+							"ref-overflow",
+							...(options.openUpward ? ["ref-overflow-up"] : []),
+							...(options.isOverflowOpen ? ["ref-overflow-open"] : []),
+						)
+						.on("keydown", ({ key }) =>
+							key === "Escape" ? GraphViewMessage.ClosedOverflow() : undefined,
+						)
 						.children(
-							h.span
+							h.button
+								.attr("type", "button")
 								.class("ref-pill", "ref-pill-more")
-								.attrs({ "aria-label": `${overflowCount} more refs` })
+								.attrs({
+									"aria-label": `${overflowCount} more refs`,
+									"aria-expanded": `${options.isOverflowOpen}`,
+								})
+								.on(
+									"click",
+									GraphViewMessage.ToggledOverflow({ rowId: options.rowId }),
+								)
 								.children(`+${overflowCount}`),
-							h.div
-								.class("ref-overflow-popover")
-								.attrs({ role: "tooltip" })
-								.children(
-									overflow.map((item) => renderRefPill(h, item)),
-									overflowWorktrees.map((item) =>
-										renderWorktreeLabelPill(h, item),
+							h.div.class("ref-overflow-popover").children(
+								h.div
+									.class("ref-overflow-list")
+									.attrs({ role: "tooltip" })
+									.children(
+										overflow.map((item) => renderRefPill(h, item)),
+										overflowWorktrees.map((item) =>
+											renderWorktreeLabelPill(h, item),
+										),
 									),
-								),
+							),
 						)
 				: View.text(""),
 		);

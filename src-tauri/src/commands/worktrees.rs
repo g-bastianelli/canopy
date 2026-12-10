@@ -1,4 +1,6 @@
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -10,7 +12,7 @@ use ts_rs::TS;
 use crate::commands::BackendState;
 use crate::commands::tabs::emit_active_operations_for_snapshot;
 use crate::git::error::CommandError;
-use crate::git::runner::ProcessRunner;
+use crate::git::runner::{GitRunMode, ProcessRunner};
 use crate::git::worktrees::{WorktreeInfo, read_worktrees};
 use crate::paradev::{self, ParadevWorkspace, WorkspaceLookupOutcome};
 use crate::repositories::registry::{RepositoryId, RepositoryRegistry};
@@ -80,6 +82,100 @@ fn folder_name_or_full(path: &str) -> String {
     )
 }
 
+fn canonical_git_common_dir(
+    runner: &ProcessRunner,
+    caller_cwd: &Path,
+    target_dir: &Path,
+) -> Option<PathBuf> {
+    let output = runner
+        .run_git_output(
+            caller_cwd,
+            GitRunMode::Read,
+            [
+                OsStr::new("-C"),
+                target_dir.as_os_str(),
+                OsStr::new("rev-parse"),
+                OsStr::new("--git-common-dir"),
+            ],
+        )
+        .ok()?;
+    if !output.success {
+        return None;
+    }
+    let trimmed = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let raw_path = Path::new(OsStr::from_bytes(trimmed));
+    let joined = if raw_path.is_absolute() {
+        raw_path.to_path_buf()
+    } else {
+        target_dir.join(raw_path)
+    };
+    Some(fs::canonicalize(&joined).unwrap_or(joined))
+}
+
+fn resolve_worktree_target(
+    runner: &ProcessRunner,
+    repo_path: PathBuf,
+    requested_path: String,
+) -> Result<WorktreeTarget, CommandError> {
+    let worktrees = read_worktrees(runner, &repo_path)?;
+    let requested = Path::new(&requested_path);
+    let Some(entry) = find_worktree_entry(&worktrees, requested) else {
+        if !requested.is_dir() {
+            return Ok(WorktreeTarget::Missing {
+                name: folder_name_or_full(&requested_path),
+                path: requested_path,
+                reason: Some("Worktree folder no longer exists on disk.".to_owned()),
+            });
+        }
+        return Err(CommandError::internal(format!(
+            "Worktree `{requested_path}` is no longer registered in this repository."
+        )));
+    };
+
+    let resolved_str = entry.path.clone().unwrap_or(requested_path);
+    if entry.is_missing {
+        return Ok(WorktreeTarget::Missing {
+            name: entry.name.clone(),
+            path: resolved_str,
+            reason: entry.missing_reason.clone(),
+        });
+    }
+
+    let Some(entry_path) = entry.path.as_deref() else {
+        return Err(CommandError::internal(format!(
+            "Worktree `{}` has no checkout path.",
+            entry.name
+        )));
+    };
+
+    let resolved_path = PathBuf::from(entry_path);
+    if !resolved_path.is_dir() {
+        return Ok(WorktreeTarget::Missing {
+            name: entry.name.clone(),
+            path: resolved_str,
+            reason: Some("Worktree folder no longer exists on disk.".to_owned()),
+        });
+    }
+
+    let source_common_dir = canonical_git_common_dir(runner, &repo_path, &repo_path);
+    let target_common_dir = canonical_git_common_dir(runner, &repo_path, &resolved_path);
+    if source_common_dir.is_none() || target_common_dir != source_common_dir {
+        return Ok(WorktreeTarget::Missing {
+            name: entry.name.clone(),
+            path: resolved_str,
+            reason: Some("Worktree folder no longer belongs to this repository.".to_owned()),
+        });
+    }
+
+    Ok(WorktreeTarget::Ready {
+        repo_path,
+        resolved_path,
+    })
+}
+
 pub(crate) async fn open_worktree_inner(
     runner: &Arc<ProcessRunner>,
     repositories: &Arc<RepositoryRegistry>,
@@ -88,53 +184,9 @@ pub(crate) async fn open_worktree_inner(
     worktree_path: String,
 ) -> Result<OpenWorktreeResult, CommandError> {
     let runner_for_read = Arc::clone(runner);
-    let requested_for_read = worktree_path.clone();
     let target = repositories
         .run_read_operation(repository_id, move |repo_path| {
-            let worktrees = read_worktrees(&runner_for_read, &repo_path)?;
-            let requested = Path::new(&requested_for_read);
-            let Some(entry) = find_worktree_entry(&worktrees, requested) else {
-                if !requested.is_dir() {
-                    return Ok(WorktreeTarget::Missing {
-                        name: folder_name_or_full(&requested_for_read),
-                        path: requested_for_read,
-                        reason: Some("Worktree folder no longer exists on disk.".to_owned()),
-                    });
-                }
-                return Err(CommandError::internal(format!(
-                    "Worktree `{requested_for_read}` is no longer registered in this repository."
-                )));
-            };
-
-            let resolved_str = entry.path.clone().unwrap_or(requested_for_read);
-            if entry.is_missing {
-                return Ok(WorktreeTarget::Missing {
-                    name: entry.name.clone(),
-                    path: resolved_str,
-                    reason: entry.missing_reason.clone(),
-                });
-            }
-
-            let Some(entry_path) = entry.path.as_deref() else {
-                return Err(CommandError::internal(format!(
-                    "Worktree `{}` has no checkout path.",
-                    entry.name
-                )));
-            };
-
-            let resolved_path = PathBuf::from(entry_path);
-            if !resolved_path.is_dir() {
-                return Ok(WorktreeTarget::Missing {
-                    name: entry.name.clone(),
-                    path: resolved_str,
-                    reason: Some("Worktree folder no longer exists on disk.".to_owned()),
-                });
-            }
-
-            Ok(WorktreeTarget::Ready {
-                repo_path,
-                resolved_path,
-            })
+            resolve_worktree_target(&runner_for_read, repo_path, worktree_path)
         })
         .await?;
 
@@ -647,6 +699,46 @@ exit 9"#
                     .message
                     .contains("failed to focus Paradev window")
             );
+        });
+    }
+
+    #[test]
+    fn rejects_worktree_path_replaced_by_unrelated_repository() {
+        tauri::async_runtime::block_on(async {
+            let fx = MultiWorktreeFixture::new().await;
+            let replaced_dir = PathBuf::from(&fx.branch_wt_str);
+            fs::remove_dir_all(&replaced_dir).expect("remove original worktree dir");
+            fs::create_dir_all(&replaced_dir).expect("create unrelated repo dir");
+            fx.base_runner
+                .run_git(&replaced_dir, GitRunMode::Mutation, ["init", "-b", "other"])
+                .expect("init unrelated repo");
+            commit_file(
+                &fx.base_runner,
+                &replaced_dir,
+                "other.txt",
+                "x\n",
+                "other commit",
+            );
+
+            let result = open_worktree_inner(
+                &fx.base_runner,
+                &fx.repositories,
+                &fx.tabs,
+                &fx.primary_repo_id,
+                fx.branch_wt_str.clone(),
+            )
+            .await
+            .expect("replaced worktree should return Missing");
+
+            assert!(matches!(
+                result,
+                OpenWorktreeResult::Missing {
+                    ref name,
+                    reason: Some(ref reason),
+                    ..
+                } if name == "wt-branch" && reason.contains("no longer belongs to this repository")
+            ));
+            assert_eq!(fx.repositories.list().len(), 1);
         });
     }
 }

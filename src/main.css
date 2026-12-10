@@ -474,7 +474,8 @@ body {
 	background: var(--color-surface-hover);
 }
 
-.graph-row:focus-within {
+.graph-row:focus-within,
+.graph-row:has(.ref-overflow-open) {
 	z-index: 30;
 }
 
@@ -562,9 +563,11 @@ body {
 
 .ref-pill {
 	display: inline-flex;
+	flex: 0 1 auto;
 	align-items: center;
 	gap: var(--space-1);
 	box-sizing: border-box;
+	min-width: 0;
 	max-width: 210px;
 	height: 20px;
 	padding: 0 6px;
@@ -574,6 +577,10 @@ body {
 	font-weight: 550;
 	line-height: 18px;
 	white-space: nowrap;
+}
+
+.ref-pill:has(~ .ref-pill-worktree) {
+	max-width: 126px;
 }
 
 .ref-pill-text {
@@ -621,8 +628,9 @@ body {
 
 .ref-pill-worktree {
 	flex: 0 1 auto;
-	min-width: 0;
-	max-width: 140px;
+	min-width: 72px;
+	max-width: 136px;
+	overflow: hidden;
 	border-color: var(--color-border);
 	background: var(--color-surface-raised);
 	color: var(--color-text);
@@ -648,6 +656,7 @@ body {
 }
 
 .ref-pill-worktree-missing {
+	min-width: 98px;
 	border-style: dashed;
 	border-color: color-mix(in srgb, var(--color-warning) 70%, transparent);
 	background: color-mix(
@@ -680,6 +689,8 @@ body {
 	border-color: var(--color-border);
 	background: var(--color-surface-raised);
 	color: var(--color-text-muted);
+	font-family: var(--font-ui);
+	cursor: pointer;
 }
 
 .ref-overflow {
@@ -690,10 +701,15 @@ body {
 
 .ref-overflow-popover {
 	position: absolute;
-	top: calc(100% + 4px);
+	top: 100%;
 	right: 0;
 	z-index: 50;
 	display: none;
+	padding-top: 4px;
+}
+
+.ref-overflow-list {
+	display: flex;
 	flex-direction: column;
 	align-items: flex-end;
 	gap: var(--space-1);
@@ -706,28 +722,22 @@ body {
 	box-shadow: var(--shadow-popover);
 }
 
-.ref-overflow-popover::before {
-	position: absolute;
-	right: 0;
-	left: 0;
-	top: -6px;
-	height: 6px;
-	content: "";
+.ref-overflow-list .ref-pill,
+.ref-overflow-list .ref-pill-worktree {
+	max-width: 210px;
 }
 
 .ref-overflow-up .ref-overflow-popover {
 	top: auto;
-	bottom: calc(100% + 4px);
+	bottom: 100%;
+	padding-top: 0;
+	padding-bottom: 4px;
 }
 
-.ref-overflow-up .ref-overflow-popover::before {
-	top: auto;
-	bottom: -6px;
-}
-
+.ref-overflow-open .ref-overflow-popover,
 .ref-overflow:hover .ref-overflow-popover,
 .ref-overflow:focus-within .ref-overflow-popover {
-	display: flex;
+	display: block;
 }
 
 .graph-loading,

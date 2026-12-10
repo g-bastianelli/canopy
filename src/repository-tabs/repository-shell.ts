@@ -218,24 +218,30 @@ export const RepositoryShellNoDeps = Html.component({
 			const next = $.evolve(planned.patch);
 			return planned.command !== null ? next.run(planned.command) : next;
 		},
-		SucceededOpenWorktree: ($, { result, worktreePath }) => {
+		SucceededOpenWorktree: (
+			$,
+			{ result, worktreePath, activationRevision },
+		) => {
 			const { patch, focusTargetTabId } = applyWorktreeOpenResult(
 				$.model,
 				result,
 				worktreePath,
+				activationRevision,
 			);
 			const next = $.evolve(patch);
 			return focusTargetTabId === undefined
 				? next
 				: next.run(makeFocusCommand(focusTargetTabId));
 		},
-		FailedOpenWorktree: ($, { error, worktreePath }) =>
+		FailedOpenWorktree: ($, { error, worktreePath, activationRevision }) =>
 			$.evolve({
 				openingWorktreePath:
 					$.model.openingWorktreePath === worktreePath
 						? null
 						: $.model.openingWorktreePath,
-				shellError: { action: "Open worktree", error },
+				...(activationRevision === $.model.worktreeActivationRevision
+					? { shellError: { action: "Open worktree", error } }
+					: {}),
 			}),
 		ClickedDismissWorktreeNotice: ($) => $.evolve({ worktreeNotice: null }),
 		FocusedTabTrigger: ($, { tabId }) =>

@@ -147,6 +147,7 @@ export const GraphViewNoDeps = Html.component({
 				loadingNextPage: false,
 				nextPageError: null,
 				blockedNextPageOffset: null,
+				openOverflowRowId: null,
 				requestGeneration: generation,
 			}).run(
 				LoadGraphSnapshot.make({
@@ -190,14 +191,20 @@ export const GraphViewNoDeps = Html.component({
 				? $.set(planned.model).run(planned.command)
 				: planned.model;
 		},
-		ClickedRow: ($, { rowId }) => $.evolve({ selectedRowId: rowId }),
+		ClickedRow: ($, { rowId }) =>
+			$.evolve({ selectedRowId: rowId, openOverflowRowId: null }),
 		ClickedWorktree: ($, { worktree }) =>
-			$.emit(
+			$.evolve({ openOverflowRowId: null }).emit(
 				GraphViewEvents.WorktreeActivated({
 					repositoryId: $.props.repositoryId,
 					worktree,
 				}),
 			),
+		ToggledOverflow: ($, { rowId }) =>
+			$.evolve({
+				openOverflowRowId: $.model.openOverflowRowId === rowId ? null : rowId,
+			}),
+		ClosedOverflow: ($) => $.evolve({ openOverflowRowId: null }),
 		PressedRowNav: ($, { direction }) => {
 			if ($.model.data === null) {
 				return $.model;

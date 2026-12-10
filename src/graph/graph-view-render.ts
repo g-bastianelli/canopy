@@ -81,10 +81,12 @@ function renderGraphRow(
 	worktrees: ReadonlyArray<WorktreeLabel>,
 	graphColumnWidth: number,
 	selectedRowId: string | null,
+	openOverflowRowId: string | null,
 	hasAnySelection: boolean,
 	openUpward: boolean,
 ): View.Content<GraphViewMessage> {
 	const isSelected = row.id === selectedRowId;
+	const isOverflowOpen = row.id === openOverflowRowId;
 	const isMerge = row.parents.length > 1;
 	const isWorkingCopy = row.node.kind === "workingCopy";
 	const { subject, author, timestamp, commitHash } = describeRowColumns(row);
@@ -116,7 +118,11 @@ function renderGraphRow(
 		.on("click", GraphViewMessage.ClickedRow({ rowId: row.id }))
 		.on("keydown", rowNavShortcuts, { preventDefault: true })
 		.children(
-			renderRefsCell(h, labels, worktrees, openUpward),
+			renderRefsCell(h, labels, worktrees, {
+				rowId: row.id,
+				openUpward,
+				isOverflowOpen,
+			}),
 			h.div
 				.class("graph-lanes-cell")
 				.style({ width: `${graphColumnWidth}px` })
@@ -285,6 +291,7 @@ export function renderGraphView(
 									worktrees,
 									graphColumnWidth,
 									model.selectedRowId,
+									model.openOverflowRowId,
 									hasAnySelection,
 									openUpward,
 								);

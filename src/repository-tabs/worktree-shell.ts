@@ -16,7 +16,11 @@ import {
 export class OpenWorktree extends Command.Service<OpenWorktree>()(
 	"repository-tabs/OpenWorktree",
 	{
-		args: { repositoryId: Schema.String, worktreePath: Schema.String },
+		args: {
+			repositoryId: Schema.String,
+			worktreePath: Schema.String,
+			activationRevision: Schema.Finite,
+		},
 		success: RepositoryShellMessage,
 	},
 ) {
@@ -26,6 +30,7 @@ export class OpenWorktree extends Command.Service<OpenWorktree>()(
 			return (args: {
 				readonly repositoryId: string;
 				readonly worktreePath: string;
+				readonly activationRevision: number;
 			}) =>
 				ipc.openWorktree(args.repositoryId, args.worktreePath).pipe(
 					Effect.match({
@@ -33,11 +38,13 @@ export class OpenWorktree extends Command.Service<OpenWorktree>()(
 							RepositoryShellMessage.SucceededOpenWorktree({
 								result,
 								worktreePath: args.worktreePath,
+								activationRevision: args.activationRevision,
 							}),
 						onFailure: (error) =>
 							RepositoryShellMessage.FailedOpenWorktree({
 								error,
 								worktreePath: args.worktreePath,
+								activationRevision: args.activationRevision,
 							}),
 					}),
 				);
@@ -70,11 +77,13 @@ export function planWorktreeActivation(
 	const clearStaleWorktreeError = isWorktreeShellError(model.shellError)
 		? { shellError: null }
 		: {};
+	const nextRevision = model.worktreeActivationRevision + 1;
 
 	if (worktree.isMissing) {
 		return {
 			patch: {
 				...clearStaleWorktreeError,
+				worktreeActivationRevision: nextRevision,
 				worktreeNotice: describeMissingWorktree({
 					name: worktree.name,
 					path: worktree.path,
@@ -89,6 +98,7 @@ export function planWorktreeActivation(
 		return {
 			patch: {
 				...clearStaleWorktreeError,
+				worktreeActivationRevision: nextRevision,
 				worktreeNotice: describeUnresolvedWorktree(worktree.name),
 			},
 			command: null,
@@ -102,12 +112,14 @@ export function planWorktreeActivation(
 	return {
 		patch: {
 			...clearStaleWorktreeError,
+			worktreeActivationRevision: nextRevision,
 			openingWorktreePath: worktree.path,
 			worktreeNotice: null,
 		},
 		command: OpenWorktree.make({
 			repositoryId,
 			worktreePath: worktree.path,
+			activationRevision: nextRevision,
 		}),
 	};
 }
@@ -116,6 +128,7 @@ export function applyWorktreeOpenResult(
 	model: RepositoryShellModel,
 	result: OpenWorktreeResult,
 	worktreePath: string,
+	activationRevision: number,
 ): {
 	readonly patch: Partial<RepositoryShellModel>;
 	readonly focusTargetTabId: string | null | undefined;
@@ -124,9 +137,11 @@ export function applyWorktreeOpenResult(
 		model.openingWorktreePath === worktreePath
 			? null
 			: model.openingWorktreePath;
-	const clearStaleWorktreeError = isWorktreeShellError(model.shellError)
-		? { shellError: null }
-		: {};
+	const ownsFeedback = activationRevision === model.worktreeActivationRevision;
+	const clearStaleWorktreeError =
+		ownsFeedback && isWorktreeShellError(model.shellError)
+			? { shellError: null }
+			: {};
 
 	switch (result.kind) {
 		case "openedInParadev": {
@@ -134,7 +149,7 @@ export function applyWorktreeOpenResult(
 				patch: {
 					...clearStaleWorktreeError,
 					openingWorktreePath: nextOpeningPath,
-					worktreeNotice: null,
+					...(ownsFeedback ? { worktreeNotice: null } : {}),
 				},
 				focusTargetTabId: undefined,
 			};
@@ -144,8 +159,9 @@ export function applyWorktreeOpenResult(
 				model,
 				result.snapshot,
 			);
-			const errorPatch =
-				result.paradevError !== null
+			const errorPatch = !ownsFeedback
+				? {}
+				: result.paradevError !== null
 					? {
 							shellError: {
 								action: "Open worktree in Paradev",
@@ -158,7 +174,7 @@ export function applyWorktreeOpenResult(
 					...patch,
 					...errorPatch,
 					openingWorktreePath: nextOpeningPath,
-					worktreeNotice: null,
+					...(ownsFeedback ? { worktreeNotice: null } : {}),
 				},
 				focusTargetTabId,
 			};
@@ -168,11 +184,15 @@ export function applyWorktreeOpenResult(
 				patch: {
 					...clearStaleWorktreeError,
 					openingWorktreePath: nextOpeningPath,
-					worktreeNotice: describeMissingWorktree({
-						name: result.name,
-						path: result.path,
-						reason: result.reason,
-					}),
+					...(ownsFeedback
+						? {
+								worktreeNotice: describeMissingWorktree({
+									name: result.name,
+									path: result.path,
+									reason: result.reason,
+								}),
+							}
+						: {}),
 				},
 				focusTargetTabId: undefined,
 			};
