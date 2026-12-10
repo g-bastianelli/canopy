@@ -208,6 +208,23 @@ fn resolve_primary_checkout_override(
         return Ok(Some(canonical_repo.to_path_buf()));
     }
 
+    // Check Git's ownership trust on `common_dir` before bypassing discovery with `--git-dir`.
+    let trust_output = runner.run_git_output(
+        repo_path,
+        GitRunMode::Read,
+        [
+            OsStr::new("-C"),
+            common_dir.as_os_str(),
+            OsStr::new("-c"),
+            OsStr::new("safe.bareRepository=all"),
+            OsStr::new("rev-parse"),
+            OsStr::new("--git-dir"),
+        ],
+    )?;
+    if !trust_output.success {
+        return Ok(None);
+    }
+
     let config_output = runner.run_git_output(
         repo_path,
         GitRunMode::Read,
@@ -221,22 +238,14 @@ fn resolve_primary_checkout_override(
         ],
     )?;
 
-    let raw_worktree = if config_output.success {
-        config_output
-            .stdout
-            .strip_suffix(b"\0")
-            .unwrap_or(&config_output.stdout)
-    } else if config_output.exit_code == Some(1) {
+    if !config_output.success {
         return Ok(None);
-    } else {
-        return Err(CommandError::from_git_failure(
-            config_output.command,
-            config_output.exit_code,
-            &config_output.stdout,
-            &config_output.stderr,
-            FailureClass::Other,
-        ));
-    };
+    }
+
+    let raw_worktree = config_output
+        .stdout
+        .strip_suffix(b"\0")
+        .unwrap_or(&config_output.stdout);
 
     if raw_worktree.is_empty() {
         return Ok(None);

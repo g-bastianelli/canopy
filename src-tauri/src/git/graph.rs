@@ -1059,15 +1059,24 @@ mod tests {
             .shell_env()
             .executable(ExecutableKind::Git)
             .expect("real git");
+        let quoted_real_git = {
+            use std::os::unix::ffi::OsStrExt;
+            let mut out = Vec::from(b"'");
+            for &byte in real_git.as_os_str().as_bytes() {
+                if byte == b'\'' {
+                    out.extend_from_slice(b"'\\''");
+                } else {
+                    out.push(byte);
+                }
+            }
+            out.push(b'\'');
+            out
+        };
+        let mut wrapper_bytes = Vec::from(b"#!/bin/sh\nexec ");
+        wrapper_bytes.extend_from_slice(&quoted_real_git);
+        wrapper_bytes.extend_from_slice(b" -c safe.bareRepository=explicit \"$@\"\n");
         let wrapper_git = temp.path().join("git-explicit");
-        fs::write(
-            &wrapper_git,
-            format!(
-                "#!/bin/sh\nexec \"{}\" -c safe.bareRepository=explicit \"$@\"\n",
-                real_git.display()
-            ),
-        )
-        .expect("write wrapper");
+        fs::write(&wrapper_git, wrapper_bytes).expect("write wrapper");
         let mut perms = fs::metadata(&wrapper_git).expect("stat").permissions();
         perms.set_mode(0o755);
         fs::set_permissions(&wrapper_git, perms).expect("chmod");
@@ -1087,6 +1096,40 @@ mod tests {
             explicit_snapshot.worktrees[0].path.as_deref(),
             Some(canonical_sep.to_string_lossy().as_ref())
         );
+    }
+
+    #[test]
+    fn stale_relative_core_worktree_leaves_primary_unresolved() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let checkout_dir = temp.path().join("checkout");
+        let meta_dir = temp.path().join("meta.git");
+        fs::create_dir_all(&checkout_dir).expect("create checkout dir");
+        git_run(
+            &runner,
+            &checkout_dir,
+            [
+                "init",
+                "-b",
+                "main",
+                "--separate-git-dir",
+                &meta_dir.to_string_lossy(),
+            ],
+        );
+        let c1 = commit_file(&runner, &checkout_dir, "a.txt", "1\n", "c1");
+        let linked_dir = temp.path().join("linked");
+        add_detached_worktree(&runner, &checkout_dir, &linked_dir, &c1);
+
+        git_run(
+            &runner,
+            &checkout_dir,
+            ["config", "core.worktree", "../missing-dir"],
+        );
+
+        let snapshot = read_graph_snapshot(&runner, &linked_dir, None)
+            .expect("stale relative core.worktree must not abort linked snapshot");
+        assert_eq!(snapshot.worktrees[0].path, None);
+        assert_eq!(snapshot.history.commits.len(), 1);
     }
 
     #[test]
