@@ -982,11 +982,7 @@ printf 'trailing noise\\n'
             "#!/bin/sh\nwhile true; do printf 'spamming stdout line\\n'; done\n",
         );
         let started = Instant::now();
-        let env = ShellEnv::detect_with_shell(
-            &noisy_shell,
-            Some(OsString::from("/usr/bin")),
-            Duration::from_millis(80),
-        );
+        let env = ShellEnv::detect_with_shell(&noisy_shell, None, Duration::from_millis(80));
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "continuous output should still respect probe timeout (elapsed: {:?})",
