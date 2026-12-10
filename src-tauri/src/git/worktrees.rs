@@ -332,12 +332,40 @@ enum ConfigProbe {
     Failed(CommandError),
 }
 
-fn usable_ceiling_dir(common_dir: &Path) -> Option<&Path> {
-    // Git splits `GIT_CEILING_DIRECTORIES` on `:`, so skip bounded discovery if
-    // the parent directory contains `:` and cannot be represented safely.
-    common_dir
-        .parent()
-        .filter(|parent| !parent.as_os_str().as_bytes().contains(&b':'))
+enum PrimaryDiscoveryCeiling<'a> {
+    Bounded(&'a Path),
+    Unbounded,
+    Skip,
+}
+
+fn primary_discovery_ceiling<'a>(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    common_dir: &'a Path,
+) -> Result<PrimaryDiscoveryCeiling<'a>, CommandError> {
+    if let Some(parent) = common_dir.parent()
+        && !parent.as_os_str().as_bytes().contains(&b':')
+    {
+        return Ok(PrimaryDiscoveryCeiling::Bounded(parent));
+    }
+    // Git splits `GIT_CEILING_DIRECTORIES` on `:`. When `common_dir.parent()`
+    // contains `:`, check whether Git recognizes `common_dir` itself as a valid
+    // gitdir (without reading config or climbing); if so, discovery stops at
+    // `common_dir` and cannot climb into enclosing repositories.
+    let output = runner.run_git_output(
+        repo_path,
+        GitRunMode::Read,
+        [
+            OsStr::new("rev-parse"),
+            OsStr::new("--resolve-git-dir"),
+            common_dir.as_os_str(),
+        ],
+    )?;
+    Ok(if output.success {
+        PrimaryDiscoveryCeiling::Unbounded
+    } else {
+        PrimaryDiscoveryCeiling::Skip
+    })
 }
 
 fn resolve_fallback_probe_failure(
@@ -346,12 +374,14 @@ fn resolve_fallback_probe_failure(
     common_dir: &Path,
     err: CommandError,
 ) -> Result<Option<Vec<u8>>, CommandError> {
-    let Some(ceiling) = usable_ceiling_dir(common_dir) else {
-        return Ok(None);
+    let ceiling = match primary_discovery_ceiling(runner, repo_path, common_dir)? {
+        PrimaryDiscoveryCeiling::Bounded(parent) => Some(parent),
+        PrimaryDiscoveryCeiling::Unbounded => None,
+        PrimaryDiscoveryCeiling::Skip => return Ok(None),
     };
     let output = runner.run_git_config_probe(
         repo_path,
-        Some(ceiling),
+        ceiling,
         [
             OsStr::new("-C"),
             common_dir.as_os_str(),
@@ -405,12 +435,14 @@ fn read_primary_scoped_worktree(
     // `config.worktree` and `includeIf.gitdir` match primary Git behavior, while
     // `--work-tree <common_dir>` avoids chdir failures on stale `core.worktree`
     // and `-C <common_dir>` preserves Git's ownership checks.
-    let Some(ceiling) = usable_ceiling_dir(common_dir) else {
-        return Ok(None);
+    let ceiling = match primary_discovery_ceiling(runner, repo_path, common_dir)? {
+        PrimaryDiscoveryCeiling::Bounded(parent) => Some(parent),
+        PrimaryDiscoveryCeiling::Unbounded => None,
+        PrimaryDiscoveryCeiling::Skip => return Ok(None),
     };
     let output = runner.run_git_config_probe(
         repo_path,
-        Some(ceiling),
+        ceiling,
         [
             OsStr::new("-C"),
             common_dir.as_os_str(),

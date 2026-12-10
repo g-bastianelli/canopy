@@ -1940,10 +1940,7 @@ mod tests {
         fs::write(&primary_broken, "[broken section\n").expect("write primary broken cfg");
         fs::write(
             meta_dir.join("config.worktree"),
-            format!(
-                "[includeIf \"onbranch:main\"]\n\tpath = {}\n",
-                primary_broken.display()
-            ),
+            format!("[include]\n\tpath = {}\n", primary_broken.display()),
         )
         .expect("write primary config.worktree");
         fs::rename(meta_dir.join("HEAD"), meta_dir.join("HEAD.saved"))
@@ -1961,6 +1958,92 @@ mod tests {
             .expect("colon ceiling parent must skip discovery probe without climbing");
         assert_eq!(snapshot.history.commits.len(), 1);
         assert_eq!(snapshot.worktrees[0].path, None);
+    }
+
+    #[test]
+    fn colon_parent_valid_gitdir_keeps_hasconfig_and_trusted_shim_errors() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let colon_parent = temp.path().join("dir:colon");
+        fs::create_dir_all(&colon_parent).expect("create colon parent");
+        let checkout_dir = temp.path().join("checkout");
+        let meta_dir = colon_parent.join("meta.git");
+        fs::create_dir_all(&checkout_dir).expect("create checkout dir");
+        git_run(
+            &runner,
+            &checkout_dir,
+            [
+                "init",
+                "-b",
+                "main",
+                "--separate-git-dir",
+                &meta_dir.to_string_lossy(),
+            ],
+        );
+        let canonical_checkout = fs::canonicalize(&checkout_dir).expect("canonical checkout");
+        let c1 = commit_file(&runner, &checkout_dir, "a.txt", "1\n", "c1");
+        let linked_dir = temp.path().join("linked");
+        add_detached_worktree(&runner, &checkout_dir, &linked_dir, &c1);
+
+        git_run(
+            &runner,
+            &checkout_dir,
+            ["config", "extensions.worktreeConfig", "true"],
+        );
+        git_run(
+            &runner,
+            &checkout_dir,
+            [
+                "config",
+                "remote.origin.url",
+                "https://example.com/team/repo.git",
+            ],
+        );
+
+        let primary_cfg = temp.path().join("primary.cfg");
+        fs::write(
+            &primary_cfg,
+            format!("[core]\n\tworktree = {}\n", canonical_checkout.display()),
+        )
+        .expect("write primary cfg");
+        fs::write(
+            meta_dir.join("config.worktree"),
+            format!(
+                "[includeIf \"hasconfig:remote.*.url:https://example.com/**\"]\n\tpath = {}\n",
+                primary_cfg.display()
+            ),
+        )
+        .expect("write hasconfig worktree include");
+
+        let snapshot = read_graph_snapshot(&runner, &linked_dir, None)
+            .expect("valid colon gitdir must preserve Stage 1 hasconfig includes");
+        assert_eq!(
+            snapshot.worktrees[0].path,
+            Some(canonical_checkout.to_string_lossy().into_owned())
+        );
+
+        let primary_broken = temp.path().join("primary-broken.cfg");
+        fs::write(&primary_broken, "[broken section\n").expect("write primary broken cfg");
+        fs::write(
+            meta_dir.join("config.worktree"),
+            format!("[include]\n\tpath = {}\n", primary_broken.display()),
+        )
+        .expect("write broken primary config.worktree");
+
+        let alt_cfg = temp.path().join("alt.cfg");
+        fs::write(&alt_cfg, "").expect("write empty GIT_CONFIG");
+        let shim_runner = runner_with_git_env_wrapper(
+            temp.path(),
+            &runner,
+            "git-colon-valid-shim",
+            &[("GIT_CONFIG", &alt_cfg)],
+        );
+        let err = read_graph_snapshot(&shim_runner, &linked_dir, None)
+            .expect_err("valid colon gitdir must still surface trusted primary errors under shim");
+        assert!(
+            err.output.contains("primary-broken.cfg"),
+            "unexpected error: {err:?}"
+        );
     }
 
     #[test]
