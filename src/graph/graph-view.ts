@@ -53,6 +53,8 @@ function applyRowSelection(
 		...model,
 		selectedRowId: selection.rowId,
 		openOverflowRowId: null,
+		hoverOverflowRowId: null,
+		suppressedHoverOverflowRowId: null,
 		scrollTop: selection.scrollTop,
 		keyboardScrollRevision: scrollChanged
 			? model.keyboardScrollRevision + 1
@@ -99,6 +101,9 @@ export const GraphViewNoDeps = Html.component({
 	},
 	update: {
 		RequestedReload: ($) => {
+			if ($.model.phase === "loading") {
+				return $.model;
+			}
 			const generation = $.model.requestGeneration + 1;
 			return $.evolve({
 				phase: "loading",
@@ -107,6 +112,8 @@ export const GraphViewNoDeps = Html.component({
 				nextPageError: null,
 				blockedNextPageOffset: null,
 				openOverflowRowId: null,
+				hoverOverflowRowId: null,
+				suppressedHoverOverflowRowId: null,
 				requestGeneration: generation,
 			}).run(
 				LoadGraphSnapshot.make({
@@ -151,7 +158,12 @@ export const GraphViewNoDeps = Html.component({
 				: planned.model;
 		},
 		ClickedRow: ($, { rowId }) =>
-			$.evolve({ selectedRowId: rowId, openOverflowRowId: null }),
+			$.evolve({
+				selectedRowId: rowId,
+				openOverflowRowId: null,
+				hoverOverflowRowId: null,
+				suppressedHoverOverflowRowId: null,
+			}),
 		ClearedSelection: ($) => $.evolve({ selectedRowId: null }),
 		SelectedParentCommit: ($, { hash }) => {
 			if ($.model.data === null) {
@@ -176,17 +188,52 @@ export const GraphViewNoDeps = Html.component({
 				: $.set(applied.model).run(applied.focusCmd);
 		},
 		ClickedWorktree: ($, { worktree }) =>
-			$.evolve({ openOverflowRowId: null }).emit(
+			$.evolve({
+				openOverflowRowId: null,
+				hoverOverflowRowId: null,
+				suppressedHoverOverflowRowId: null,
+			}).emit(
 				GraphViewEvents.WorktreeActivated({
 					repositoryId: $.props.repositoryId,
 					worktree,
 				}),
 			),
-		ToggledOverflow: ($, { rowId }) =>
+		ToggledOverflow: ($, { rowId }) => {
+			if ($.model.openOverflowRowId === rowId) {
+				return $.evolve({
+					openOverflowRowId: null,
+					hoverOverflowRowId: null,
+					suppressedHoverOverflowRowId:
+						$.model.hoverOverflowRowId === rowId ? rowId : null,
+				});
+			}
+			return $.evolve({
+				openOverflowRowId: rowId,
+				hoverOverflowRowId: $.model.hoverOverflowRowId === rowId ? rowId : null,
+				suppressedHoverOverflowRowId: null,
+			});
+		},
+		EnteredOverflow: ($, { rowId }) =>
+			$.model.suppressedHoverOverflowRowId === rowId
+				? $.model
+				: $.evolve({ hoverOverflowRowId: rowId }),
+		LeftOverflow: ($, { rowId }) =>
 			$.evolve({
-				openOverflowRowId: $.model.openOverflowRowId === rowId ? null : rowId,
+				hoverOverflowRowId:
+					$.model.hoverOverflowRowId === rowId
+						? null
+						: $.model.hoverOverflowRowId,
+				suppressedHoverOverflowRowId:
+					$.model.suppressedHoverOverflowRowId === rowId
+						? null
+						: $.model.suppressedHoverOverflowRowId,
 			}),
-		ClosedOverflow: ($) => $.evolve({ openOverflowRowId: null }),
+		ClosedOverflow: ($) =>
+			$.evolve({
+				openOverflowRowId: null,
+				hoverOverflowRowId: null,
+				suppressedHoverOverflowRowId: $.model.hoverOverflowRowId,
+			}),
 		PressedRowNav: ($, { direction }) => {
 			if ($.model.data === null) {
 				return $.model;
@@ -257,18 +304,21 @@ export const GraphViewNoDeps = Html.component({
 		},
 		DismissedNextPageError: ($) => $.evolve({ nextPageError: null }),
 	},
-	subscriptions: ({ model }) => [
-		(model.openOverflowRowId !== null || model.selectedRowId !== null) &&
-			HtmlSubscription.shortcuts([
-				{
-					key: "Escape",
-					message:
-						model.openOverflowRowId !== null
+	subscriptions: ({ model }) => {
+		const hasVisibleOverflow =
+			model.openOverflowRowId !== null || model.hoverOverflowRowId !== null;
+		return [
+			(hasVisibleOverflow || model.selectedRowId !== null) &&
+				HtmlSubscription.shortcuts([
+					{
+						key: "Escape",
+						message: hasVisibleOverflow
 							? GraphViewMessage.ClosedOverflow()
 							: GraphViewMessage.ClearedSelection(),
-				},
-			]),
-	],
+					},
+				]),
+		];
+	},
 	view: (h, model) =>
 		renderGraphView(
 			h,

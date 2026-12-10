@@ -102,45 +102,76 @@ export function changedFileKey(file: ChangedFile): string {
 }
 
 function isStructuredBodyLine(line: string): boolean {
+	const trimmed = line.trim();
 	return (
-		line.trim().length === 0 ||
+		trimmed.length === 0 ||
 		/^\s/u.test(line) ||
 		line.startsWith(">") ||
+		line.startsWith("#") ||
+		line.startsWith("|") ||
+		/^([-*=])\1{2,}$/u.test(trimmed) ||
 		/^([-*+]|\d+[.)])\s/u.test(line) ||
 		/^[A-Za-z0-9-]+:\s/u.test(line)
 	);
 }
 
+function matchFenceDelimiter(
+	line: string,
+): { readonly char: "`" | "~"; readonly length: number } | null {
+	const match = /^(`{3,}|~{3,})/u.exec(line.trimStart());
+	if (match?.[1] === undefined) {
+		return null;
+	}
+	const token = match[1];
+	return {
+		char: token[0] === "~" ? "~" : "`",
+		length: token.length,
+	};
+}
+
 /**
  * Reflows 72-column hard-wrapped git prose paragraphs while preserving blank
- * lines, lists, quotes, indented code, fenced blocks, and commit trailers.
+ * lines, short intentional breaks, lists, quotes, headings, indented code,
+ * fenced blocks (``` or ~~~), and commit trailers.
  */
 export function reflowCommitBody(raw: string): string {
 	const lines = raw.split("\n");
 	const output: Array<string> = [];
-	let inFence = false;
-	let previousWasProse = false;
+	let activeFence: {
+		readonly char: "`" | "~";
+		readonly length: number;
+	} | null = null;
+	let previousRawLineLength = 0;
 
 	for (const line of lines) {
-		if (line.trimStart().startsWith("```")) {
-			inFence = !inFence;
+		const fence = matchFenceDelimiter(line);
+		if (fence !== null) {
+			if (activeFence === null) {
+				activeFence = fence;
+			} else if (
+				fence.char === activeFence.char &&
+				fence.length >= activeFence.length &&
+				line.trimStart().slice(fence.length).trim().length === 0
+			) {
+				activeFence = null;
+			}
 			output.push(line);
-			previousWasProse = false;
+			previousRawLineLength = 0;
 			continue;
 		}
-		if (inFence || isStructuredBodyLine(line)) {
+		if (activeFence !== null || isStructuredBodyLine(line)) {
 			output.push(line);
-			previousWasProse = false;
+			previousRawLineLength = 0;
 			continue;
 		}
 		const trimmed = line.trim();
 		const lastLine = output.at(-1);
-		if (previousWasProse && lastLine !== undefined) {
+		if (previousRawLineLength >= 48 && lastLine !== undefined) {
 			output[output.length - 1] = `${lastLine} ${trimmed}`;
 		} else {
 			output.push(trimmed);
 		}
-		previousWasProse = true;
+		previousRawLineLength = trimmed.length;
 	}
 
 	return output.join("\n");

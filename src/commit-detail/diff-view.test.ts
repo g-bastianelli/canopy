@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FileDiff } from "../ipc/bindings";
 import {
+	computeDiffGutterWidth,
 	computeDiffVisibleRange,
 	DIFF_ROW_HEIGHT,
 	describeFileStatus,
@@ -94,5 +95,59 @@ describe("diff-view helpers", () => {
 			endIndex: 0,
 			totalHeight: 0,
 		});
+	});
+
+	it("sizes diff gutters in character units for 5-digit line numbers", () => {
+		const smallRows = flattenDiffRows({
+			path: "src/small.ts",
+			oldPath: null,
+			status: "modified",
+			isBinary: false,
+			additions: 1,
+			deletions: 0,
+			oldMode: null,
+			newMode: null,
+			isTruncated: false,
+			hunks: [
+				{
+					header: "@@ -1,1 +1,2 @@",
+					oldStart: 1,
+					oldCount: 1,
+					newStart: 1,
+					newCount: 2,
+					lines: [
+						{ kind: "context", oldLine: 1, newLine: 1, text: "a" },
+						{ kind: "addition", oldLine: null, newLine: 2, text: "b" },
+					],
+				},
+			],
+		});
+		const largeRows = flattenDiffRows({
+			path: "src/large.ts",
+			oldPath: null,
+			status: "modified",
+			isBinary: false,
+			additions: 1,
+			deletions: 0,
+			oldMode: null,
+			newMode: null,
+			isTruncated: false,
+			hunks: [
+				{
+					header: "@@ -10499,1 +10499,2 @@",
+					oldStart: 10_499,
+					oldCount: 1,
+					newStart: 10_499,
+					newCount: 2,
+					lines: [
+						{ kind: "context", oldLine: 10_499, newLine: 10_499, text: "a" },
+						{ kind: "addition", oldLine: null, newLine: 10_500, text: "b" },
+					],
+				},
+			],
+		});
+
+		expect(computeDiffGutterWidth(smallRows)).toBe("34px");
+		expect(computeDiffGutterWidth(largeRows)).toBe("6.5ch");
 	});
 });

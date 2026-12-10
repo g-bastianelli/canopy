@@ -166,10 +166,19 @@ describe("CommitDetail model helpers", () => {
 		expect(formatCommitDateFull(8_640_000_000_001)).toBe("Unknown date");
 	});
 
-	it("reflows 72-column wrapped prose paragraphs while preserving lists, fences, and trailers", () => {
+	it("reflows 72-column wrapped prose paragraphs while preserving fences, short breaks, lists, and trailers", () => {
 		const raw = [
-			"First line of a wrapped",
-			"commit body paragraph.",
+			"This first paragraph line reaches the git wrap limit",
+			"around column fifty so it reflows cleanly.",
+			"Follow-up short line stays separate.",
+			"",
+			"make clean",
+			"make test",
+			"",
+			"~~~sh",
+			"make clean",
+			"make test",
+			"~~~",
 			"",
 			"- item one",
 			"- item two",
@@ -187,7 +196,16 @@ describe("CommitDetail model helpers", () => {
 
 		expect(reflowCommitBody(raw)).toBe(
 			[
-				"First line of a wrapped commit body paragraph.",
+				"This first paragraph line reaches the git wrap limit around column fifty so it reflows cleanly.",
+				"Follow-up short line stays separate.",
+				"",
+				"make clean",
+				"make test",
+				"",
+				"~~~sh",
+				"make clean",
+				"make test",
+				"~~~",
 				"",
 				"- item one",
 				"- item two",

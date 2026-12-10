@@ -223,8 +223,13 @@ export function renderRefsCell(
 							...(options.openUpward ? ["ref-overflow-up"] : []),
 							...(options.isOverflowOpen ? ["ref-overflow-open"] : []),
 						)
-						.on("keydown", ({ key }) =>
-							key === "Escape" ? GraphViewMessage.ClosedOverflow() : undefined,
+						.on(
+							"pointerenter",
+							GraphViewMessage.EnteredOverflow({ rowId: options.rowId }),
+						)
+						.on(
+							"pointerleave",
+							GraphViewMessage.LeftOverflow({ rowId: options.rowId }),
 						)
 						.children(
 							h.button

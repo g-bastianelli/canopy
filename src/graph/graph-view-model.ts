@@ -65,6 +65,8 @@ export const GraphViewModel = Schema.Struct({
 	loadingNextPage: Schema.Boolean,
 	selectedRowId: Schema.NullOr(Schema.String),
 	openOverflowRowId: Schema.NullOr(Schema.String),
+	hoverOverflowRowId: Schema.NullOr(Schema.String),
+	suppressedHoverOverflowRowId: Schema.NullOr(Schema.String),
 	scrollTop: Schema.Finite,
 	keyboardScrollRevision: Schema.Finite,
 	viewportHeight: Schema.Finite,
@@ -90,6 +92,8 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 	SelectedParentCommit: { hash: Schema.String },
 	ClickedWorktree: { worktree: WorktreeActivation },
 	ToggledOverflow: { rowId: Schema.String },
+	EnteredOverflow: { rowId: Schema.String },
+	LeftOverflow: { rowId: Schema.String },
 	ClosedOverflow: {},
 	PressedRowNav: { direction: RowNavDirection },
 	SucceededLoadNextPage: {
@@ -115,6 +119,8 @@ export function createInitialGraphModel(): GraphViewModel {
 		loadingNextPage: false,
 		selectedRowId: null,
 		openOverflowRowId: null,
+		hoverOverflowRowId: null,
+		suppressedHoverOverflowRowId: null,
 		scrollTop: 0,
 		keyboardScrollRevision: 0,
 		viewportHeight: DEFAULT_VIEWPORT_HEIGHT,
@@ -164,6 +170,12 @@ export function applySnapshotLoaded(
 			layout.rows.some((row) => row.id === model.openOverflowRowId)
 				? model.openOverflowRowId
 				: null,
+		hoverOverflowRowId:
+			model.hoverOverflowRowId !== null &&
+			layout.rows.some((row) => row.id === model.hoverOverflowRowId)
+				? model.hoverOverflowRowId
+				: null,
+		suppressedHoverOverflowRowId: null,
 	};
 }
 

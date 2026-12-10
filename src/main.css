@@ -871,7 +871,6 @@ body {
 	padding-bottom: 4px;
 }
 
-.ref-overflow:hover .ref-overflow-popover,
 .ref-overflow-open .ref-overflow-popover {
 	display: block;
 }
@@ -1286,6 +1285,11 @@ body {
 	flex: none;
 	flex-direction: column;
 	min-width: 0;
+}
+
+.commit-detail-panel-with-diff .commit-detail-summary-pane {
+	max-height: 55%;
+	overflow-y: auto;
 }
 
 .commit-detail-meta-section {
@@ -1793,6 +1797,7 @@ body {
 	display: inline-block;
 	flex: none;
 	box-sizing: border-box;
+	min-width: 34px;
 	width: 34px;
 	padding-right: 6px;
 	color: var(--color-text-muted);
@@ -1871,6 +1876,7 @@ body {
 	.commit-detail-panel-with-diff .commit-detail-summary-pane {
 		flex: none;
 		width: 330px;
+		max-height: none;
 		min-height: 0;
 		overflow-y: auto;
 		border-right: 1px solid var(--color-border-subtle);

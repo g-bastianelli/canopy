@@ -178,10 +178,31 @@ function lineRowClass(kind: DiffLineKind): string {
 	}
 }
 
+export function computeDiffGutterWidth(rows: ReadonlyArray<DiffRow>): string {
+	let maxLine = 0;
+	for (const row of rows) {
+		if (row.kind !== "line") {
+			continue;
+		}
+		if (row.line.oldLine !== null && row.line.oldLine > maxLine) {
+			maxLine = row.line.oldLine;
+		}
+		if (row.line.newLine !== null && row.line.newLine > maxLine) {
+			maxLine = row.line.newLine;
+		}
+	}
+	if (maxLine < 1000) {
+		return "34px";
+	}
+	const digits = String(maxLine).length;
+	return `${digits + 1.5}ch`;
+}
+
 function renderDiffRow<Msg>(
 	h: Html.H<Msg>,
 	row: DiffRow,
 	rowIndex: number,
+	gutterWidth: string,
 ): View.Content<Msg> {
 	const topStyle = `${rowIndex * DIFF_ROW_HEIGHT}px`;
 	if (row.kind === "hunkHeader") {
@@ -208,10 +229,12 @@ function renderDiffRow<Msg>(
 		.children(
 			h.span
 				.class("diff-gutter", "diff-gutter-old")
+				.style({ width: gutterWidth })
 				.attrs({ "aria-hidden": "true" })
 				.children(oldNumber),
 			h.span
 				.class("diff-gutter", "diff-gutter-new")
+				.style({ width: gutterWidth })
 				.attrs({ "aria-hidden": "true" })
 				.children(newNumber),
 			h.span
@@ -275,6 +298,7 @@ export function renderDiffView<Msg>(
 		diff.newMode !== null &&
 		diff.oldMode !== diff.newMode;
 	const range = computeDiffVisibleRange(rows.length, scrollTop, viewportHeight);
+	const gutterWidth = computeDiffGutterWidth(rows);
 
 	return h.section
 		.class("diff-viewer")
@@ -332,7 +356,12 @@ export function renderDiffView<Msg>(
 										rows
 											.slice(range.startIndex, range.endIndex)
 											.map((row, index) =>
-												renderDiffRow(h, row, range.startIndex + index),
+												renderDiffRow(
+													h,
+													row,
+													range.startIndex + index,
+													gutterWidth,
+												),
 											),
 									),
 							),

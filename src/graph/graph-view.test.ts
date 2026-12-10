@@ -401,6 +401,8 @@ describe("GraphView HtmlScene", () => {
 							generation: 2,
 						}),
 					)
+					.expect(HtmlLocator.role("button", { name: /Refreshing/u }))
+					.toBeDisabled()
 					.resolve(
 						LoadGraphSnapshot,
 						GraphViewMessage.SucceededLoadSnapshot({
@@ -814,10 +816,8 @@ describe("GraphView HtmlScene", () => {
 					.expectNone()
 					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
 					.toHaveAttribute("aria-expanded", "true")
-					.keydown(
-						HtmlLocator.role("button", { name: "1 more refs" }),
-						"Escape",
-					)
+					.fireDocument("keydown", { key: "Escape" })
+					.expectDefaultPrevented()
 					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
 					.toHaveAttribute("aria-expanded", "false")
 					.click(HtmlLocator.role("button", { name: "1 more refs" }))
@@ -921,17 +921,43 @@ describe("GraphView HtmlScene", () => {
 					.expectDefaultPrevented()
 					.expect(Locator.attr("data-commit-hash", commits[0]!.hash))
 					.toHaveAttribute("aria-selected", "true")
-					// Open overflow popover, then dismiss via Escape before closing detail panel.
+					// Open overflow popover, then verify no duplicate element keydown steals Escape and document Escape keeps selection.
 					.click(HtmlLocator.role("button", { name: "1 more refs" }))
 					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
 					.toHaveAttribute("aria-expanded", "true")
+					.keydown(
+						HtmlLocator.role("button", { name: "1 more refs" }),
+						"Escape",
+					)
+					.expectIgnored()
 					.fireDocument("keydown", { key: "Escape" })
 					.expectDefaultPrevented()
 					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
 					.toHaveAttribute("aria-expanded", "false")
 					.expect(Locator.attr("data-commit-hash", commits[0]!.hash))
 					.toHaveAttribute("aria-selected", "true")
-					// Second Escape clears commit selection and closes detail panel.
+					// Keyboard-closed popover still opens on pointer hover.
+					.fire(Locator.className("ref-overflow"), "pointerenter")
+					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
+					.toHaveAttribute("aria-expanded", "true")
+					// Escape dismisses hover popover without closing commit detail underneath, until pointerleave.
+					.fireDocument("keydown", { key: "Escape" })
+					.expectDefaultPrevented()
+					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
+					.toHaveAttribute("aria-expanded", "false")
+					.expect(Locator.attr("data-commit-hash", commits[0]!.hash))
+					.toHaveAttribute("aria-selected", "true")
+					.fire(Locator.className("ref-overflow"), "pointerenter")
+					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
+					.toHaveAttribute("aria-expanded", "false")
+					.fire(Locator.className("ref-overflow"), "pointerleave")
+					.fire(Locator.className("ref-overflow"), "pointerenter")
+					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
+					.toHaveAttribute("aria-expanded", "true")
+					.fire(Locator.className("ref-overflow"), "pointerleave")
+					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
+					.toHaveAttribute("aria-expanded", "false")
+					// Next Escape clears commit selection and closes detail panel.
 					.fireDocument("keydown", { key: "Escape" })
 					.expectDefaultPrevented()
 					.expect(Locator.attr("data-commit-hash", commits[0]!.hash))

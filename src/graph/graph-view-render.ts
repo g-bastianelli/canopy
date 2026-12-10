@@ -36,6 +36,7 @@ function renderEmptyRepository(
 	h: Html.H<GraphViewMessage>,
 	repositoryName: string,
 	head: HeadState,
+	isLoading: boolean,
 ): View.Content<GraphViewMessage> {
 	const branchHint =
 		head.kind === "unborn"
@@ -50,8 +51,10 @@ function renderEmptyRepository(
 			h.button
 				.attr("type", "button")
 				.class("shell-button", "shell-button-secondary")
+				.disabled(isLoading)
+				.attrs(isLoading ? { "aria-busy": "true" } : {})
 				.on("click", GraphViewMessage.RequestedReload())
-				.children("Refresh"),
+				.children(isLoading ? "Refreshing\u2026" : "Refresh"),
 		);
 }
 
@@ -90,7 +93,12 @@ export function renderGraphView(
 	}
 
 	if (data.rows.length === 0) {
-		return renderEmptyRepository(h, repositoryName, data.head);
+		return renderEmptyRepository(
+			h,
+			repositoryName,
+			data.head,
+			model.phase === "loading",
+		);
 	}
 
 	const graphColumnWidth = computeGraphColumnWidth(data.maxLanes);
@@ -186,7 +194,7 @@ export function renderGraphView(
 										worktrees,
 										graphColumnWidth,
 										model.selectedRowId,
-										model.openOverflowRowId,
+										model.openOverflowRowId ?? model.hoverOverflowRowId,
 										hasAnySelection,
 										openUpward,
 									);
