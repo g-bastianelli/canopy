@@ -994,6 +994,102 @@ mod tests {
     }
 
     #[test]
+    fn linked_worktree_ignores_primary_only_include_if_and_honors_safe_bare_explicit() {
+        use crate::shell_env::{PathSource, ResolvedExecutables, ShellEnv};
+        use std::os::unix::fs::PermissionsExt;
+
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+
+        // 1. Standard primary + linked worktree where primary has a malformed `includeIf.gitdir:<meta>`.
+        let primary_dir = temp.path().join("primary");
+        init_empty_repo(&runner, &primary_dir);
+        let c1 = commit_file(&runner, &primary_dir, "a.txt", "1\n", "c1");
+        let linked_dir = temp.path().join("linked");
+        add_detached_worktree(&runner, &primary_dir, &linked_dir, &c1);
+
+        let canonical_primary = fs::canonicalize(&primary_dir).expect("canonical primary");
+        let primary_git_dir = fs::canonicalize(primary_dir.join(".git")).expect("primary git dir");
+        let bad_cfg = temp.path().join("primary-only-bad.cfg");
+        fs::write(&bad_cfg, "[broken section\n").expect("write malformed cfg");
+        git_run(
+            &runner,
+            &primary_dir,
+            [
+                "config",
+                &format!("includeIf.gitdir:{}.path", primary_git_dir.display()),
+                &bad_cfg.to_string_lossy(),
+            ],
+        );
+
+        let linked_snapshot = read_graph_snapshot(&runner, &linked_dir, None)
+            .expect("linked worktree must not read primary-only includeIf");
+        assert_eq!(linked_snapshot.worktrees.len(), 2);
+        assert_eq!(
+            linked_snapshot.worktrees[0].path.as_deref(),
+            Some(canonical_primary.to_string_lossy().as_ref())
+        );
+
+        // 2. `safe.bareRepository=explicit` with `--separate-git-dir` + `core.worktree` read from linked.
+        let sep_checkout = temp.path().join("sep-checkout");
+        let sep_meta = temp.path().join("sep-meta.git");
+        fs::create_dir_all(&sep_checkout).expect("create sep checkout");
+        git_run(
+            &runner,
+            &sep_checkout,
+            [
+                "init",
+                "-b",
+                "main",
+                "--separate-git-dir",
+                &sep_meta.to_string_lossy(),
+            ],
+        );
+        let c2 = commit_file(&runner, &sep_checkout, "a.txt", "1\n", "c2");
+        let sep_linked = temp.path().join("sep-linked");
+        add_detached_worktree(&runner, &sep_checkout, &sep_linked, &c2);
+        let canonical_sep = fs::canonicalize(&sep_checkout).expect("canonical sep");
+        git_run(
+            &runner,
+            &sep_checkout,
+            ["config", "core.worktree", &canonical_sep.to_string_lossy()],
+        );
+
+        let real_git = runner
+            .shell_env()
+            .executable(ExecutableKind::Git)
+            .expect("real git");
+        let wrapper_git = temp.path().join("git-explicit");
+        fs::write(
+            &wrapper_git,
+            format!(
+                "#!/bin/sh\nexec \"{}\" -c safe.bareRepository=explicit \"$@\"\n",
+                real_git.display()
+            ),
+        )
+        .expect("write wrapper");
+        let mut perms = fs::metadata(&wrapper_git).expect("stat").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&wrapper_git, perms).expect("chmod");
+
+        let explicit_runner = ProcessRunner::new(Arc::new(ShellEnv::with_executables(
+            runner.shell_env().path().to_os_string(),
+            PathSource::LoginShell,
+            ResolvedExecutables {
+                git: Some(wrapper_git),
+                gh: None,
+                paradev: None,
+            },
+        )));
+        let explicit_snapshot = read_graph_snapshot(&explicit_runner, &sep_linked, None)
+            .expect("safe.bareRepository=explicit snapshot");
+        assert_eq!(
+            explicit_snapshot.worktrees[0].path.as_deref(),
+            Some(canonical_sep.to_string_lossy().as_ref())
+        );
+    }
+
+    #[test]
     fn paging_with_stash_namespace_collision_and_working_tree_path_conflict() {
         let runner = real_git_runner();
         let temp = TempDir::new().expect("temp dir");

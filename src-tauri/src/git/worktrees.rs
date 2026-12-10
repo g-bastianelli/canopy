@@ -136,22 +136,47 @@ pub(crate) fn read_worktrees(
     )?;
     let parsed = parse_worktree_list_porcelain_z(&output.stdout)?;
 
-    let git_dir = read_canonical_git_rev_parse_path(runner, repo_path, "--git-dir")?;
     let common_dir = read_canonical_git_rev_parse_path(runner, repo_path, "--git-common-dir")?;
     let canonical_repo = fs::canonicalize(repo_path).unwrap_or_else(|_| repo_path.to_path_buf());
-    let primary_checkout_override = resolve_primary_checkout_override(
-        runner,
-        repo_path,
-        &git_dir,
-        &common_dir,
-        &canonical_repo,
-    )?;
+    let canonical_entries: Vec<Option<PathBuf>> = parsed
+        .iter()
+        .map(|entry| {
+            (!entry.info.is_missing)
+                .then(|| fs::canonicalize(Path::new(OsStr::from_bytes(&entry.raw_path))).ok())
+                .flatten()
+        })
+        .collect();
+
+    let needs_primary_resolution =
+        parsed
+            .iter()
+            .zip(&canonical_entries)
+            .any(|(entry, canonical)| {
+                !entry.info.is_bare
+                    && !entry.info.is_missing
+                    && canonical.as_ref() == Some(&common_dir)
+            });
+
+    let primary_checkout_override = if needs_primary_resolution {
+        let git_dir = read_canonical_git_rev_parse_path(runner, repo_path, "--git-dir")?;
+        resolve_primary_checkout_override(
+            runner,
+            repo_path,
+            &git_dir,
+            &common_dir,
+            &canonical_repo,
+        )?
+    } else {
+        None
+    };
 
     Ok(parsed
         .into_iter()
-        .map(|entry| {
+        .zip(canonical_entries)
+        .map(|(entry, canonical_entry)| {
             resolve_worktree_entry(
                 entry,
+                canonical_entry.as_deref(),
                 repo_path,
                 &canonical_repo,
                 &common_dir,
@@ -187,7 +212,7 @@ fn resolve_primary_checkout_override(
         repo_path,
         GitRunMode::Read,
         [
-            OsStr::new("-C"),
+            OsStr::new("--git-dir"),
             common_dir.as_os_str(),
             OsStr::new("config"),
             OsStr::new("--null"),
@@ -262,6 +287,7 @@ fn read_optional_canonical_git_dir(
 
 fn resolve_worktree_entry(
     mut entry: ParsedWorktree,
+    canonical_entry: Option<&Path>,
     repo_path: &Path,
     canonical_repo: &Path,
     common_dir: &Path,
@@ -273,8 +299,7 @@ fn resolve_worktree_entry(
         return entry.info;
     }
 
-    let canonical_entry = fs::canonicalize(raw_path).ok();
-    if !entry.info.is_bare && canonical_entry.as_deref() == Some(common_dir) {
+    if !entry.info.is_bare && canonical_entry == Some(common_dir) {
         if let Some(primary) = primary_checkout_override {
             let primary_str = primary.to_string_lossy().into_owned();
             entry.info.name = display_name_for_path(primary, &primary_str);
@@ -287,8 +312,7 @@ fn resolve_worktree_entry(
         return entry.info;
     }
 
-    entry.info.is_current =
-        raw_path == repo_path || canonical_entry.as_deref() == Some(canonical_repo);
+    entry.info.is_current = raw_path == repo_path || canonical_entry == Some(canonical_repo);
     entry.info
 }
 
