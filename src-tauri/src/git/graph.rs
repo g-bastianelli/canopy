@@ -1654,7 +1654,12 @@ mod tests {
             Some(canonical_checkout.to_string_lossy().into_owned())
         );
 
-        // Trusted metadata with malformed primary include must still surface its error under GIT_CONFIG.
+        // Trusted metadata with symlink HEAD to packed ref and malformed primary include
+        // must still surface its error under GIT_CONFIG.
+        git_run(&runner, &linked_dir, ["pack-refs", "--all"]);
+        let head_path = meta_dir.join("HEAD");
+        fs::remove_file(&head_path).expect("remove regular HEAD");
+        std::os::unix::fs::symlink("refs/heads/main", &head_path).expect("symlink packed HEAD");
         git_run(
             &runner,
             &checkout_dir,
@@ -1676,6 +1681,81 @@ mod tests {
             err.output.contains("trusted-broken.cfg"),
             "unexpected error: {err:?}"
         );
+    }
+
+    #[test]
+    fn untrusted_primary_with_git_config_and_malformed_include_keeps_linked_usable() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let checkout_dir = temp.path().join("checkout");
+        let meta_dir = temp.path().join("meta.git");
+        fs::create_dir_all(&checkout_dir).expect("create checkout dir");
+        git_run(
+            &runner,
+            &checkout_dir,
+            [
+                "init",
+                "-b",
+                "main",
+                "--separate-git-dir",
+                &meta_dir.to_string_lossy(),
+            ],
+        );
+        commit_file(&runner, &checkout_dir, "a.txt", "1\n", "c1");
+        let linked_dir = temp.path().join("linked");
+        git_run(
+            &runner,
+            &checkout_dir,
+            [
+                "worktree",
+                "add",
+                "-b",
+                "feature",
+                &linked_dir.to_string_lossy(),
+            ],
+        );
+
+        git_run(
+            &runner,
+            &checkout_dir,
+            ["config", "extensions.worktreeConfig", "true"],
+        );
+        let broken_include = temp.path().join("untrusted-broken.cfg");
+        fs::write(&broken_include, "[broken section\n").expect("write broken include");
+        fs::write(
+            meta_dir.join("config.worktree"),
+            format!(
+                "[includeIf \"onbranch:main\"]\n\tpath = {}\n",
+                broken_include.display()
+            ),
+        )
+        .expect("write primary config.worktree");
+
+        let canonical_linked = fs::canonicalize(&linked_dir).expect("canonical linked");
+        let global_cfg = temp.path().join("global.cfg");
+        fs::write(
+            &global_cfg,
+            format!("[safe]\n\tdirectory = {}\n", canonical_linked.display()),
+        )
+        .expect("write linked-only safe.directory");
+        let alternate_cfg = temp.path().join("alternate.cfg");
+        fs::write(&alternate_cfg, "").expect("write empty GIT_CONFIG");
+        let wrapped_runner = runner_with_git_env_wrapper(
+            temp.path(),
+            &runner,
+            "git-untrusted-with-git-config",
+            &[
+                ("GIT_CONFIG", &alternate_cfg),
+                ("GIT_CONFIG_GLOBAL", &global_cfg),
+                ("GIT_CONFIG_NOSYSTEM", Path::new("1")),
+                ("GIT_TEST_ASSUME_DIFFERENT_OWNER", Path::new("1")),
+            ],
+        );
+
+        let snapshot = read_graph_snapshot(&wrapped_runner, &canonical_linked, None)
+            .expect("untrusted primary error under GIT_CONFIG must leave linked usable");
+        assert_eq!(snapshot.history.commits.len(), 1);
+        assert_eq!(snapshot.worktrees[0].path, None);
     }
 
     #[test]

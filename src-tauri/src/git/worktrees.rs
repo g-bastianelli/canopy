@@ -236,20 +236,20 @@ fn read_configured_primary_worktree(
 
     // Fallback when `common_dir` discovery is skipped (for example under
     // checkout-scoped `safe.directory` or missing primary `HEAD`) or when
-    // `GIT_CONFIG` hides `local` scope: query shared config files in
-    // `common_dir`'s primary context (`--git-dir` + `--work-tree`), reading
-    // `extensions.worktreeConfig` with `--no-includes` just as Git does.
-    // If `GIT_CONFIG` is not hiding `local` scope, Stage 1 already checked
-    // discoverable `common_dir` configs, so any failure here came from an
-    // undiscoverable `common_dir` and must leave the linked checkout usable.
+    // `GIT_CONFIG` hides `local` scope: validate any discoverable, trusted
+    // `common_dir` config first via `diff --no-index` (which ignores `GIT_CONFIG`
+    // and skips untrusted/undiscoverable metadata cleanly without parsing stderr),
+    // then query shared config files in `common_dir`'s primary context
+    // (`--git-dir` + `--work-tree`), reading `extensions.worktreeConfig` with
+    // `--no-includes`. Probe errors after this validation indicate untrusted or
+    // undiscoverable metadata and leave the primary path unresolved.
     let shared_config = common_dir.join("config");
     if !shared_config.is_file() {
         return Ok(None);
     }
 
-    let strict_config_errors =
-        !has_local_repo_scope(runner, repo_path)? && common_dir.join("HEAD").is_file();
-    let worktree_config_enabled = match probe_config_value_with_trust(
+    validate_discoverable_primary_config(runner, repo_path, common_dir)?;
+    let worktree_config_enabled = match read_git_config_probe(
         runner,
         repo_path,
         [
@@ -266,17 +266,16 @@ fn read_configured_primary_worktree(
             OsStr::new("--get"),
             OsStr::new("extensions.worktreeConfig"),
         ],
-        strict_config_errors,
     )? {
-        TrustedConfigProbe::Value(value) => value == b"true",
-        TrustedConfigProbe::Missing => false,
-        TrustedConfigProbe::UntrustedFailure => return Ok(None),
+        ConfigProbe::Value(value) => value == b"true",
+        ConfigProbe::Missing => false,
+        ConfigProbe::Failed => return Ok(None),
     };
 
     if worktree_config_enabled {
         let primary_worktree_config = common_dir.join("config.worktree");
         if primary_worktree_config.is_file() {
-            match probe_config_value_with_trust(
+            match read_git_config_probe(
                 runner,
                 repo_path,
                 [
@@ -292,16 +291,15 @@ fn read_configured_primary_worktree(
                     OsStr::new("--get"),
                     OsStr::new("core.worktree"),
                 ],
-                strict_config_errors,
             )? {
-                TrustedConfigProbe::Value(value) => return Ok(Some(value)),
-                TrustedConfigProbe::Missing => {}
-                TrustedConfigProbe::UntrustedFailure => return Ok(None),
+                ConfigProbe::Value(value) => return Ok(Some(value)),
+                ConfigProbe::Missing => {}
+                ConfigProbe::Failed => return Ok(None),
             }
         }
     }
 
-    match probe_config_value_with_trust(
+    match read_git_config_probe(
         runner,
         repo_path,
         [
@@ -317,67 +315,42 @@ fn read_configured_primary_worktree(
             OsStr::new("--get"),
             OsStr::new("core.worktree"),
         ],
-        strict_config_errors,
     )? {
-        TrustedConfigProbe::Value(value) => Ok(Some(value)),
-        TrustedConfigProbe::Missing | TrustedConfigProbe::UntrustedFailure => Ok(None),
-    }
-}
-
-enum TrustedConfigProbe {
-    Value(Vec<u8>),
-    Missing,
-    UntrustedFailure,
-}
-
-fn probe_config_value_with_trust<I, S>(
-    runner: &ProcessRunner,
-    repo_path: &Path,
-    args: I,
-    strict_config_errors: bool,
-) -> Result<TrustedConfigProbe, CommandError>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    match read_git_config_probe(runner, repo_path, args)? {
-        ConfigProbe::Value(value) => Ok(TrustedConfigProbe::Value(value)),
-        ConfigProbe::Missing => Ok(TrustedConfigProbe::Missing),
-        ConfigProbe::Failed(err) => {
-            if strict_config_errors {
-                Err(err)
-            } else {
-                Ok(TrustedConfigProbe::UntrustedFailure)
-            }
-        }
+        ConfigProbe::Value(value) => Ok(Some(value)),
+        ConfigProbe::Missing | ConfigProbe::Failed => Ok(None),
     }
 }
 
 enum ConfigProbe {
     Value(Vec<u8>),
     Missing,
-    Failed(CommandError),
+    Failed,
 }
 
-fn has_local_repo_scope(runner: &ProcessRunner, repo_path: &Path) -> Result<bool, CommandError> {
-    // `repo_path` already passed discovery in `worktree list`; if `git config`
-    // omits `local` here, `GIT_CONFIG` is overriding repository config lookup.
+fn validate_discoverable_primary_config(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    common_dir: &Path,
+) -> Result<(), CommandError> {
     let output = runner.run_git_output(
         repo_path,
         GitRunMode::Read,
         [
-            OsStr::new("config"),
-            OsStr::new("--show-scope"),
-            OsStr::new("--null"),
-            OsStr::new("--get-all"),
-            OsStr::new("core.repositoryformatversion"),
+            OsStr::new("-C"),
+            common_dir.as_os_str(),
+            OsStr::new("--work-tree"),
+            common_dir.as_os_str(),
+            OsStr::new("-c"),
+            OsStr::new("safe.bareRepository=all"),
+            OsStr::new("diff"),
+            OsStr::new("--no-index"),
+            OsStr::new("--"),
+            OsStr::new("/dev/null"),
+            OsStr::new("/dev/null"),
         ],
     )?;
     if output.success {
-        return Ok(parse_scoped_config_last_value(&output.stdout).is_some());
-    }
-    if output.exit_code == Some(1) {
-        return Ok(false);
+        return Ok(());
     }
     Err(CommandError::from_git_failure(
         output.command,
@@ -405,13 +378,7 @@ where
     if output.exit_code == Some(1) {
         return Ok(ConfigProbe::Missing);
     }
-    Ok(ConfigProbe::Failed(CommandError::from_git_failure(
-        output.command,
-        output.exit_code,
-        &output.stdout,
-        &output.stderr,
-        FailureClass::Other,
-    )))
+    Ok(ConfigProbe::Failed)
 }
 
 fn read_primary_scoped_worktree(
