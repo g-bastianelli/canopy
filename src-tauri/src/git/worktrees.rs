@@ -234,17 +234,62 @@ fn read_configured_primary_worktree(
         return Ok(Some(value));
     }
 
-    // Fallback when `common_dir` discovery is skipped by ownership checks while
-    // `repo_path` itself is trusted: query only shared repo config (`--local`),
-    // never the linked checkout's `config.worktree`.
+    // Fallback when `common_dir` discovery is skipped (for example under
+    // checkout-scoped `safe.directory`) or when `GIT_CONFIG` hides `local`
+    // scope: query shared config files directly so neither `GIT_CONFIG` nor a
+    // linked checkout's `config.worktree` overrides primary `core.worktree`.
+    let shared_config = common_dir.join("config");
+    if !shared_config.is_file() {
+        return Ok(None);
+    }
+
+    let worktree_config_enabled = read_git_config_value(
+        runner,
+        repo_path,
+        [
+            OsStr::new("config"),
+            OsStr::new("--includes"),
+            OsStr::new("--null"),
+            OsStr::new("--file"),
+            shared_config.as_os_str(),
+            OsStr::new("--type=bool"),
+            OsStr::new("--get"),
+            OsStr::new("extensions.worktreeConfig"),
+        ],
+    )?
+    .as_deref()
+        == Some(b"true");
+
+    if worktree_config_enabled {
+        let primary_worktree_config = common_dir.join("config.worktree");
+        if primary_worktree_config.is_file()
+            && let Some(value) = read_git_config_value(
+                runner,
+                repo_path,
+                [
+                    OsStr::new("config"),
+                    OsStr::new("--includes"),
+                    OsStr::new("--null"),
+                    OsStr::new("--file"),
+                    primary_worktree_config.as_os_str(),
+                    OsStr::new("--get"),
+                    OsStr::new("core.worktree"),
+                ],
+            )?
+        {
+            return Ok(Some(value));
+        }
+    }
+
     read_git_config_value(
         runner,
         repo_path,
         [
             OsStr::new("config"),
-            OsStr::new("--local"),
             OsStr::new("--includes"),
             OsStr::new("--null"),
+            OsStr::new("--file"),
+            shared_config.as_os_str(),
             OsStr::new("--get"),
             OsStr::new("core.worktree"),
         ],

@@ -1277,6 +1277,198 @@ mod tests {
         );
     }
 
+    fn shell_single_quote(path: &Path) -> Vec<u8> {
+        use std::os::unix::ffi::OsStrExt;
+        let mut out = Vec::from(b"'");
+        for &byte in path.as_os_str().as_bytes() {
+            if byte == b'\'' {
+                out.extend_from_slice(b"'\\''");
+            } else {
+                out.push(byte);
+            }
+        }
+        out.push(b'\'');
+        out
+    }
+
+    fn runner_with_git_env_wrapper(
+        dir: &Path,
+        base_runner: &ProcessRunner,
+        name: &str,
+        env_assignments: &[(&str, &Path)],
+    ) -> ProcessRunner {
+        use crate::shell_env::{PathSource, ResolvedExecutables, ShellEnv};
+        use std::os::unix::fs::PermissionsExt;
+
+        let real_git = base_runner
+            .shell_env()
+            .executable(ExecutableKind::Git)
+            .expect("real git");
+        let mut script = Vec::from(b"#!/bin/sh\n");
+        for (key, value) in env_assignments {
+            script.extend_from_slice(b"export ");
+            script.extend_from_slice(key.as_bytes());
+            script.push(b'=');
+            script.extend_from_slice(&shell_single_quote(value));
+            script.push(b'\n');
+        }
+        script.extend_from_slice(b"exec ");
+        script.extend_from_slice(&shell_single_quote(real_git));
+        script.extend_from_slice(b" \"$@\"\n");
+
+        let wrapper_git = dir.join(name);
+        fs::write(&wrapper_git, script).expect("write git wrapper");
+        let mut perms = fs::metadata(&wrapper_git).expect("stat").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&wrapper_git, perms).expect("chmod");
+
+        ProcessRunner::new(Arc::new(ShellEnv::with_executables(
+            base_runner.shell_env().path().to_os_string(),
+            PathSource::LoginShell,
+            ResolvedExecutables {
+                git: Some(wrapper_git),
+                gh: None,
+                paradev: None,
+            },
+        )))
+    }
+
+    #[test]
+    fn checkout_scoped_safe_directory_preserves_primary_config_and_rejects_untrusted() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let checkout_dir = temp.path().join("checkout");
+        let meta_dir = temp.path().join("meta.git");
+        fs::create_dir_all(&checkout_dir).expect("create checkout dir");
+        git_run(
+            &runner,
+            &checkout_dir,
+            [
+                "init",
+                "-b",
+                "main",
+                "--separate-git-dir",
+                &meta_dir.to_string_lossy(),
+            ],
+        );
+        let c1 = commit_file(&runner, &checkout_dir, "a.txt", "1\n", "c1");
+        let linked_dir = temp.path().join("linked");
+        add_detached_worktree(&runner, &checkout_dir, &linked_dir, &c1);
+
+        let canonical_checkout = fs::canonicalize(&checkout_dir).expect("canonical checkout");
+        let canonical_linked = fs::canonicalize(&linked_dir).expect("canonical linked");
+        git_run(
+            &runner,
+            &checkout_dir,
+            ["config", "extensions.worktreeConfig", "true"],
+        );
+        git_run(
+            &runner,
+            &checkout_dir,
+            [
+                "config",
+                "--worktree",
+                "core.worktree",
+                &canonical_checkout.to_string_lossy(),
+            ],
+        );
+
+        let global_cfg = temp.path().join("global.cfg");
+        fs::write(
+            &global_cfg,
+            format!(
+                "[safe]\n\tdirectory = {}\n\tdirectory = {}\n",
+                canonical_linked.display(),
+                canonical_checkout.display()
+            ),
+        )
+        .expect("write safe directories");
+        let wrapped_runner = runner_with_git_env_wrapper(
+            temp.path(),
+            &runner,
+            "git-checkout-safe",
+            &[
+                ("GIT_CONFIG_GLOBAL", &global_cfg),
+                ("GIT_TEST_ASSUME_DIFFERENT_OWNER", Path::new("1")),
+            ],
+        );
+
+        let trusted_snapshot = read_graph_snapshot(&wrapped_runner, &canonical_linked, None)
+            .expect("checkout-scoped safe.directory must resolve primary checkout");
+        assert_eq!(
+            trusted_snapshot.worktrees[0].path,
+            Some(canonical_checkout.to_string_lossy().into_owned())
+        );
+
+        fs::write(
+            &global_cfg,
+            format!("[safe]\n\tdirectory = {}\n", canonical_linked.display()),
+        )
+        .expect("restrict safe.directory to linked only");
+        let untrusted_snapshot = read_graph_snapshot(&wrapped_runner, &canonical_linked, None)
+            .expect("untrusted primary checkout must stay unresolved without aborting");
+        assert_eq!(untrusted_snapshot.worktrees[0].path, None);
+    }
+
+    #[test]
+    fn inherited_git_config_env_does_not_abort_or_shadow_primary_worktree() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let checkout_dir = temp.path().join("checkout");
+        let meta_dir = temp.path().join("meta.git");
+        fs::create_dir_all(&checkout_dir).expect("create checkout dir");
+        git_run(
+            &runner,
+            &checkout_dir,
+            [
+                "init",
+                "-b",
+                "main",
+                "--separate-git-dir",
+                &meta_dir.to_string_lossy(),
+            ],
+        );
+        let c1 = commit_file(&runner, &checkout_dir, "a.txt", "1\n", "c1");
+        let linked_dir = temp.path().join("linked");
+        add_detached_worktree(&runner, &checkout_dir, &linked_dir, &c1);
+
+        let canonical_checkout = fs::canonicalize(&checkout_dir).expect("canonical checkout");
+        let extra_cfg = temp.path().join("inherited.cfg");
+        fs::write(
+            &extra_cfg,
+            format!("[core]\n\tworktree = {}\n", linked_dir.display()),
+        )
+        .expect("write inherited GIT_CONFIG");
+        let wrapped_runner = runner_with_git_env_wrapper(
+            temp.path(),
+            &runner,
+            "git-inherited-cfg",
+            &[("GIT_CONFIG", &extra_cfg)],
+        );
+
+        // Unset in repository: inherited `GIT_CONFIG` must neither abort (exit 129) nor supply a path.
+        let unset_snapshot = read_graph_snapshot(&wrapped_runner, &linked_dir, None)
+            .expect("inherited GIT_CONFIG must not abort graph read");
+        assert_eq!(unset_snapshot.worktrees[0].path, None);
+
+        // Set in shared repository config: fallback must still resolve `checkout_dir`.
+        git_run(
+            &runner,
+            &checkout_dir,
+            [
+                "config",
+                "core.worktree",
+                &canonical_checkout.to_string_lossy(),
+            ],
+        );
+        let set_snapshot = read_graph_snapshot(&wrapped_runner, &linked_dir, None)
+            .expect("inherited GIT_CONFIG must still allow repository core.worktree resolution");
+        assert_eq!(
+            set_snapshot.worktrees[0].path,
+            Some(canonical_checkout.to_string_lossy().into_owned())
+        );
+    }
+
     #[test]
     fn paging_with_stash_namespace_collision_and_working_tree_path_conflict() {
         let runner = real_git_runner();
