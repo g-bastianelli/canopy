@@ -1,0 +1,62 @@
+import type { Html } from "effect/ui/html";
+
+export function cloudIcon<Msg>(h: Html.H<Msg>) {
+	return h.svg
+		.class("ref-pill-icon")
+		.attrs({
+			viewBox: "0 0 16 16",
+			width: "12",
+			height: "12",
+			fill: "currentColor",
+			"aria-hidden": "true",
+		})
+		.children(
+			h.path.attr(
+				"d",
+				"M4.5 13a3.5 3.5 0 0 1-.4-7A4.5 4.5 0 0 1 12.8 6.5a3.25 3.25 0 0 1-.55 6.5z",
+			),
+		);
+}
+
+export function tagIcon<Msg>(h: Html.H<Msg>) {
+	return h.svg
+		.class("ref-pill-icon")
+		.attrs({
+			viewBox: "0 0 16 16",
+			width: "11",
+			height: "11",
+			fill: "none",
+			"aria-hidden": "true",
+		})
+		.children(
+			h.path.attrs({
+				d: "M2.5 2.5h4.7l5.8 5.8-4.7 4.7-5.8-5.8V2.5Z",
+				stroke: "currentColor",
+				"stroke-width": "1.3",
+				"stroke-linejoin": "round",
+			}),
+			h.circle.attrs({ cx: "5.5", cy: "5.5", r: "1", fill: "currentColor" }),
+		);
+}
+
+export function detachedHeadIcon<Msg>(h: Html.H<Msg>) {
+	return h.svg
+		.class("ref-pill-icon")
+		.attrs({
+			viewBox: "0 0 16 16",
+			width: "11",
+			height: "11",
+			fill: "none",
+			"aria-hidden": "true",
+		})
+		.children(
+			h.circle.attrs({
+				cx: "8",
+				cy: "8",
+				r: "4.5",
+				stroke: "currentColor",
+				"stroke-width": "1.5",
+				"stroke-dasharray": "2.4 1.8",
+			}),
+		);
+}

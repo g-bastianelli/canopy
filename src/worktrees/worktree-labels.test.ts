@@ -32,6 +32,7 @@ const sampleRefs: RepositoryRefs = {
 		name: "main",
 		refName: "refs/heads/main",
 		commit: "0000000000000000000000000000000000000000",
+		isLossyName: false,
 	},
 	localBranches: [
 		{
@@ -39,6 +40,7 @@ const sampleRefs: RepositoryRefs = {
 			refName: "refs/heads/feat/fallback",
 			target: "3333333333333333333333333333333333333333",
 			upstream: null,
+			isLossyName: false,
 		},
 	],
 	remoteBranches: [],

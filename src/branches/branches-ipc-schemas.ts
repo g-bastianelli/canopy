@@ -1,0 +1,108 @@
+import { Schema } from "effect";
+import type {
+	BranchNameValidation,
+	CreateBranchResult,
+	DeleteLocalBranchResult,
+	LocalBranchDeletePlan,
+} from "../ipc/bindings";
+import { isCommandError, isRecord } from "../ipc/command-error";
+import { isParadevWorkspace } from "../worktrees";
+
+function isStringOrNull(value: unknown): value is string | null {
+	return typeof value === "string" || value === null;
+}
+
+function isBranchNameValidation(value: unknown): value is BranchNameValidation {
+	if (!isRecord(value) || typeof value["branch"] !== "string") {
+		return false;
+	}
+	if (value["kind"] === "valid") {
+		return true;
+	}
+	return (
+		(value["kind"] === "invalidName" || value["kind"] === "alreadyExists") &&
+		typeof value["reason"] === "string"
+	);
+}
+
+function isCreateBranchResult(value: unknown): value is CreateBranchResult {
+	if (!isRecord(value) || typeof value["branch"] !== "string") {
+		return false;
+	}
+	if (value["kind"] === "created") {
+		return typeof value["commit"] === "string";
+	}
+	return (
+		(value["kind"] === "invalidName" || value["kind"] === "alreadyExists") &&
+		typeof value["reason"] === "string"
+	);
+}
+
+function isRefusedWorktreeFields(value: Record<string, unknown>): boolean {
+	return (
+		typeof value["branch"] === "string" &&
+		typeof value["worktreeName"] === "string" &&
+		isStringOrNull(value["worktreePath"]) &&
+		typeof value["worktreeIsMissing"] === "boolean" &&
+		(value["paradevWorkspace"] === null ||
+			isParadevWorkspace(value["paradevWorkspace"]))
+	);
+}
+
+function isLocalBranchDeletePlan(
+	value: unknown,
+): value is LocalBranchDeletePlan {
+	if (!isRecord(value) || typeof value["branch"] !== "string") {
+		return false;
+	}
+	if (value["kind"] === "confirm") {
+		return (
+			typeof value["tipHash"] === "string" &&
+			typeof value["unreachableCommitCount"] === "number"
+		);
+	}
+	if (value["kind"] === "refusedCurrentBranch") {
+		return true;
+	}
+	return (
+		value["kind"] === "refusedCheckedOutInWorktree" &&
+		isRefusedWorktreeFields(value)
+	);
+}
+
+function isDeleteLocalBranchResult(
+	value: unknown,
+): value is DeleteLocalBranchResult {
+	if (!isRecord(value) || typeof value["branch"] !== "string") {
+		return false;
+	}
+	if (value["kind"] === "deleted") {
+		return (
+			value["configCleanupError"] === null ||
+			isCommandError(value["configCleanupError"])
+		);
+	}
+	if (value["kind"] === "refusedCurrentBranch") {
+		return true;
+	}
+	if (value["kind"] === "confirmationChanged") {
+		return (
+			typeof value["tipHash"] === "string" &&
+			typeof value["unreachableCommitCount"] === "number"
+		);
+	}
+	return (
+		value["kind"] === "refusedCheckedOutInWorktree" &&
+		isRefusedWorktreeFields(value)
+	);
+}
+
+export const BranchNameValidationSchema = Schema.declare<BranchNameValidation>(
+	isBranchNameValidation,
+);
+export const CreateBranchResultSchema =
+	Schema.declare<CreateBranchResult>(isCreateBranchResult);
+export const LocalBranchDeletePlanSchema =
+	Schema.declare<LocalBranchDeletePlan>(isLocalBranchDeletePlan);
+export const DeleteLocalBranchResultSchema =
+	Schema.declare<DeleteLocalBranchResult>(isDeleteLocalBranchResult);

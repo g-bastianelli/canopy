@@ -15,6 +15,7 @@ const sampleSnapshot: GraphSnapshot = {
 			name: "main",
 			refName: "refs/heads/main",
 			commit: "1111111111111111111111111111111111111111",
+			isLossyName: false,
 		},
 		localBranches: [
 			{
@@ -22,6 +23,7 @@ const sampleSnapshot: GraphSnapshot = {
 				refName: "refs/heads/main",
 				target: "1111111111111111111111111111111111111111",
 				upstream: null,
+				isLossyName: false,
 			},
 		],
 		remoteBranches: [],

@@ -1,7 +1,27 @@
-import { Effect, Schema } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import { Command } from "effect/ui";
+import { HtmlCommand } from "effect/ui/html";
+import {
+	type OperationStateValue,
+	readCompletedOperationRevision,
+} from "../components";
+import {
+	BranchContextMenuOpener,
+	branchContextMenuOverflowOpenerRef,
+	branchContextMenuPillOpenerRef,
+} from "./graph-branch-state";
 import { GraphIpc } from "./graph-ipc";
-import { GraphViewMessage } from "./graph-view-model";
+import { ReloadGraphPages } from "./graph-reload-command";
+import {
+	branchContextMenuRowOpenerRef,
+	selectedRowRef,
+} from "./graph-row-view";
+import { GraphViewMessage, type GraphViewModel } from "./graph-view-model";
+import type {
+	GraphTransitionAction,
+	GraphTransitionPlan,
+} from "./graph-view-transitions";
+import { splitVisibleRefLabels } from "./ref-labels";
 
 export class LoadGraphSnapshot extends Command.Service<LoadGraphSnapshot>()(
 	"graph/LoadGraphSnapshot",
@@ -74,3 +94,141 @@ export class LoadNextHistoryPage extends Command.Service<LoadNextHistoryPage>()(
 		}),
 	);
 }
+
+function assertNeverAction(value: never): never {
+	throw new Error(
+		`Unexpected graph transition action: ${JSON.stringify(value)}`,
+	);
+}
+
+export function buildActionCommand(
+	repositoryId: string,
+	action: GraphTransitionAction | null,
+) {
+	if (action === null) {
+		return null;
+	}
+	switch (action.kind) {
+		case "loadSnapshot": {
+			return LoadGraphSnapshot.make({
+				repositoryId,
+				generation: action.generation,
+			});
+		}
+		case "reloadPages": {
+			return ReloadGraphPages.make({
+				repositoryId,
+				pageCount: action.pageCount,
+				generation: action.generation,
+			});
+		}
+		case "loadNextPage": {
+			return LoadNextHistoryPage.make({
+				repositoryId,
+				offset: action.offset,
+				generation: action.generation,
+			});
+		}
+		default: {
+			return assertNeverAction(action);
+		}
+	}
+}
+
+function focusSelectedRowCmd() {
+	return HtmlCommand.Focus.make({
+		ref: selectedRowRef,
+		options: { preventScroll: true },
+	}).pipe(Command.asNoop);
+}
+
+export function resolveSelectionTransition(
+	repositoryId: string,
+	plan: GraphTransitionPlan,
+) {
+	const cmd = buildActionCommand(repositoryId, plan.action);
+	if (plan.focusSelectedRow !== true) {
+		return cmd !== null ? { model: plan.model, cmds: [cmd] as const } : null;
+	}
+	const focusCmd = focusSelectedRowCmd();
+	return {
+		model: plan.model,
+		cmds: cmd !== null ? ([cmd, focusCmd] as const) : ([focusCmd] as const),
+	};
+}
+
+export function withCompletedOperationRevision(
+	plan: GraphTransitionPlan,
+	operations: OperationStateValue,
+	repositoryId: string,
+): GraphTransitionPlan {
+	const completed = readCompletedOperationRevision(operations, repositoryId);
+	return completed > plan.model.lastSeenCompletedOperationRevision
+		? {
+				...plan,
+				model: {
+					...plan.model,
+					lastSeenCompletedOperationRevision: completed,
+				},
+			}
+		: plan;
+}
+
+export function focusContextMenuOpenerCommand(model: GraphViewModel) {
+	const opener = model.lastContextMenuOpener;
+	if (opener === null) {
+		return null;
+	}
+	return BranchContextMenuOpener.match(opener, {
+		Commit: ({ commitHash }) => {
+			if (model.data === null || !model.data.commitHashes.has(commitHash)) {
+				return null;
+			}
+			const ref =
+				model.selectedCommitHash === commitHash
+					? selectedRowRef
+					: branchContextMenuRowOpenerRef;
+			return HtmlCommand.Focus.make({
+				ref,
+				options: { preventScroll: true },
+			}).pipe(Command.asNoop);
+		},
+		LocalBranch: ({ branchName, isLossyName, commitHash }) => {
+			const labels = model.data?.refLabelsByCommit.get(commitHash);
+			if (labels === undefined) {
+				return null;
+			}
+			const { primary, overflow } = splitVisibleRefLabels(labels);
+			if (
+				primary !== null &&
+				(primary.kind === "headBranch" || primary.kind === "localBranch") &&
+				primary.name === branchName &&
+				primary.isLossyName === isLossyName
+			) {
+				return HtmlCommand.Focus.make({
+					ref: branchContextMenuPillOpenerRef,
+					options: { preventScroll: true },
+				}).pipe(Command.asNoop);
+			}
+			const inOverflow = overflow.some(
+				(item) =>
+					(item.kind === "headBranch" || item.kind === "localBranch") &&
+					item.name === branchName &&
+					item.isLossyName === isLossyName,
+			);
+			if (inOverflow) {
+				return HtmlCommand.Focus.make({
+					ref: branchContextMenuOverflowOpenerRef,
+					options: { preventScroll: true },
+				}).pipe(Command.asNoop);
+			}
+			return null;
+		},
+	});
+}
+
+export const graphViewIpcLayers = Layer.mergeAll(
+	LoadGraphSnapshot.layer,
+	LoadNextHistoryPage.layer,
+	ReloadGraphPages.layer,
+).pipe(Layer.provideMerge(GraphIpc.layerTauri));

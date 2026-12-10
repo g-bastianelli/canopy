@@ -14,13 +14,6 @@ use crate::shell_env::{ExecutableKind, ShellEnv};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GitRunMode {
     Read,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by mutating git commands starting in slice 2"
-        )
-    )]
     Mutation,
 }
 

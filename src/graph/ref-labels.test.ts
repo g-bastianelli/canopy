@@ -15,6 +15,7 @@ describe("buildRefLabelsByCommit", () => {
 				name: "main",
 				refName: "refs/heads/main",
 				commit: "c1",
+				isLossyName: false,
 			},
 			localBranches: [
 				{
@@ -27,12 +28,14 @@ describe("buildRefLabelsByCommit", () => {
 						remoteName: "origin",
 						remoteRef: "refs/heads/main",
 					},
+					isLossyName: false,
 				},
 				{
 					name: "feature/ui",
 					refName: "refs/heads/feature/ui",
 					target: "c2",
 					upstream: null,
+					isLossyName: false,
 				},
 			],
 			remoteBranches: [
@@ -115,6 +118,7 @@ describe("buildRefLabelsByCommit", () => {
 						remoteName: "origin",
 						remoteRef: "refs/heads/release-v1",
 					},
+					isLossyName: false,
 				},
 			],
 			remoteBranches: [
@@ -158,6 +162,7 @@ describe("buildRefLabelsByCommit", () => {
 				name: "main",
 				refName: "refs/heads/main",
 				commit: "c1",
+				isLossyName: false,
 			},
 			localBranches: [
 				{
@@ -165,12 +170,14 @@ describe("buildRefLabelsByCommit", () => {
 					refName: "refs/heads/main",
 					target: "c1",
 					upstream: null,
+					isLossyName: false,
 				},
 				{
 					name: "develop",
 					refName: "refs/heads/develop",
 					target: "c1",
 					upstream: null,
+					isLossyName: false,
 				},
 			],
 			remoteBranches: [],
@@ -213,12 +220,14 @@ describe("buildRefLabelsByCommit", () => {
 					remoteName: "origin",
 					remoteRef: "refs/heads/stable",
 				},
+				isLossyName: false,
 			},
 			{
 				name: "stable",
 				refName: "refs/heads/stable",
 				target: "c1",
 				upstream: null,
+				isLossyName: false,
 			},
 		];
 
@@ -229,6 +238,7 @@ describe("buildRefLabelsByCommit", () => {
 					name: "stable",
 					refName: "refs/heads/stable",
 					commit: "c1",
+					isLossyName: false,
 				},
 				localBranches,
 				remoteBranches: [remote],
@@ -243,6 +253,48 @@ describe("buildRefLabelsByCommit", () => {
 		).toEqual([
 			["stable", false],
 			["main", true],
+		]);
+	});
+
+	it("keeps lossy HEAD and colliding valid UTF-8 branch distinct using isLossyName", () => {
+		const labels =
+			buildRefLabelsByCommit({
+				head: {
+					kind: "branch",
+					name: "f\uFFFDo",
+					refName: "refs/heads/f\uFFFDo",
+					commit: "c1",
+					isLossyName: true,
+				},
+				localBranches: [
+					{
+						name: "f\uFFFDo",
+						refName: "refs/heads/f\uFFFDo",
+						target: "c1",
+						upstream: null,
+						isLossyName: false,
+					},
+					{
+						name: "f\uFFFDo",
+						refName: "refs/heads/f\uFFFDo",
+						target: "c1",
+						upstream: null,
+						isLossyName: true,
+					},
+				],
+				remoteBranches: [],
+				tags: [],
+			}).get("c1") ?? [];
+
+		expect(
+			labels.map((label) => [
+				label.kind,
+				label.name,
+				"isLossyName" in label ? label.isLossyName : false,
+			]),
+		).toEqual([
+			["headBranch", "f\uFFFDo", true],
+			["localBranch", "f\uFFFDo", false],
 		]);
 	});
 });

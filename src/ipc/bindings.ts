@@ -46,13 +46,13 @@ export type HistoryPage = { commits: Array<GraphCommit>, offset: number, pageSiz
 
 export type BranchUpstream = { refName: string, shortName: string, remoteName: string | null, remoteRef: string | null, };
 
-export type LocalBranchRef = { name: string, refName: string, target: string, upstream: BranchUpstream | null, };
+export type LocalBranchRef = { name: string, refName: string, target: string, upstream: BranchUpstream | null, isLossyName: boolean, };
 
 export type RemoteBranchRef = { name: string, refName: string, remote: string, branch: string, target: string, isDefault: boolean, };
 
 export type TagRef = { name: string, refName: string, target: string, isAnnotated: boolean, };
 
-export type HeadState = { "kind": "branch", name: string, refName: string, commit: string, } | { "kind": "detached", commit: string, } | { "kind": "unborn", name: string, refName: string, };
+export type HeadState = { "kind": "branch", name: string, refName: string, commit: string, isLossyName: boolean, } | { "kind": "detached", commit: string, } | { "kind": "unborn", name: string, refName: string, };
 
 export type RepositoryRefs = { head: HeadState, localBranches: Array<LocalBranchRef>, remoteBranches: Array<RemoteBranchRef>, tags: Array<TagRef>, };
 
@@ -77,4 +77,12 @@ export type FileDiff = { path: string, oldPath: string | null, status: FileChang
 export type ParadevWorkspace = { id: string, worktreePath: string, branch: string | null, url: string | null, };
 
 export type OpenWorktreeResult = { "kind": "openedInParadev", workspace: ParadevWorkspace, } | { "kind": "openedInCanopyTab", snapshot: TabsSnapshot, paradevError: CommandError | null, } | { "kind": "missing", name: string, path: string, reason: string | null, };
+
+export type BranchNameValidation = { "kind": "valid", branch: string, } | { "kind": "invalidName", branch: string, reason: string, } | { "kind": "alreadyExists", branch: string, reason: string, };
+
+export type CreateBranchResult = { "kind": "created", branch: string, commit: string, } | { "kind": "invalidName", branch: string, reason: string, } | { "kind": "alreadyExists", branch: string, reason: string, };
+
+export type LocalBranchDeletePlan = { "kind": "confirm", branch: string, tipHash: string, unreachableCommitCount: number, } | { "kind": "refusedCurrentBranch", branch: string, } | { "kind": "refusedCheckedOutInWorktree", branch: string, worktreeName: string, worktreePath: string | null, worktreeIsMissing: boolean, paradevWorkspace: ParadevWorkspace | null, };
+
+export type DeleteLocalBranchResult = { "kind": "deleted", branch: string, configCleanupError: CommandError | null, } | { "kind": "confirmationChanged", branch: string, tipHash: string, unreachableCommitCount: number, } | { "kind": "refusedCurrentBranch", branch: string, } | { "kind": "refusedCheckedOutInWorktree", branch: string, worktreeName: string, worktreePath: string | null, worktreeIsMissing: boolean, paradevWorkspace: ParadevWorkspace | null, };
 

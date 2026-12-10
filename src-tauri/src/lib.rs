@@ -94,6 +94,10 @@ pub fn run() {
             commands::commit_detail::get_commit_detail,
             commands::commit_detail::get_commit_file_diff,
             commands::worktrees::open_worktree,
+            commands::branches::validate_new_branch_name,
+            commands::branches::create_branch,
+            commands::branches::inspect_local_branch_delete,
+            commands::branches::delete_local_branch,
         ]);
 
     let builder = if updater::is_plugin_configured(context.config().plugins.0.get("updater")) {

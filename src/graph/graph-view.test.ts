@@ -3,6 +3,12 @@ import { Effect } from "effect";
 import { HtmlCommand } from "effect/ui/html";
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Locator, Story } from "effect/ui/testing";
+import {
+	CreateBranchDialog,
+	CreateBranchDialogEvents,
+	DeleteBranchDialog,
+	DeleteBranchDialogEvents,
+} from "../branches";
 import { CommitDetailEvents, CommitDetailPanel } from "../commit-detail";
 import type {
 	CommandError,
@@ -11,7 +17,10 @@ import type {
 	HistoryPage,
 	WorktreeInfo,
 } from "../ipc/bindings";
+import { OperationStateKey } from "../components";
 import {
+	CreateBranch,
+	DeleteLocalBranch,
 	GraphViewEvents,
 	GraphViewNoDeps,
 	LoadGraphSnapshot,
@@ -86,6 +95,7 @@ function makeSnapshot(
 							name: "main",
 							refName: "refs/heads/main",
 							commit: headHash,
+							isLossyName: false,
 						}
 					: {
 							kind: "unborn",
@@ -105,6 +115,7 @@ function makeSnapshot(
 									remoteName: "origin",
 									remoteRef: "refs/heads/main",
 								},
+								isLossyName: false,
 							},
 						]
 					: [],
@@ -146,6 +157,7 @@ describe("GraphView Story", () => {
 				});
 
 				story
+					.shared(OperationStateKey, { runningByRepository: {} })
 					.expectExact(
 						LoadGraphSnapshot.make({ repositoryId: "repo-1", generation: 1 }),
 					)
@@ -208,6 +220,7 @@ describe("GraphView Story", () => {
 				expect(story.subscriptions).toEqual(["repositoryChanges"]);
 
 				story
+					.shared(OperationStateKey, { runningByRepository: {} })
 					.expectExact(
 						LoadGraphSnapshot.make({ repositoryId: "repo-1", generation: 1 }),
 					)
@@ -359,6 +372,7 @@ describe("GraphView Story", () => {
 				});
 
 				story
+					.shared(OperationStateKey, { runningByRepository: {} })
 					.expectExact(
 						LoadGraphSnapshot.make({ repositoryId: "repo-1", generation: 1 }),
 					)
@@ -500,6 +514,7 @@ describe("GraphView Story", () => {
 				});
 
 				story
+					.shared(OperationStateKey, { runningByRepository: {} })
 					.expectExact(
 						LoadGraphSnapshot.make({ repositoryId: "repo-1", generation: 1 }),
 					)
@@ -626,6 +641,7 @@ describe("GraphView Story", () => {
 				});
 
 				story
+					.shared(OperationStateKey, { runningByRepository: {} })
 					.expectExact(
 						LoadGraphSnapshot.make({ repositoryId: "repo-1", generation: 1 }),
 					)
@@ -732,6 +748,7 @@ describe("GraphView Story", () => {
 				});
 
 				story
+					.shared(OperationStateKey, { runningByRepository: {} })
 					.expectExact(
 						LoadGraphSnapshot.make({ repositoryId: "repo-1", generation: 1 }),
 					)
@@ -853,6 +870,7 @@ describe("GraphView HtmlScene", () => {
 							name: "main",
 							refName: "refs/heads/main",
 							commit: commits[0]!.hash,
+							isLossyName: false,
 						},
 						localBranches: [
 							{
@@ -865,12 +883,14 @@ describe("GraphView HtmlScene", () => {
 									remoteName: "origin",
 									remoteRef: "refs/heads/main",
 								},
+								isLossyName: false,
 							},
 							{
 								name: "feature/local-only",
 								refName: "refs/heads/feature/local-only",
 								target: commits[1].hash,
 								upstream: null,
+								isLossyName: false,
 							},
 						],
 						remoteBranches: [
@@ -916,6 +936,7 @@ describe("GraphView HtmlScene", () => {
 				});
 
 				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
 					.expect(HtmlLocator.role("status"))
 					.toHaveText("Loading graph for canopy\u2026")
 					.expectExact(
@@ -1016,6 +1037,7 @@ describe("GraphView HtmlScene", () => {
 				});
 
 				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-detached",
@@ -1045,6 +1067,7 @@ describe("GraphView HtmlScene", () => {
 				});
 
 				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-empty",
@@ -1104,6 +1127,7 @@ describe("GraphView HtmlScene", () => {
 				});
 
 				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-next-err",
@@ -1183,6 +1207,7 @@ describe("GraphView HtmlScene", () => {
 				});
 
 				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-dismiss",
@@ -1272,6 +1297,7 @@ describe("GraphView HtmlScene", () => {
 				});
 
 				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-err",
@@ -1315,6 +1341,7 @@ describe("GraphView HtmlScene", () => {
 				});
 
 				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-detail",
@@ -1377,6 +1404,7 @@ describe("GraphView HtmlScene", () => {
 				});
 
 				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-reload-err",
@@ -1543,6 +1571,7 @@ describe("GraphView HtmlScene", () => {
 				});
 
 				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-wt",
@@ -1639,6 +1668,7 @@ describe("GraphView HtmlScene", () => {
 							name: "main",
 							refName: "refs/heads/main",
 							commit: commits[0]!.hash,
+							isLossyName: false,
 						},
 						localBranches: [
 							{
@@ -1646,6 +1676,7 @@ describe("GraphView HtmlScene", () => {
 								refName: "refs/heads/main",
 								target: commits[0]!.hash,
 								upstream: null,
+								isLossyName: false,
 							},
 						],
 						remoteBranches: [],
@@ -1666,6 +1697,7 @@ describe("GraphView HtmlScene", () => {
 				});
 
 				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-kb",
@@ -1760,6 +1792,7 @@ describe("GraphView HtmlScene", () => {
 							name: "main",
 							refName: "refs/heads/main",
 							commit: commits[0]!.hash,
+							isLossyName: false,
 						},
 						localBranches: [
 							{
@@ -1767,12 +1800,14 @@ describe("GraphView HtmlScene", () => {
 								refName: "refs/heads/main",
 								target: commits[0]!.hash,
 								upstream: null,
+								isLossyName: false,
 							},
 							{
 								name: "feat-two",
 								refName: "refs/heads/feat-two",
 								target: commits[1]!.hash,
 								upstream: null,
+								isLossyName: false,
 							},
 						],
 						remoteBranches: [],
@@ -1799,6 +1834,7 @@ describe("GraphView HtmlScene", () => {
 				});
 
 				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-scroll-hover",
@@ -1878,6 +1914,648 @@ describe("GraphView HtmlScene", () => {
 						),
 					)
 					.toHaveAttribute("aria-expanded", "false");
+			}),
+	);
+
+	it.effect(
+		"opens branch context menus on commits and local/overflow branch pills, creates and deletes branches, and reloads graph (AC-034, AC-036)",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(3, 0);
+				const snapshot: GraphSnapshot = {
+					...makeSnapshot(commits),
+					refs: {
+						head: {
+							kind: "branch",
+							name: "main",
+							refName: "refs/heads/main",
+							commit: commits[0]!.hash,
+							isLossyName: false,
+						},
+						localBranches: [
+							{
+								name: "main",
+								refName: "refs/heads/main",
+								target: commits[0]!.hash,
+								upstream: null,
+								isLossyName: false,
+							},
+							{
+								name: "feat/overflow",
+								refName: "refs/heads/feat/overflow",
+								target: commits[0]!.hash,
+								upstream: null,
+								isLossyName: false,
+							},
+							{
+								name: "feat/other",
+								refName: "refs/heads/feat/other",
+								target: commits[1]!.hash,
+								upstream: null,
+								isLossyName: false,
+							},
+						],
+						remoteBranches: [],
+						tags: [],
+					},
+				};
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-branches",
+					repositoryName: "canopy",
+				});
+
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-branches",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					// 1. Right-click commit row -> Create branch here -> confirm -> reload.
+					.fire(
+						Locator.attr("data-commit-hash", commits[2]!.hash),
+						"contextmenu",
+						{ x: 100, y: 120 },
+					)
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(
+						HtmlLocator.role("menuitem", { name: "Create branch here\u2026" }),
+					)
+					.toExist()
+					.expect(Locator.attr("data-branch-action", "delete-local-branch"))
+					.toBeAbsent()
+					.click(
+						HtmlLocator.role("menuitem", { name: "Create branch here\u2026" }),
+					)
+					.expectNone()
+					.childEmit(
+						CreateBranchDialog,
+						"branch-dialog-1",
+						CreateBranchDialogEvents.Confirmed({
+							branchName: "feat/from-commit",
+							commitHash: commits[2]!.hash,
+						}),
+					)
+					.expectExact(
+						CreateBranch.make({
+							repositoryId: "repo-branches",
+							branchName: "feat/from-commit",
+							commitHash: commits[2]!.hash,
+							commitSubject: "Commit message 2",
+						}),
+					)
+					.resolve(
+						CreateBranch,
+						GraphViewMessage.SucceededCreateBranch({
+							result: {
+								kind: "created",
+								branch: "feat/from-commit",
+								commit: commits[2]!.hash,
+							},
+							commitHash: commits[2]!.hash,
+							commitSubject: "Commit message 2",
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-branches",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot,
+							extraPages: [],
+							generation: 2,
+						}),
+					)
+					// 2. ArrowDown on focused branch pill keeps row navigation working; Shift+F10 inside +1 overflow opens Delete menu.
+					.keydown(Locator.attr("data-branch-name", "main"), "ArrowDown")
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(Locator.attr("data-commit-hash", commits[0]!.hash))
+					.toHaveAttribute("aria-selected", "true")
+					.keydown(Locator.attr("data-branch-name", "main"), "ArrowDown")
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(Locator.attr("data-commit-hash", commits[1]!.hash))
+					.toHaveAttribute("aria-selected", "true")
+					.click(HtmlLocator.role("button", { name: "1 more refs" }))
+					.keydown(Locator.attr("data-branch-name", "feat/overflow"), "F10", {
+						shift: true,
+					})
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(
+						HtmlLocator.role("menuitem", { name: "Delete feat/overflow" }),
+					)
+					.toExist()
+					.click(HtmlLocator.role("menuitem", { name: "Delete feat/overflow" }))
+					.expectNone()
+					.childEmit(
+						DeleteBranchDialog,
+						"branch-dialog-2",
+						DeleteBranchDialogEvents.Confirmed({
+							branchName: "feat/overflow",
+							expectedTipHash: commits[0]!.hash,
+							expectedUnreachableCommitCount: 1,
+						}),
+					)
+					.expectExact(
+						DeleteLocalBranch.make({
+							repositoryId: "repo-branches",
+							branchName: "feat/overflow",
+							expectedTipHash: commits[0]!.hash,
+							expectedUnreachableCommitCount: 1,
+						}),
+					)
+					.resolve(
+						DeleteLocalBranch,
+						GraphViewMessage.SucceededDeleteBranch({
+							result: {
+								kind: "deleted",
+								branch: "feat/overflow",
+								configCleanupError: null,
+							},
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-branches",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot,
+							extraPages: [],
+							generation: 3,
+						}),
+					);
+			}),
+	);
+
+	it.effect(
+		"disables branch menu actions when busy or when local branch has non-UTF-8 bytes (AC-071)",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(2, 0);
+				const snapshot: GraphSnapshot = {
+					...makeSnapshot(commits),
+					refs: {
+						head: {
+							kind: "branch",
+							name: "main",
+							refName: "refs/heads/main",
+							commit: commits[0]!.hash,
+							isLossyName: false,
+						},
+						localBranches: [
+							{
+								name: "main",
+								refName: "refs/heads/main",
+								target: commits[0]!.hash,
+								upstream: null,
+								isLossyName: false,
+							},
+							{
+								name: "f\uFFFDo",
+								refName: "refs/heads/f\uFFFDo",
+								target: commits[1]!.hash,
+								upstream: null,
+								isLossyName: true,
+							},
+						],
+						remoteBranches: [],
+						tags: [],
+					},
+				};
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-gated",
+					repositoryName: "canopy",
+				});
+
+				scene
+					.shared(OperationStateKey, {
+						runningByRepository: { "repo-other": "fetch" },
+					})
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-gated",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.fire(Locator.attr("data-branch-name", "main"), "contextmenu", {
+						x: 50,
+						y: 50,
+					})
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					// Operation in another tab does not disable this tab's actions.
+					.expect(HtmlLocator.role("menuitem", { name: "Delete main" }))
+					.toBeDisabled(false)
+					.expect(
+						HtmlLocator.role("menuitem", { name: "Create branch here\u2026" }),
+					)
+					.toBeDisabled(false)
+					// Running operation in this tab disables both branch actions.
+					.shared(OperationStateKey, {
+						runningByRepository: { "repo-gated": "create branch feat/slow" },
+					})
+					.expect(HtmlLocator.role("menuitem", { name: "Delete main" }))
+					.toBeDisabled(true)
+					.expect(
+						HtmlLocator.role("menuitem", { name: "Create branch here\u2026" }),
+					)
+					.toBeDisabled(true)
+					// Clearing busy restores Delete on valid UTF-8 branches, but lossy non-UTF-8 branch keeps Delete disabled.
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.fire(Locator.attr("data-branch-name", "f\uFFFDo"), "contextmenu", {
+						x: 60,
+						y: 60,
+					})
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(HtmlLocator.role("menuitem", { name: "Delete f\uFFFDo" }))
+					.toBeDisabled(true)
+					.expect(
+						HtmlLocator.role("menuitem", { name: "Create branch here\u2026" }),
+					)
+					.toBeDisabled(false)
+					// Arrow navigation works inside open menu and skips disabled items; Escape closes menu and restores opener focus.
+					.keydown(
+						HtmlLocator.role("menuitem", { name: "Create branch here\u2026" }),
+						"ArrowUp",
+					)
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.fireDocument("keydown", { key: "Escape" })
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(
+						HtmlLocator.role("menu", { name: "Branch and commit actions" }),
+					)
+					.toBeAbsent()
+					// Reopen on non-lossy `main` pill and navigate with ArrowDown / Home / End.
+					.fire(Locator.attr("data-branch-name", "main"), "contextmenu", {
+						x: 50,
+						y: 50,
+					})
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.keydown(
+						HtmlLocator.role("menuitem", { name: "Delete main" }),
+						"ArrowDown",
+					)
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.keydown(
+						HtmlLocator.role("menuitem", { name: "Create branch here\u2026" }),
+						"Home",
+					)
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true });
+			}),
+	);
+
+	it.effect(
+		"reloads on failed branch creation, stale delete confirmation, cross-tab completion, and ignores stale pages (AC-036, AC-037, AC-093)",
+		() =>
+			Effect.gen(function* () {
+				const page1Commits = makeChainCommits(100, 0);
+				const page2Commits = makeChainCommits(10, 100);
+				const story = yield* Story.make(GraphViewNoDeps, {
+					repositoryId: "repo-actions",
+					repositoryName: "canopy",
+				});
+
+				const hookErr: CommandError = {
+					message: "post-checkout hook failed",
+					output: "hook exited 1",
+					command: "git switch --no-track -c feat/hook 1111^{commit}",
+					exitCode: 1,
+					failureClass: { kind: "Other" },
+				};
+
+				story
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-actions",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(page1Commits, {
+								hasMore: true,
+								nextOffset: 100,
+							}),
+							generation: 1,
+						}),
+					)
+					// 1. Trigger in-flight next-page request (gen 1), then fail create_branch (e.g. post-checkout failure).
+					.send(GraphViewMessage.Scrolled({ top: 3000 }))
+					.expectExact(
+						LoadNextHistoryPage.make({
+							repositoryId: "repo-actions",
+							offset: 100,
+							generation: 1,
+						}),
+					)
+					.keepPending(LoadNextHistoryPage)
+					.send(
+						GraphViewMessage.RequestedCreateBranch({
+							commitHash: page1Commits[0]!.hash,
+							commitSubject: "Commit message 0",
+						}),
+					)
+					.keepPending(LoadNextHistoryPage)
+					.send(
+						GraphViewMessage.ConfirmedCreateBranch({
+							branchName: "feat/hook",
+							commitHash: page1Commits[0]!.hash,
+						}),
+					)
+					.expectExact(
+						LoadNextHistoryPage.make({
+							repositoryId: "repo-actions",
+							offset: 100,
+							generation: 1,
+						}),
+						CreateBranch.make({
+							repositoryId: "repo-actions",
+							branchName: "feat/hook",
+							commitHash: page1Commits[0]!.hash,
+							commitSubject: "Commit message 0",
+						}),
+					)
+					.keepPending(LoadNextHistoryPage)
+					.resolve(
+						CreateBranch,
+						GraphViewMessage.FailedCreateBranch({ error: hookErr }),
+					)
+					// Must preserve error AND reload snapshot so newly created branch/HEAD shows up.
+					.expectExact(
+						LoadNextHistoryPage.make({
+							repositoryId: "repo-actions",
+							offset: 100,
+							generation: 1,
+						}),
+						ReloadGraphPages.make({
+							repositoryId: "repo-actions",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.keepPending(ReloadGraphPages)
+					// Late response from old page generation 1 must be ignored after branch reload.
+					.resolve(
+						LoadNextHistoryPage,
+						GraphViewMessage.SucceededLoadNextPage({
+							page: {
+								commits: page2Commits,
+								offset: 100,
+								pageSize: 5000,
+								hasMore: false,
+								nextOffset: null,
+							},
+							generation: 1,
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-actions",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(page1Commits.slice(0, 2)),
+							extraPages: [],
+							generation: 2,
+						}),
+					)
+					.expectNone();
+
+				expect(story.model.data?.commits).toHaveLength(2);
+				expect(story.model.branchError).toEqual({
+					action: "Create branch",
+					error: hookErr,
+				});
+
+				// 2. ConfirmationChanged reopens DeleteBranchDialog with updated plan and notice.
+				story
+					.send(
+						GraphViewMessage.ConfirmedDeleteBranch({
+							branchName: "feat/stale",
+							expectedTipHash: "1111111111111111111111111111111111111111",
+							expectedUnreachableCommitCount: 0,
+						}),
+					)
+					.expectExact(
+						DeleteLocalBranch.make({
+							repositoryId: "repo-actions",
+							branchName: "feat/stale",
+							expectedTipHash: "1111111111111111111111111111111111111111",
+							expectedUnreachableCommitCount: 0,
+						}),
+					)
+					.resolve(
+						DeleteLocalBranch,
+						GraphViewMessage.SucceededDeleteBranch({
+							result: {
+								kind: "confirmationChanged",
+								branch: "feat/stale",
+								tipHash: "2222222222222222222222222222222222222222",
+								unreachableCommitCount: 3,
+							},
+						}),
+					)
+					.expectNone();
+
+				expect(story.model.branchDialog).toEqual({
+					_tag: "DeleteBranch",
+					branchName: "feat/stale",
+					initialPlan: {
+						kind: "confirm",
+						branch: "feat/stale",
+						tipHash: "2222222222222222222222222222222222222222",
+						unreachableCommitCount: 3,
+					},
+					confirmationChanged: true,
+				});
+
+				// 3. Operation completing on OperationStateKey triggers reload even when owned by another view lifetime.
+				story
+					.shared(OperationStateKey, {
+						runningByRepository: {},
+						completedRevisionByRepository: { "repo-actions": 5 },
+					})
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-actions",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(page1Commits.slice(0, 2)),
+							extraPages: [],
+							generation: 3,
+						}),
+					)
+					// 4. Worktree offer in delete dialog emits WorktreeActivated.
+					.send(
+						GraphViewMessage.RequestedOpenWorktreeFromDialog({
+							worktree: {
+								name: "wt-feature",
+								path: "/repos/wt-feature",
+								isMissing: false,
+								missingReason: null,
+							},
+						}),
+					)
+					.emitted(
+						GraphViewEvents.WorktreeActivated({
+							repositoryId: "repo-actions",
+							worktree: {
+								name: "wt-feature",
+								path: "/repos/wt-feature",
+								isMissing: false,
+								missingReason: null,
+							},
+						}),
+					);
+			}),
+	);
+
+	it.effect(
+		"surfaces configCleanupError on Deleted and queues reload when operation finishes during initial load",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(2, 0);
+				const story = yield* Story.make(GraphViewNoDeps, {
+					repositoryId: "repo-init-op",
+					repositoryName: "canopy",
+				});
+
+				// Operation finishes while initial LoadGraphSnapshot is still in flight -> reload follows snapshot.
+				story
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-init-op",
+							generation: 1,
+						}),
+					)
+					.keepPending(LoadGraphSnapshot)
+					.shared(OperationStateKey, {
+						runningByRepository: {},
+						completedRevisionByRepository: { "repo-init-op": 2 },
+					})
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits),
+							generation: 1,
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-init-op",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							generation: 2,
+						}),
+					)
+					.expectNone();
+
+				const cleanupError: CommandError = {
+					message:
+						"Deleted local branch 'feat/warn', but could not remove its git config section",
+					output: "error: could not lock config file .git/config",
+					command: "git config --local --remove-section branch.feat/warn",
+					exitCode: 255,
+					failureClass: { kind: "Other" },
+				};
+				story
+					.send(
+						GraphViewMessage.SucceededDeleteBranch({
+							result: {
+								kind: "deleted",
+								branch: "feat/warn",
+								configCleanupError: cleanupError,
+							},
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-init-op",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							generation: 3,
+						}),
+					)
+					.expectNone();
+
+				expect(story.model.branchError).toEqual({
+					action: "Delete branch",
+					error: cleanupError,
+				});
 			}),
 	);
 });

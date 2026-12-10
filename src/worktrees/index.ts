@@ -1,5 +1,8 @@
 export { WorktreeIpc } from "./worktree-ipc";
-export { OpenWorktreeResultSchema } from "./worktree-ipc-schemas";
+export {
+	isParadevWorkspace,
+	OpenWorktreeResultSchema,
+} from "./worktree-ipc-schemas";
 export {
 	buildWorktreeLabelsByCommit,
 	describeMissingWorktree,

@@ -1,13 +1,42 @@
 import { Layer, Schema } from "effect";
-import { Command, Component, Mount, Subscription, UiSchema } from "effect/ui";
-import { Html, HtmlCommand, HtmlSubscription } from "effect/ui/html";
+import { Component, Mount, UiSchema } from "effect/ui";
+import { Html } from "effect/ui/html";
+import { focusBranchContextMenuItemCommand } from "../branches";
+import { OperationStateKey } from "../components";
 import { WorktreeActivation } from "../worktrees";
-import { LoadGraphSnapshot, LoadNextHistoryPage } from "./graph-commands";
-import { GraphIpc } from "./graph-ipc";
 import {
-	ReloadGraphPages,
-	repositoryChangesStream,
-} from "./graph-reload-command";
+	applyCreateBranchResult,
+	applyDeleteLocalBranchResult,
+	graphSubscriptions,
+	openBranchMenuTransition,
+	openCommitMenuTransition,
+	planConfirmedCreateBranch,
+	planConfirmedDeleteBranch,
+	reloadOnCompletedOperation,
+	reloadOnFailedCreateBranch,
+	requestCreateBranchPatch,
+	requestDeleteBranchPatch,
+} from "./graph-branch-actions";
+import {
+	CreateBranch,
+	DeleteLocalBranch,
+	graphBranchCommandLayers,
+} from "./graph-branch-commands";
+import {
+	buildActionCommand,
+	focusContextMenuOpenerCommand,
+	graphViewIpcLayers,
+	LoadGraphSnapshot,
+	LoadNextHistoryPage,
+	resolveSelectionTransition,
+	withCompletedOperationRevision,
+} from "./graph-commands";
+import { ReloadGraphPages } from "./graph-reload-command";
+import {
+	enterOverflowPatch,
+	leaveOverflowPatch,
+	toggleOverflowPatch,
+} from "./graph-row-view";
 import { resolveCommitHashForRowId } from "./graph-selection";
 import {
 	createInitialGraphModel,
@@ -15,11 +44,7 @@ import {
 	GraphViewModel,
 	pruneVisibleOverflow,
 } from "./graph-view-model";
-import { renderGraphView, selectedRowRef } from "./graph-view-render";
-import type {
-	GraphTransitionAction,
-	GraphTransitionPlan,
-} from "./graph-view-transitions";
+import { renderGraphView } from "./graph-view-render";
 import {
 	planNextPageTransition,
 	transitionFailedLoadSnapshot,
@@ -36,69 +61,13 @@ import {
 } from "./graph-view-transitions";
 import { ObserveViewportHeight } from "./graph-viewport-mount";
 
-export { LoadGraphSnapshot, LoadNextHistoryPage, ReloadGraphPages };
-
-function assertNeverAction(value: never): never {
-	throw new Error(
-		`Unexpected graph transition action: ${JSON.stringify(value)}`,
-	);
-}
-
-function buildActionCommand(
-	repositoryId: string,
-	action: GraphTransitionAction | null,
-) {
-	if (action === null) {
-		return null;
-	}
-	switch (action.kind) {
-		case "loadSnapshot": {
-			return LoadGraphSnapshot.make({
-				repositoryId,
-				generation: action.generation,
-			});
-		}
-		case "reloadPages": {
-			return ReloadGraphPages.make({
-				repositoryId,
-				pageCount: action.pageCount,
-				generation: action.generation,
-			});
-		}
-		case "loadNextPage": {
-			return LoadNextHistoryPage.make({
-				repositoryId,
-				offset: action.offset,
-				generation: action.generation,
-			});
-		}
-		default: {
-			return assertNeverAction(action);
-		}
-	}
-}
-
-function focusSelectedRowCmd() {
-	return HtmlCommand.Focus.make({
-		ref: selectedRowRef,
-		options: { preventScroll: true },
-	}).pipe(Command.asNoop);
-}
-
-function resolveSelectionTransition(
-	repositoryId: string,
-	plan: GraphTransitionPlan,
-) {
-	const cmd = buildActionCommand(repositoryId, plan.action);
-	if (plan.focusSelectedRow !== true) {
-		return cmd !== null ? { model: plan.model, cmds: [cmd] as const } : null;
-	}
-	const focusCmd = focusSelectedRowCmd();
-	return {
-		model: plan.model,
-		cmds: cmd !== null ? ([cmd, focusCmd] as const) : ([focusCmd] as const),
-	};
-}
+export {
+	CreateBranch,
+	DeleteLocalBranch,
+	LoadGraphSnapshot,
+	LoadNextHistoryPage,
+	ReloadGraphPages,
+};
 
 export const GraphViewEvents = UiSchema.TaggedEnum({
 	WorktreeActivated: {
@@ -117,6 +86,12 @@ export const GraphViewNoDeps = Html.component({
 	model: GraphViewModel,
 	message: GraphViewMessage,
 	events: GraphViewEvents,
+	reads: {
+		operations: {
+			owner: OperationStateKey,
+			onChange: () => GraphViewMessage.ChangedOperationState(),
+		},
+	},
 }).make({
 	init: ($) => {
 		const model = createInitialGraphModel();
@@ -143,10 +118,10 @@ export const GraphViewNoDeps = Html.component({
 			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
 		},
 		SucceededLoadSnapshot: ($, { snapshot, generation }) => {
-			const plan = transitionSucceededLoadSnapshot(
-				$.model,
-				snapshot,
-				generation,
+			const plan = withCompletedOperationRevision(
+				transitionSucceededLoadSnapshot($.model, snapshot, generation),
+				$.reads.operations,
+				$.props.repositoryId,
 			);
 			const cmd = buildActionCommand($.props.repositoryId, plan.action);
 			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
@@ -157,11 +132,15 @@ export const GraphViewNoDeps = Html.component({
 			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
 		},
 		SucceededReloadGraph: ($, { snapshot, extraPages, generation }) => {
-			const plan = transitionSucceededReloadGraph(
-				$.model,
-				snapshot,
-				extraPages,
-				generation,
+			const plan = withCompletedOperationRevision(
+				transitionSucceededReloadGraph(
+					$.model,
+					snapshot,
+					extraPages,
+					generation,
+				),
+				$.reads.operations,
+				$.props.repositoryId,
 			);
 			const cmd = buildActionCommand($.props.repositoryId, plan.action);
 			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
@@ -180,9 +159,7 @@ export const GraphViewNoDeps = Html.component({
 			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
 		},
 		ResizedViewport: ($, { height }) => {
-			if (height <= 0 || height === $.model.viewportHeight) {
-				return $.model;
-			}
+			if (height <= 0 || height === $.model.viewportHeight) return $.model;
 			const plan = planNextPageTransition(
 				pruneVisibleOverflow({ ...$.model, viewportHeight: height }),
 			);
@@ -218,42 +195,14 @@ export const GraphViewNoDeps = Html.component({
 					worktree,
 				}),
 			),
-		ToggledOverflow: ($, { rowId }) => {
-			if ($.model.openOverflowRowId === rowId) {
-				return $.evolve({
-					openOverflowRowId: null,
-					hoverOverflowRowId: null,
-					suppressedHoverOverflowRowId:
-						$.model.hoverOverflowRowId === rowId ? rowId : null,
-				});
-			}
-			return $.evolve({
-				openOverflowRowId: rowId,
-				hoverOverflowRowId: $.model.hoverOverflowRowId === rowId ? rowId : null,
-				suppressedHoverOverflowRowId: null,
-			});
-		},
+		ToggledOverflow: ($, { rowId }) =>
+			$.evolve(toggleOverflowPatch($.model, rowId)),
 		EnteredOverflow: ($, { rowId }) =>
 			$.model.suppressedHoverOverflowRowId === rowId
 				? $.model
-				: $.evolve({
-						hoverOverflowRowId: rowId,
-						...($.model.openOverflowRowId !== null &&
-						$.model.openOverflowRowId !== rowId
-							? { openOverflowRowId: null }
-							: {}),
-					}),
+				: $.evolve(enterOverflowPatch($.model, rowId)),
 		LeftOverflow: ($, { rowId }) =>
-			$.evolve({
-				hoverOverflowRowId:
-					$.model.hoverOverflowRowId === rowId
-						? null
-						: $.model.hoverOverflowRowId,
-				suppressedHoverOverflowRowId:
-					$.model.suppressedHoverOverflowRowId === rowId
-						? null
-						: $.model.suppressedHoverOverflowRowId,
-			}),
+			$.evolve(leaveOverflowPatch($.model, rowId)),
 		ClosedOverflow: ($) =>
 			$.evolve({
 				openOverflowRowId: null,
@@ -278,29 +227,113 @@ export const GraphViewNoDeps = Html.component({
 			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
 		},
 		DismissedNextPageError: ($) => $.evolve({ nextPageError: null }),
+		OpenedCommitMenu: ($, args) => {
+			const next = openCommitMenuTransition(
+				$.reads.operations,
+				$.props.repositoryId,
+				args,
+			);
+			return $.evolve(next.patch).run(next.cmd);
+		},
+		OpenedBranchMenu: ($, args) => {
+			const next = openBranchMenuTransition(
+				$.reads.operations,
+				$.props.repositoryId,
+				args,
+			);
+			return $.evolve(next.patch).run(next.cmd);
+		},
+		ClosedContextMenu: ($) => {
+			const cmd = focusContextMenuOpenerCommand($.model);
+			const next = $.evolve({ contextMenu: null });
+			return cmd !== null ? next.run(cmd) : next;
+		},
+		NavigatedContextMenu: ($, { target }) =>
+			$.set($.model).run(focusBranchContextMenuItemCommand(target)),
+		RequestedCreateBranch: ($, args) =>
+			$.evolve(
+				requestCreateBranchPatch(
+					$.model,
+					$.reads.operations,
+					$.props.repositoryId,
+					args,
+				),
+			),
+		RequestedDeleteBranch: ($, args) =>
+			$.evolve(
+				requestDeleteBranchPatch(
+					$.model,
+					$.reads.operations,
+					$.props.repositoryId,
+					args,
+				),
+			),
+		ClosedBranchDialog: ($) => $.evolve({ branchDialog: null }),
+		ConfirmedCreateBranch: ($, args) => {
+			const cmd = planConfirmedCreateBranch(
+				$.props.repositoryId,
+				$.reads.operations,
+				$.model.branchDialog,
+				args,
+			);
+			return cmd === null
+				? $.model
+				: $.evolve({ branchDialog: null, branchError: null }).run(cmd);
+		},
+		SucceededCreateBranch: ($, args) => {
+			const plan = applyCreateBranchResult($.model, args);
+			const cmd = buildActionCommand($.props.repositoryId, plan.action);
+			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
+		},
+		FailedCreateBranch: ($, { error }) => {
+			const plan = reloadOnFailedCreateBranch($.model, error);
+			const cmd = buildActionCommand($.props.repositoryId, plan.action);
+			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
+		},
+		ConfirmedDeleteBranch: ($, args) => {
+			const cmd = planConfirmedDeleteBranch(
+				$.props.repositoryId,
+				$.reads.operations,
+				args,
+			);
+			return cmd === null
+				? $.model
+				: $.evolve({ branchDialog: null, branchError: null }).run(cmd);
+		},
+		SucceededDeleteBranch: ($, { result }) => {
+			const plan = applyDeleteLocalBranchResult($.model, result);
+			const cmd = buildActionCommand($.props.repositoryId, plan.action);
+			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
+		},
+		FailedDeleteBranch: ($, { error }) =>
+			$.evolve({ branchError: { action: "Delete branch", error } }),
+		RequestedOpenWorktreeFromDialog: ($, { worktree }) =>
+			$.evolve({ branchDialog: null }).emit(
+				GraphViewEvents.WorktreeActivated({
+					repositoryId: $.props.repositoryId,
+					worktree,
+				}),
+			),
+		DismissedBranchError: ($) => $.evolve({ branchError: null }),
+		ChangedOperationState: ($) => {
+			const plan = reloadOnCompletedOperation(
+				$.props.repositoryId,
+				$.reads.operations,
+				$.model,
+			);
+			if (plan === null) return $.model;
+			const cmd = buildActionCommand($.props.repositoryId, plan.action);
+			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
+		},
 	},
-	subscriptions: ({ model }) => {
-		const hasVisibleOverflow =
-			model.openOverflowRowId !== null || model.hoverOverflowRowId !== null;
-		return [
-			Subscription.make("repositoryChanges", repositoryChangesStream),
-			(hasVisibleOverflow || model.selectedRowId !== null) &&
-				HtmlSubscription.shortcuts([
-					{
-						key: "Escape",
-						message: hasVisibleOverflow
-							? GraphViewMessage.ClosedOverflow()
-							: GraphViewMessage.ClearedSelection(),
-					},
-				]),
-		];
-	},
+	subscriptions: ({ model }) => graphSubscriptions(model),
 	view: (h, model) =>
 		renderGraphView(
 			h,
 			h.props.repositoryName,
 			h.props.repositoryId,
 			model,
+			h.reads.operations,
 			ObserveViewportHeight({
 				repositoryId: h.props.repositoryId,
 				ready: model.phase === "ready",
@@ -314,10 +347,6 @@ export const GraphViewNoDeps = Html.component({
 
 export const GraphView = GraphViewNoDeps.pipe(
 	Component.provide(
-		Layer.mergeAll(
-			LoadGraphSnapshot.layer,
-			LoadNextHistoryPage.layer,
-			ReloadGraphPages.layer,
-		).pipe(Layer.provideMerge(GraphIpc.layerTauri)),
+		Layer.mergeAll(graphViewIpcLayers, graphBranchCommandLayers),
 	),
 );

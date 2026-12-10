@@ -3,6 +3,9 @@ use std::fmt::Write;
 use ts_rs::TS;
 
 use crate::commands::worktrees::OpenWorktreeResult;
+use crate::git::branches::{
+    BranchNameValidation, CreateBranchResult, DeleteLocalBranchResult, LocalBranchDeletePlan,
+};
 use crate::git::commit_detail::{ChangedFile, CommitDetail, FileChangeStatus};
 use crate::git::diff::{DiffHunk, DiffLine, DiffLineKind, FileDiff};
 use crate::git::error::{CommandError, FailureClass};
@@ -89,6 +92,10 @@ pub fn render_typescript_bindings() -> String {
         FileDiff::decl(&cfg),
         ParadevWorkspace::decl(&cfg),
         OpenWorktreeResult::decl(&cfg),
+        BranchNameValidation::decl(&cfg),
+        CreateBranchResult::decl(&cfg),
+        LocalBranchDeletePlan::decl(&cfg),
+        DeleteLocalBranchResult::decl(&cfg),
     ];
 
     for declaration in declarations {
@@ -149,6 +156,10 @@ mod tests {
             "export type FileDiff =",
             "export type ParadevWorkspace =",
             "export type OpenWorktreeResult =",
+            "export type BranchNameValidation =",
+            "export type CreateBranchResult =",
+            "export type LocalBranchDeletePlan =",
+            "export type DeleteLocalBranchResult =",
         ] {
             assert!(first.contains(expected), "missing `{expected}` in bindings");
         }
