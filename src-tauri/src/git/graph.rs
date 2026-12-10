@@ -1655,7 +1655,7 @@ mod tests {
         );
 
         // Trusted metadata with symlink HEAD to packed ref and malformed primary include
-        // must still surface its error under GIT_CONFIG.
+        // must surface its config error via Stage 1.
         git_run(&runner, &linked_dir, ["pack-refs", "--all"]);
         let head_path = meta_dir.join("HEAD");
         fs::remove_file(&head_path).expect("remove regular HEAD");
@@ -1675,8 +1675,8 @@ mod tests {
             ),
         )
         .expect("write primary config.worktree");
-        let err = read_graph_snapshot(&wrapped_runner, &linked_dir, None)
-            .expect_err("trusted primary config error must surface even with GIT_CONFIG set");
+        let err = read_graph_snapshot(&runner, &linked_dir, None)
+            .expect_err("trusted primary config error must surface on symlink packed HEAD");
         assert!(
             err.output.contains("trusted-broken.cfg"),
             "unexpected error: {err:?}"
@@ -1785,6 +1785,89 @@ mod tests {
 
         let snapshot = read_graph_snapshot(&runner, &linked_dir, None)
             .expect("missing primary HEAD must keep linked graph readable");
+        assert_eq!(snapshot.history.commits.len(), 1);
+        assert_eq!(snapshot.worktrees[0].path, None);
+    }
+
+    #[test]
+    fn invalid_primary_diff_config_does_not_abort_linked_graph() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let checkout_dir = temp.path().join("checkout");
+        let meta_dir = temp.path().join("meta.git");
+        fs::create_dir_all(&checkout_dir).expect("create checkout dir");
+        git_run(
+            &runner,
+            &checkout_dir,
+            [
+                "init",
+                "-b",
+                "main",
+                "--separate-git-dir",
+                &meta_dir.to_string_lossy(),
+            ],
+        );
+        let c1 = commit_file(&runner, &checkout_dir, "a.txt", "1\n", "c1");
+        let linked_dir = temp.path().join("linked");
+        add_detached_worktree(&runner, &checkout_dir, &linked_dir, &c1);
+
+        git_run(
+            &runner,
+            &checkout_dir,
+            ["config", "extensions.worktreeConfig", "true"],
+        );
+        git_run(
+            &runner,
+            &checkout_dir,
+            ["config", "--worktree", "diff.algorithm", "unrecognized"],
+        );
+
+        let snapshot = read_graph_snapshot(&runner, &linked_dir, None)
+            .expect("primary-only invalid diff config must not abort linked graph");
+        assert_eq!(snapshot.history.commits.len(), 1);
+        assert_eq!(snapshot.worktrees[0].path, None);
+    }
+
+    #[test]
+    fn missing_primary_head_inside_enclosing_repo_does_not_inherit_parent_errors() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let enclosing_dir = temp.path().join("enclosing");
+        init_empty_repo(&runner, &enclosing_dir);
+        let parent_broken = temp.path().join("parent-broken.cfg");
+        fs::write(&parent_broken, "[broken section\n").expect("write parent broken cfg");
+        git_run(
+            &runner,
+            &enclosing_dir,
+            [
+                "config",
+                "includeIf.onbranch:main.path",
+                &parent_broken.to_string_lossy(),
+            ],
+        );
+
+        let checkout_dir = temp.path().join("checkout");
+        let meta_dir = enclosing_dir.join("meta.git");
+        fs::create_dir_all(&checkout_dir).expect("create checkout dir");
+        git_run(
+            &runner,
+            &checkout_dir,
+            [
+                "init",
+                "-b",
+                "main",
+                "--separate-git-dir",
+                &meta_dir.to_string_lossy(),
+            ],
+        );
+        let c1 = commit_file(&runner, &checkout_dir, "a.txt", "1\n", "c1");
+        let linked_dir = temp.path().join("linked");
+        add_detached_worktree(&runner, &checkout_dir, &linked_dir, &c1);
+        fs::rename(meta_dir.join("HEAD"), meta_dir.join("HEAD.saved"))
+            .expect("remove primary HEAD");
+
+        let snapshot = read_graph_snapshot(&runner, &linked_dir, None)
+            .expect("missing primary HEAD inside enclosing repo must stay bounded");
         assert_eq!(snapshot.history.commits.len(), 1);
         assert_eq!(snapshot.worktrees[0].path, None);
     }

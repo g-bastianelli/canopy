@@ -94,6 +94,31 @@ impl ProcessRunner {
         S: AsRef<OsStr>,
     {
         let args_vec = collect_args(args);
+        let (executable, display_command) = self.prepare_git_invocation(&args_vec)?;
+        let mut command = self.build_git_command(executable, cwd, mode, &args_vec);
+        spawn_git_output(&mut command, display_command)
+    }
+
+    /// Runs a read-only `git config` probe with `GIT_CONFIG` cleared and optional
+    /// discovery ceiling enforcement via `GIT_CEILING_DIRECTORIES`.
+    pub(crate) fn run_git_config_probe<I, S>(
+        &self,
+        cwd: &Path,
+        ceiling_dir: Option<&Path>,
+        args: I,
+    ) -> Result<ProcessOutput, CommandError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let args_vec = collect_args(args);
+        let (executable, display_command) = self.prepare_git_invocation(&args_vec)?;
+        let mut command =
+            self.build_git_config_probe_command(executable, cwd, ceiling_dir, &args_vec);
+        spawn_git_output(&mut command, display_command)
+    }
+
+    fn prepare_git_invocation(&self, args: &[OsString]) -> Result<(&Path, String), CommandError> {
         let executable = self
             .shell_env
             .executable(ExecutableKind::Git)
@@ -103,21 +128,8 @@ impl ProcessRunner {
                     self.shell_env.path_source(),
                 )
             })?;
-        let display_command = format_command_line(ExecutableKind::Git.binary_name(), &args_vec);
-
-        let mut command = self.build_git_command(executable, cwd, mode, &args_vec);
-
-        let raw = command
-            .output()
-            .map_err(|error| CommandError::spawn_failed(display_command.clone(), &error))?;
-
-        Ok(ProcessOutput {
-            stdout: raw.stdout,
-            stderr: raw.stderr,
-            exit_code: raw.status.code(),
-            success: raw.status.success(),
-            command: display_command,
-        })
+        let display_command = format_command_line(ExecutableKind::Git.binary_name(), args);
+        Ok((executable, display_command))
     }
 
     /// Resolves `path` to its canonical git working-copy root using
@@ -318,6 +330,38 @@ impl ProcessRunner {
 
         command
     }
+
+    fn build_git_config_probe_command(
+        &self,
+        executable: &Path,
+        cwd: &Path,
+        ceiling_dir: Option<&Path>,
+        args: &[OsString],
+    ) -> Command {
+        let mut command = self.build_git_command(executable, cwd, GitRunMode::Read, args);
+        command.env_remove("GIT_CONFIG");
+        if let Some(ceiling) = ceiling_dir {
+            command.env("GIT_CEILING_DIRECTORIES", ceiling);
+        }
+        command
+    }
+}
+
+fn spawn_git_output(
+    command: &mut Command,
+    display_command: String,
+) -> Result<ProcessOutput, CommandError> {
+    let raw = command
+        .output()
+        .map_err(|error| CommandError::spawn_failed(display_command.clone(), &error))?;
+
+    Ok(ProcessOutput {
+        stdout: raw.stdout,
+        stderr: raw.stderr,
+        exit_code: raw.status.code(),
+        success: raw.status.success(),
+        command: display_command,
+    })
 }
 
 fn collect_args<I, S>(args: I) -> Vec<OsString>
@@ -787,5 +831,33 @@ exit 128
                 "expected `{key}` to be explicitly removed from child env"
             );
         }
+    }
+
+    #[test]
+    fn git_config_probe_clears_git_config_and_sets_ceiling_directory() {
+        let runner = real_git_runner();
+        let ceiling = Path::new("/tmp/enclosing");
+        let bounded = runner.build_git_config_probe_command(
+            Path::new("git"),
+            Path::new("."),
+            Some(ceiling),
+            &[OsString::from("config")],
+        );
+        let bounded_envs: Vec<(&OsStr, Option<&OsStr>)> = bounded.get_envs().collect();
+        assert!(bounded_envs.contains(&(OsStr::new("GIT_CONFIG"), None)));
+        assert!(bounded_envs.contains(&(
+            OsStr::new("GIT_CEILING_DIRECTORIES"),
+            Some(ceiling.as_os_str()),
+        )));
+
+        let unbounded = runner.build_git_config_probe_command(
+            Path::new("git"),
+            Path::new("."),
+            None,
+            &[OsString::from("config")],
+        );
+        let unbounded_envs: Vec<(&OsStr, Option<&OsStr>)> = unbounded.get_envs().collect();
+        assert!(unbounded_envs.contains(&(OsStr::new("GIT_CONFIG"), None)));
+        assert!(unbounded_envs.contains(&(OsStr::new("GIT_CEILING_DIRECTORIES"), None)));
     }
 }

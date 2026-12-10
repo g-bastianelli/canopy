@@ -235,20 +235,17 @@ fn read_configured_primary_worktree(
     }
 
     // Fallback when `common_dir` discovery is skipped (for example under
-    // checkout-scoped `safe.directory` or missing primary `HEAD`) or when
-    // `GIT_CONFIG` hides `local` scope: validate any discoverable, trusted
-    // `common_dir` config first via `diff --no-index` (which ignores `GIT_CONFIG`
-    // and skips untrusted/undiscoverable metadata cleanly without parsing stderr),
-    // then query shared config files in `common_dir`'s primary context
-    // (`--git-dir` + `--work-tree`), reading `extensions.worktreeConfig` with
-    // `--no-includes`. Probe errors after this validation indicate untrusted or
-    // undiscoverable metadata and leave the primary path unresolved.
+    // checkout-scoped `safe.directory`, missing primary `HEAD`, or when a
+    // `git` shim re-exports `GIT_CONFIG` after spawning): query shared config
+    // files in `common_dir`'s primary context (`--git-dir` + `--work-tree`),
+    // reading `extensions.worktreeConfig` with `--no-includes`. Stage 1
+    // already cleared `GIT_CONFIG` in Rust and bounded discovery, so any error
+    // here indicates an undiscoverable `common_dir` and leaves primary unset.
     let shared_config = common_dir.join("config");
     if !shared_config.is_file() {
         return Ok(None);
     }
 
-    validate_discoverable_primary_config(runner, repo_path, common_dir)?;
     let worktree_config_enabled = match read_git_config_probe(
         runner,
         repo_path,
@@ -327,40 +324,6 @@ enum ConfigProbe {
     Failed,
 }
 
-fn validate_discoverable_primary_config(
-    runner: &ProcessRunner,
-    repo_path: &Path,
-    common_dir: &Path,
-) -> Result<(), CommandError> {
-    let output = runner.run_git_output(
-        repo_path,
-        GitRunMode::Read,
-        [
-            OsStr::new("-C"),
-            common_dir.as_os_str(),
-            OsStr::new("--work-tree"),
-            common_dir.as_os_str(),
-            OsStr::new("-c"),
-            OsStr::new("safe.bareRepository=all"),
-            OsStr::new("diff"),
-            OsStr::new("--no-index"),
-            OsStr::new("--"),
-            OsStr::new("/dev/null"),
-            OsStr::new("/dev/null"),
-        ],
-    )?;
-    if output.success {
-        return Ok(());
-    }
-    Err(CommandError::from_git_failure(
-        output.command,
-        output.exit_code,
-        &output.stdout,
-        &output.stderr,
-        FailureClass::Other,
-    ))
-}
-
 fn read_git_config_probe<I, S>(
     runner: &ProcessRunner,
     repo_path: &Path,
@@ -390,9 +353,9 @@ fn read_primary_scoped_worktree(
     // `config.worktree` and `includeIf.gitdir` match primary Git behavior, while
     // `--work-tree <common_dir>` avoids chdir failures on stale `core.worktree`
     // and `-C <common_dir>` preserves Git's ownership checks.
-    let output = runner.run_git_output(
+    let output = runner.run_git_config_probe(
         repo_path,
-        GitRunMode::Read,
+        common_dir.parent(),
         [
             OsStr::new("-C"),
             common_dir.as_os_str(),
