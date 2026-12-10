@@ -208,56 +208,111 @@ fn resolve_primary_checkout_override(
         return Ok(Some(canonical_repo.to_path_buf()));
     }
 
-    // Check Git's ownership trust on `common_dir` before bypassing discovery with `--git-dir`.
-    let trust_output = runner.run_git_output(
-        repo_path,
-        GitRunMode::Read,
-        [
-            OsStr::new("-C"),
-            common_dir.as_os_str(),
-            OsStr::new("-c"),
-            OsStr::new("safe.bareRepository=all"),
-            OsStr::new("rev-parse"),
-            OsStr::new("--git-dir"),
-        ],
-    )?;
-    if !trust_output.success {
+    let Some(raw_worktree) = read_configured_primary_worktree(runner, repo_path, common_dir)?
+    else {
         return Ok(None);
-    }
-
-    let config_output = runner.run_git_output(
-        repo_path,
-        GitRunMode::Read,
-        [
-            OsStr::new("--git-dir"),
-            common_dir.as_os_str(),
-            OsStr::new("config"),
-            OsStr::new("--null"),
-            OsStr::new("--get"),
-            OsStr::new("core.worktree"),
-        ],
-    )?;
-
-    if !config_output.success {
-        return Ok(None);
-    }
-
-    let raw_worktree = config_output
-        .stdout
-        .strip_suffix(b"\0")
-        .unwrap_or(&config_output.stdout);
-
+    };
     if raw_worktree.is_empty() {
         return Ok(None);
     }
 
-    let candidate = join_and_canonicalize(common_dir, Path::new(OsStr::from_bytes(raw_worktree)));
+    let candidate = join_and_canonicalize(common_dir, Path::new(OsStr::from_bytes(&raw_worktree)));
     if !candidate.is_dir() {
         return Ok(None);
     }
 
     let candidate_git_dir = read_optional_canonical_git_dir(runner, repo_path, &candidate)?;
     Ok((candidate_git_dir.as_deref() == Some(common_dir)).then_some(candidate))
+}
+
+fn read_configured_primary_worktree(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    common_dir: &Path,
+) -> Result<Option<Vec<u8>>, CommandError> {
+    if is_worktree_config_enabled(runner, repo_path)? {
+        let primary_worktree_config = common_dir.join("config.worktree");
+        if primary_worktree_config.is_file()
+            && let Some(value) = read_git_config_value(
+                runner,
+                repo_path,
+                [
+                    OsStr::new("config"),
+                    OsStr::new("--includes"),
+                    OsStr::new("--null"),
+                    OsStr::new("--file"),
+                    primary_worktree_config.as_os_str(),
+                    OsStr::new("--get"),
+                    OsStr::new("core.worktree"),
+                ],
+                true,
+            )?
+        {
+            return Ok(Some(value));
+        }
+    }
+
+    read_git_config_value(
+        runner,
+        repo_path,
+        [
+            OsStr::new("config"),
+            OsStr::new("--null"),
+            OsStr::new("--get"),
+            OsStr::new("core.worktree"),
+        ],
+        true,
+    )
+}
+
+fn is_worktree_config_enabled(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+) -> Result<bool, CommandError> {
+    let value = read_git_config_value(
+        runner,
+        repo_path,
+        [
+            OsStr::new("config"),
+            OsStr::new("--type=bool"),
+            OsStr::new("--get"),
+            OsStr::new("extensions.worktreeConfig"),
+        ],
+        false,
+    )?;
+    Ok(value.as_deref() == Some(b"true"))
+}
+
+fn read_git_config_value<I, S>(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    args: I,
+    null_terminated: bool,
+) -> Result<Option<Vec<u8>>, CommandError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let output = runner.run_git_output(repo_path, GitRunMode::Read, args)?;
+    if output.success {
+        let suffix = if null_terminated {
+            b"\0".as_slice()
+        } else {
+            b"\n".as_slice()
+        };
+        let trimmed = output.stdout.strip_suffix(suffix).unwrap_or(&output.stdout);
+        return Ok(Some(trimmed.to_vec()));
+    }
+    if output.exit_code == Some(1) {
+        return Ok(None);
+    }
+    Err(CommandError::from_git_failure(
+        output.command,
+        output.exit_code,
+        &output.stdout,
+        &output.stderr,
+        FailureClass::Other,
+    ))
 }
 
 fn read_optional_canonical_git_dir(

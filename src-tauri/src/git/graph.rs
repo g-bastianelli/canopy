@@ -1133,6 +1133,44 @@ mod tests {
     }
 
     #[test]
+    fn malformed_primary_worktree_config_surfaces_error() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let checkout_dir = temp.path().join("checkout");
+        let meta_dir = temp.path().join("meta.git");
+        fs::create_dir_all(&checkout_dir).expect("create checkout dir");
+        git_run(
+            &runner,
+            &checkout_dir,
+            [
+                "init",
+                "-b",
+                "main",
+                "--separate-git-dir",
+                &meta_dir.to_string_lossy(),
+            ],
+        );
+        let c1 = commit_file(&runner, &checkout_dir, "a.txt", "1\n", "c1");
+        let linked_dir = temp.path().join("linked");
+        add_detached_worktree(&runner, &checkout_dir, &linked_dir, &c1);
+
+        git_run(
+            &runner,
+            &linked_dir,
+            ["config", "extensions.worktreeConfig", "yes"],
+        );
+        fs::write(meta_dir.join("config.worktree"), "[broken section\n")
+            .expect("write malformed config.worktree");
+
+        let err = read_graph_snapshot(&runner, &linked_dir, None)
+            .expect_err("malformed primary config.worktree must preserve git error");
+        assert!(
+            err.output.contains("config.worktree"),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[test]
     fn paging_with_stash_namespace_collision_and_working_tree_path_conflict() {
         let runner = real_git_runner();
         let temp = TempDir::new().expect("temp dir");
