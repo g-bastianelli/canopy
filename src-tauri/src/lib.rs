@@ -57,6 +57,8 @@ pub fn run() {
             commands::repositories::open_repository,
             commands::repositories::close_repository,
             commands::repositories::list_repositories,
+            commands::graph::get_graph_snapshot,
+            commands::graph::get_graph_history_page,
         ]);
 
     let builder = if updater::is_plugin_configured(context.config().plugins.0.get("updater")) {

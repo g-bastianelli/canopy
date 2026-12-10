@@ -217,13 +217,6 @@ impl RepositoryRegistry {
 
     /// Runs a concurrent read-only operation against a repository without
     /// acquiring the per-repository mutation lock.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by read commands starting in slice 1 (NOT-985)"
-        )
-    )]
     pub(crate) async fn run_read_operation<T, F>(
         &self,
         repository_id: &RepositoryId,

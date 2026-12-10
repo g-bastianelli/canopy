@@ -7,6 +7,8 @@ export const REPOSITORY_EVENTS = {
 	operationFinished: "canopy://operation-finished",
 } as const;
 
+export const DEFAULT_HISTORY_PAGE_SIZE = 5000;
+
 export type PathSource = "loginShell" | "inheritedFallback";
 
 export type ExecutablesInfo = { git: string | null, gh: string | null, paradev: string | null, pathSource: PathSource, };
@@ -24,4 +26,24 @@ export type RepositoryChangedEvent = { repositoryId: RepositoryId, };
 export type OperationStartedEvent = { repositoryId: RepositoryId, operation: string, };
 
 export type OperationFinishedEvent = { repositoryId: RepositoryId, operation: string, succeeded: boolean, };
+
+export type GraphCommit = { hash: string, parents: Array<string>, authorName: string, authorEmail: string, authorTimestamp: number, subject: string, };
+
+export type HistoryPage = { commits: Array<GraphCommit>, offset: number, pageSize: number, hasMore: boolean, nextOffset: number | null, };
+
+export type BranchUpstream = { refName: string, shortName: string, remoteName: string | null, remoteRef: string | null, };
+
+export type LocalBranchRef = { name: string, refName: string, target: string, upstream: BranchUpstream | null, };
+
+export type RemoteBranchRef = { name: string, refName: string, remote: string, branch: string, target: string, isDefault: boolean, };
+
+export type TagRef = { name: string, refName: string, target: string, isAnnotated: boolean, };
+
+export type HeadState = { "kind": "branch", name: string, refName: string, commit: string, } | { "kind": "detached", commit: string, } | { "kind": "unborn", name: string, refName: string, };
+
+export type RepositoryRefs = { head: HeadState, localBranches: Array<LocalBranchRef>, remoteBranches: Array<RemoteBranchRef>, tags: Array<TagRef>, };
+
+export type WorktreeInfo = { path: string | null, name: string, head: string | null, branch: string | null, branchRef: string | null, isDetached: boolean, isBare: boolean, isLocked: boolean, lockReason: string | null, isMissing: boolean, missingReason: string | null, isCurrent: boolean, };
+
+export type GraphSnapshot = { refs: RepositoryRefs, worktrees: Array<WorktreeInfo>, history: HistoryPage, };
 
