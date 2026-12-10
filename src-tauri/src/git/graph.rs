@@ -1652,6 +1652,29 @@ mod tests {
             set_snapshot.worktrees[0].path,
             Some(canonical_checkout.to_string_lossy().into_owned())
         );
+
+        // Trusted metadata with malformed primary include must still surface its error under GIT_CONFIG.
+        git_run(
+            &runner,
+            &checkout_dir,
+            ["config", "extensions.worktreeConfig", "true"],
+        );
+        let broken_include = temp.path().join("trusted-broken.cfg");
+        fs::write(&broken_include, "[broken section\n").expect("write broken include");
+        fs::write(
+            meta_dir.join("config.worktree"),
+            format!(
+                "[includeIf \"onbranch:main\"]\n\tpath = {}\n",
+                broken_include.display()
+            ),
+        )
+        .expect("write primary config.worktree");
+        let err = read_graph_snapshot(&wrapped_runner, &linked_dir, None)
+            .expect_err("trusted primary config error must surface even with GIT_CONFIG set");
+        assert!(
+            err.output.contains("trusted-broken.cfg"),
+            "unexpected error: {err:?}"
+        );
     }
 
     #[test]
