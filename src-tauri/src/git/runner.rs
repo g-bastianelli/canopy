@@ -51,10 +51,6 @@ impl ProcessRunner {
 
     /// Runs `git` with an argument array in `cwd`. On a non-zero exit, detects
     /// whether `index.lock` is held and returns a typed `CommandError`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "foundation git runner used by slice 1+ commands")
-    )]
     pub(crate) fn run_git<I, S>(
         &self,
         cwd: &Path,
@@ -176,10 +172,6 @@ impl ProcessRunner {
 
     /// Checks whether `git rev-parse --git-path index.lock` exists on disk.
     /// Never modifies or deletes the lock file.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by run_git on failure in slice 1+")
-    )]
     pub(crate) fn detect_index_lock(&self, cwd: &Path) -> Option<PathBuf> {
         let output = self
             .run_git_output(

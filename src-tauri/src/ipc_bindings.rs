@@ -3,6 +3,12 @@ use std::fmt::Write;
 use ts_rs::TS;
 
 use crate::git::error::{CommandError, FailureClass};
+use crate::git::graph::GraphSnapshot;
+use crate::git::history::{DEFAULT_HISTORY_PAGE_SIZE, GraphCommit, HistoryPage};
+use crate::git::refs::{
+    BranchUpstream, HeadState, LocalBranchRef, RemoteBranchRef, RepositoryRefs, TagRef,
+};
+use crate::git::worktrees::WorktreeInfo;
 use crate::repositories::events::{
     OPERATION_FINISHED_EVENT, OPERATION_STARTED_EVENT, OperationFinishedEvent,
     OperationStartedEvent, REPOSITORY_CHANGED_EVENT, RepositoryChangedEvent,
@@ -30,6 +36,11 @@ pub fn render_typescript_bindings() -> String {
     );
     let _ = writeln!(output, "}} as const;\n");
 
+    let _ = writeln!(
+        output,
+        "export const DEFAULT_HISTORY_PAGE_SIZE = {DEFAULT_HISTORY_PAGE_SIZE};\n"
+    );
+
     let cfg = ts_rs::Config::default();
     let declarations = [
         PathSource::decl(&cfg),
@@ -41,6 +52,16 @@ pub fn render_typescript_bindings() -> String {
         RepositoryChangedEvent::decl(&cfg),
         OperationStartedEvent::decl(&cfg),
         OperationFinishedEvent::decl(&cfg),
+        GraphCommit::decl(&cfg),
+        HistoryPage::decl(&cfg),
+        BranchUpstream::decl(&cfg),
+        LocalBranchRef::decl(&cfg),
+        RemoteBranchRef::decl(&cfg),
+        TagRef::decl(&cfg),
+        HeadState::decl(&cfg),
+        RepositoryRefs::decl(&cfg),
+        WorktreeInfo::decl(&cfg),
+        GraphSnapshot::decl(&cfg),
     ];
 
     for declaration in declarations {
@@ -74,6 +95,17 @@ mod tests {
             "export type RepositoryChangedEvent =",
             "export type OperationStartedEvent =",
             "export type OperationFinishedEvent =",
+            "export const DEFAULT_HISTORY_PAGE_SIZE = 5000;",
+            "export type GraphCommit =",
+            "export type HistoryPage =",
+            "export type BranchUpstream =",
+            "export type LocalBranchRef =",
+            "export type RemoteBranchRef =",
+            "export type TagRef =",
+            "export type HeadState =",
+            "export type RepositoryRefs =",
+            "export type WorktreeInfo =",
+            "export type GraphSnapshot =",
         ] {
             assert!(first.contains(expected), "missing `{expected}` in bindings");
         }

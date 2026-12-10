@@ -1,0 +1,795 @@
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::git::error::CommandError;
+use crate::git::history::{
+    DEFAULT_HISTORY_PAGE_SIZE, HistoryPage, is_valid_commit_oid, read_history_page,
+    read_stash_base_commits,
+};
+use crate::git::refs::{HeadState, RepositoryRefs, has_stash_ref, read_refs};
+use crate::git::runner::ProcessRunner;
+use crate::git::worktrees::{WorktreeInfo, read_worktrees};
+
+/// Initial graph payload combining refs, worktrees, and the first history page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphSnapshot {
+    pub refs: RepositoryRefs,
+    pub worktrees: Vec<WorktreeInfo>,
+    pub history: HistoryPage,
+}
+
+pub(crate) fn read_graph_snapshot(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    page_size: Option<u32>,
+) -> Result<GraphSnapshot, CommandError> {
+    let (refs, has_stash) = read_refs(runner, repo_path)?;
+    let worktrees = read_worktrees(runner, repo_path)?;
+    let stash_bases = read_stash_base_commits(runner, repo_path, has_stash)?;
+    let extra_tips = collect_extra_history_tips(&worktrees, Some(&refs.head), &stash_bases);
+    let history = read_history_page(
+        runner,
+        repo_path,
+        &extra_tips,
+        0,
+        page_size.unwrap_or(DEFAULT_HISTORY_PAGE_SIZE),
+    )?;
+
+    Ok(GraphSnapshot {
+        refs,
+        worktrees,
+        history,
+    })
+}
+
+pub(crate) fn read_history_page_for_repo(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    offset: u32,
+    page_size: Option<u32>,
+) -> Result<HistoryPage, CommandError> {
+    let worktrees = read_worktrees(runner, repo_path)?;
+    let has_stash = has_stash_ref(runner, repo_path)?;
+    let stash_bases = read_stash_base_commits(runner, repo_path, has_stash)?;
+    let extra_tips = collect_extra_history_tips(&worktrees, None, &stash_bases);
+
+    read_history_page(
+        runner,
+        repo_path,
+        &extra_tips,
+        offset,
+        page_size.unwrap_or(DEFAULT_HISTORY_PAGE_SIZE),
+    )
+}
+
+fn collect_extra_history_tips(
+    worktrees: &[WorktreeInfo],
+    head: Option<&HeadState>,
+    stash_base_commits: &[String],
+) -> Vec<String> {
+    let mut tips = BTreeSet::new();
+
+    if let Some(HeadState::Detached { commit }) = head
+        && is_valid_commit_oid(commit)
+    {
+        tips.insert(commit.clone());
+    }
+
+    for worktree in worktrees {
+        if let Some(head_oid) = &worktree.head
+            && is_valid_commit_oid(head_oid)
+        {
+            tips.insert(head_oid.clone());
+        }
+    }
+
+    for base in stash_base_commits {
+        if is_valid_commit_oid(base) {
+            tips.insert(base.clone());
+        }
+    }
+
+    tips.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::history::GraphCommit;
+    use crate::git::refs::{BranchUpstream, LocalBranchRef, RemoteBranchRef, TagRef};
+    use crate::git::runner::GitRunMode;
+    use crate::shell_env::{ExecutableKind, ShellEnv};
+    use std::ffi::OsStr;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use tempfile::TempDir;
+
+    fn real_git_runner() -> ProcessRunner {
+        let env = ShellEnv::detect();
+        assert!(
+            env.executable(ExecutableKind::Git).is_some(),
+            "system must have a working git executable for integration tests"
+        );
+        ProcessRunner::new(Arc::new(env))
+    }
+
+    fn git_run<I, S>(runner: &ProcessRunner, dir: &Path, args: I) -> String
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let output = runner
+            .run_git(dir, GitRunMode::Mutation, args)
+            .expect("git command succeeds");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    fn init_empty_repo(runner: &ProcessRunner, dir: &Path) {
+        fs::create_dir_all(dir).expect("create repo dir");
+        git_run(runner, dir, ["init", "-b", "main"]);
+    }
+
+    fn commit_file(
+        runner: &ProcessRunner,
+        dir: &Path,
+        file_name: &str,
+        content: &str,
+        message: &str,
+    ) -> String {
+        let file_path = dir.join(file_name);
+        if let Some(parent) = file_path.parent() {
+            fs::create_dir_all(parent).expect("create file parent");
+        }
+        fs::write(&file_path, content).expect("write file");
+        git_run(runner, dir, ["add", file_name]);
+        git_run(
+            runner,
+            dir,
+            [
+                "-c",
+                "user.name=Canopy Author",
+                "-c",
+                "user.email=author@example.com",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                message,
+            ],
+        );
+        git_run(runner, dir, ["rev-parse", "HEAD"])
+    }
+
+    #[test]
+    fn empty_repository_returns_empty_page_and_unborn_head() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("empty");
+        init_empty_repo(&runner, &repo_dir);
+
+        let snapshot = read_graph_snapshot(&runner, &repo_dir, None).expect("empty snapshot");
+        assert_eq!(
+            snapshot.refs.head,
+            HeadState::Unborn {
+                name: "main".to_owned(),
+                ref_name: "refs/heads/main".to_owned(),
+            }
+        );
+        assert_eq!(snapshot.refs.local_branches, []);
+        assert_eq!(snapshot.refs.remote_branches, []);
+        assert_eq!(snapshot.refs.tags, []);
+        assert_eq!(snapshot.worktrees.len(), 1);
+        assert_eq!(snapshot.worktrees[0].head, None);
+        assert!(snapshot.worktrees[0].is_current);
+        assert_eq!(
+            snapshot.history,
+            HistoryPage {
+                commits: Vec::new(),
+                offset: 0,
+                page_size: DEFAULT_HISTORY_PAGE_SIZE,
+                has_more: false,
+                next_offset: None,
+            }
+        );
+    }
+
+    #[test]
+    fn linear_branches_merges_and_tags() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("repo");
+        init_empty_repo(&runner, &repo_dir);
+
+        let c1 = commit_file(&runner, &repo_dir, "a.txt", "1\n", "root");
+        let c2 = commit_file(&runner, &repo_dir, "a.txt", "2\n", "main two");
+
+        git_run(&runner, &repo_dir, ["checkout", "-b", "feature/topic"]);
+        let c3 = commit_file(&runner, &repo_dir, "b.txt", "3\n", "topic three");
+
+        git_run(&runner, &repo_dir, ["checkout", "main"]);
+        let c4 = commit_file(&runner, &repo_dir, "a.txt", "4\n", "main four");
+
+        git_run(
+            &runner,
+            &repo_dir,
+            [
+                "-c",
+                "user.name=Canopy Author",
+                "-c",
+                "user.email=author@example.com",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "commit.gpgsign=false",
+                "merge",
+                "--no-ff",
+                "feature/topic",
+                "-m",
+                "merge feature/topic",
+            ],
+        );
+        let merge_sha = git_run(&runner, &repo_dir, ["rev-parse", "HEAD"]);
+
+        // Lightweight tag, annotated tag, and non-commit blob tag.
+        git_run(&runner, &repo_dir, ["tag", "light-v0", &c1]);
+        git_run(
+            &runner,
+            &repo_dir,
+            [
+                "-c",
+                "user.name=Canopy Author",
+                "-c",
+                "user.email=author@example.com",
+                "tag",
+                "-a",
+                "v1.0.0",
+                "-m",
+                "release v1.0.0",
+                &merge_sha,
+            ],
+        );
+        let blob_sha = git_run(&runner, &repo_dir, ["rev-parse", "HEAD:a.txt"]);
+        git_run(&runner, &repo_dir, ["tag", "blob-only", &blob_sha]);
+
+        let snapshot = read_graph_snapshot(&runner, &repo_dir, None).expect("snapshot");
+        assert_eq!(
+            snapshot.refs.head,
+            HeadState::Branch {
+                name: "main".to_owned(),
+                ref_name: "refs/heads/main".to_owned(),
+                commit: merge_sha.clone(),
+            }
+        );
+
+        let hashes: Vec<&str> = snapshot
+            .history
+            .commits
+            .iter()
+            .map(|commit| commit.hash.as_str())
+            .collect();
+        assert_eq!(hashes.len(), 5);
+        assert_eq!(hashes[0], merge_sha);
+        assert_eq!(hashes[4], c1);
+        assert_eq!(snapshot.history.commits[0].parents, vec![c4, c3]);
+        assert_eq!(snapshot.history.commits[0].author_name, "Canopy Author");
+        assert_eq!(
+            snapshot.history.commits[0].author_email,
+            "author@example.com"
+        );
+        assert!(snapshot.history.commits[0].author_timestamp > 0);
+        assert_eq!(snapshot.history.commits[0].subject, "merge feature/topic");
+        assert!(hashes.contains(&c2.as_str()));
+
+        assert_eq!(
+            snapshot.refs.tags,
+            vec![
+                TagRef {
+                    name: "light-v0".to_owned(),
+                    ref_name: "refs/tags/light-v0".to_owned(),
+                    target: c1,
+                    is_annotated: false,
+                },
+                TagRef {
+                    name: "v1.0.0".to_owned(),
+                    ref_name: "refs/tags/v1.0.0".to_owned(),
+                    target: merge_sha,
+                    is_annotated: true,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn excludes_notes_and_custom_ref_namespaces() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("repo");
+        init_empty_repo(&runner, &repo_dir);
+
+        let main_sha = commit_file(&runner, &repo_dir, "a.txt", "1\n", "main commit");
+        git_run(
+            &runner,
+            &repo_dir,
+            [
+                "-c",
+                "user.name=Canopy Author",
+                "-c",
+                "user.email=author@example.com",
+                "notes",
+                "add",
+                "-m",
+                "note on main",
+                &main_sha,
+            ],
+        );
+        git_run(
+            &runner,
+            &repo_dir,
+            ["checkout", "--orphan", "hidden-orphan"],
+        );
+        let custom_commit = commit_file(&runner, &repo_dir, "x.txt", "x\n", "custom namespace");
+        git_run(
+            &runner,
+            &repo_dir,
+            ["update-ref", "refs/custom/hidden", &custom_commit],
+        );
+        git_run(&runner, &repo_dir, ["checkout", "main"]);
+        git_run(&runner, &repo_dir, ["branch", "-D", "hidden-orphan"]);
+
+        let snapshot = read_graph_snapshot(&runner, &repo_dir, None).expect("snapshot");
+        let hashes: Vec<&str> = snapshot
+            .history
+            .commits
+            .iter()
+            .map(|commit| commit.hash.as_str())
+            .collect();
+        assert_eq!(hashes, vec![main_sha.as_str()]);
+    }
+
+    #[test]
+    fn remote_tracking_refs_and_unusual_ref_names_against_local_bare_remote() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let bare_dir = temp.path().join("remote.git");
+        fs::create_dir_all(&bare_dir).expect("create bare dir");
+        git_run(&runner, &bare_dir, ["init", "--bare", "-b", "main"]);
+
+        let repo_dir = temp.path().join("repo");
+        init_empty_repo(&runner, &repo_dir);
+        let c1 = commit_file(&runner, &repo_dir, "a.txt", "1\n", "initial");
+
+        git_run(
+            &runner,
+            &repo_dir,
+            ["remote", "add", "origin", &bare_dir.to_string_lossy()],
+        );
+        git_run(
+            &runner,
+            &repo_dir,
+            [
+                "remote",
+                "add",
+                "team/upstream",
+                &bare_dir.to_string_lossy(),
+            ],
+        );
+        git_run(&runner, &repo_dir, ["push", "-u", "origin", "main"]);
+        git_run(&runner, &repo_dir, ["checkout", "-b", "topic/nested"]);
+        let c2 = commit_file(&runner, &repo_dir, "b.txt", "2\n", "topic commit");
+        git_run(&runner, &repo_dir, ["push", "origin", "topic/nested"]);
+        git_run(&runner, &repo_dir, ["checkout", "main"]);
+        git_run(&runner, &repo_dir, ["branch", "-D", "topic/nested"]);
+
+        git_run(&runner, &repo_dir, ["fetch", "team/upstream"]);
+        git_run(&runner, &repo_dir, ["remote", "set-head", "origin", "main"]);
+
+        // Unusual ref names.
+        for unusual in ["feature/nested/branch", "fix/café-α", "user@org/topic"] {
+            git_run(&runner, &repo_dir, ["branch", unusual, "main"]);
+        }
+        git_run(&runner, &repo_dir, ["tag", "v1.0.0-rc.1+build.42", "main"]);
+
+        let snapshot = read_graph_snapshot(&runner, &repo_dir, None).expect("snapshot");
+        let main_branch = snapshot
+            .refs
+            .local_branches
+            .iter()
+            .find(|branch| branch.name == "main")
+            .expect("main branch present");
+        assert_eq!(
+            main_branch.upstream,
+            Some(BranchUpstream {
+                ref_name: "refs/remotes/origin/main".to_owned(),
+                short_name: "origin/main".to_owned(),
+                remote_name: Some("origin".to_owned()),
+                remote_ref: Some("refs/heads/main".to_owned()),
+            })
+        );
+
+        assert!(snapshot.refs.remote_branches.contains(&RemoteBranchRef {
+            name: "origin/main".to_owned(),
+            ref_name: "refs/remotes/origin/main".to_owned(),
+            remote: "origin".to_owned(),
+            branch: "main".to_owned(),
+            target: c1.clone(),
+            is_default: true,
+        }));
+        assert!(snapshot.refs.remote_branches.contains(&RemoteBranchRef {
+            name: "team/upstream/main".to_owned(),
+            ref_name: "refs/remotes/team/upstream/main".to_owned(),
+            remote: "team/upstream".to_owned(),
+            branch: "main".to_owned(),
+            target: c1,
+            is_default: true,
+        }));
+        assert!(snapshot.refs.remote_branches.contains(&RemoteBranchRef {
+            name: "team/upstream/topic/nested".to_owned(),
+            ref_name: "refs/remotes/team/upstream/topic/nested".to_owned(),
+            remote: "team/upstream".to_owned(),
+            branch: "topic/nested".to_owned(),
+            target: c2,
+            is_default: false,
+        }));
+        assert!(
+            !snapshot
+                .refs
+                .remote_branches
+                .iter()
+                .any(|remote| remote.branch == "HEAD")
+        );
+
+        let local_names: Vec<&str> = snapshot
+            .refs
+            .local_branches
+            .iter()
+            .map(|branch| branch.name.as_str())
+            .collect();
+        assert!(local_names.contains(&"feature/nested/branch"));
+        assert!(local_names.contains(&"fix/café-α"));
+        assert!(local_names.contains(&"user@org/topic"));
+        assert!(
+            snapshot
+                .refs
+                .tags
+                .iter()
+                .any(|tag| tag.name == "v1.0.0-rc.1+build.42")
+        );
+    }
+
+    fn add_detached_worktree(runner: &ProcessRunner, repo_dir: &Path, wt_dir: &Path, base: &str) {
+        git_run(
+            runner,
+            repo_dir,
+            [
+                "-c",
+                "core.hooksPath=/dev/null",
+                "worktree",
+                "add",
+                "--detach",
+                &wt_dir.to_string_lossy(),
+                base,
+            ],
+        );
+    }
+
+    #[test]
+    fn detached_head_detached_worktree_missing_worktree_and_orphaned_stash_base() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("repo");
+        init_empty_repo(&runner, &repo_dir);
+
+        let c1 = commit_file(&runner, &repo_dir, "a.txt", "1\n", "c1");
+
+        // Create a stash whose base commit is on NO branch or tag.
+        git_run(&runner, &repo_dir, ["checkout", "--detach", &c1]);
+        let stash_base = commit_file(&runner, &repo_dir, "a.txt", "stash-base\n", "stash base");
+        fs::write(repo_dir.join("a.txt"), "dirty\n").expect("dirty file");
+        fs::write(repo_dir.join("untracked.txt"), "u\n").expect("untracked file");
+        git_run(
+            &runner,
+            &repo_dir,
+            [
+                "-c",
+                "user.name=Canopy Author",
+                "-c",
+                "user.email=author@example.com",
+                "stash",
+                "push",
+                "-u",
+                "-m",
+                "wip on detached base",
+            ],
+        );
+
+        // Make current HEAD detached on its own commit not pointed to by any branch.
+        git_run(&runner, &repo_dir, ["checkout", "--detach", &c1]);
+        let detached_head_commit = commit_file(
+            &runner,
+            &repo_dir,
+            "d.txt",
+            "detached\n",
+            "detached head commit",
+        );
+
+        // Create a second worktree with a detached HEAD whose commit is on no branch.
+        let wt_detached_dir = temp.path().join("wt-detached");
+        add_detached_worktree(&runner, &repo_dir, &wt_detached_dir, &c1);
+        let wt_detached_commit = commit_file(
+            &runner,
+            &wt_detached_dir,
+            "wt.txt",
+            "wt\n",
+            "worktree detached commit",
+        );
+
+        // Create a third worktree and delete its directory so git marks it prunable/missing.
+        let wt_missing_dir = temp.path().join("wt-missing");
+        add_detached_worktree(&runner, &repo_dir, &wt_missing_dir, &c1);
+        fs::remove_dir_all(&wt_missing_dir).expect("remove missing worktree dir");
+
+        let snapshot = read_graph_snapshot(&runner, &repo_dir, None).expect("snapshot");
+        assert_eq!(
+            snapshot.refs.head,
+            HeadState::Detached {
+                commit: detached_head_commit.clone(),
+            }
+        );
+
+        let hashes: Vec<&str> = snapshot
+            .history
+            .commits
+            .iter()
+            .map(|commit| commit.hash.as_str())
+            .collect();
+        assert!(hashes.contains(&c1.as_str()));
+        assert!(hashes.contains(&detached_head_commit.as_str()));
+        assert!(hashes.contains(&wt_detached_commit.as_str()));
+        assert!(hashes.contains(&stash_base.as_str()));
+
+        // The stash object itself must NOT appear as a commit in history.
+        let stash_tip = git_run(&runner, &repo_dir, ["rev-parse", "refs/stash"]);
+        assert!(!hashes.contains(&stash_tip.as_str()));
+
+        let main_wt = snapshot
+            .worktrees
+            .iter()
+            .find(|wt| wt.name == "repo")
+            .expect("main worktree");
+        assert!(main_wt.is_current);
+        assert!(main_wt.is_detached);
+        assert!(!main_wt.is_missing);
+
+        let detached_wt = snapshot
+            .worktrees
+            .iter()
+            .find(|wt| wt.name == "wt-detached")
+            .expect("detached worktree");
+        assert!(!detached_wt.is_current);
+        assert!(detached_wt.is_detached);
+        assert_eq!(
+            detached_wt.head.as_deref(),
+            Some(wt_detached_commit.as_str())
+        );
+
+        let missing_wt = snapshot
+            .worktrees
+            .iter()
+            .find(|wt| wt.name == "wt-missing")
+            .expect("missing worktree");
+        assert!(missing_wt.is_missing);
+        assert!(missing_wt.missing_reason.is_some());
+    }
+
+    #[test]
+    fn paging_returns_every_commit_once_across_pages_and_handles_exact_multiples() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("paged");
+        init_empty_repo(&runner, &repo_dir);
+
+        for i in 1..=6 {
+            commit_file(
+                &runner,
+                &repo_dir,
+                "f.txt",
+                &format!("{i}\n"),
+                &format!("c{i}"),
+            );
+        }
+
+        // Extra commit in detached worktree so paging also proves extra tips remain consistent.
+        let wt_dir = temp.path().join("wt");
+        git_run(
+            &runner,
+            &repo_dir,
+            [
+                "-c",
+                "core.hooksPath=/dev/null",
+                "worktree",
+                "add",
+                "--detach",
+                &wt_dir.to_string_lossy(),
+                "main",
+            ],
+        );
+        commit_file(&runner, &wt_dir, "wt.txt", "wt\n", "wt7");
+
+        let full = read_graph_snapshot(&runner, &repo_dir, Some(50)).expect("full snapshot");
+        assert_eq!(full.history.commits.len(), 7);
+        assert!(!full.history.has_more);
+        assert_eq!(full.history.next_offset, None);
+
+        // Non-exact multiple: 7 commits with page size 3 -> 3, 3, 1.
+        let page0 = read_graph_snapshot(&runner, &repo_dir, Some(3)).expect("page 0");
+        assert_eq!(page0.history.commits.len(), 3);
+        assert!(page0.history.has_more);
+        assert_eq!(page0.history.next_offset, Some(3));
+
+        let page1 = read_history_page_for_repo(&runner, &repo_dir, 3, Some(3)).expect("page 1");
+        assert_eq!(page1.commits.len(), 3);
+        assert!(page1.has_more);
+        assert_eq!(page1.next_offset, Some(6));
+
+        let page2 = read_history_page_for_repo(&runner, &repo_dir, 6, Some(3)).expect("page 2");
+        assert_eq!(page2.commits.len(), 1);
+        assert!(!page2.has_more);
+        assert_eq!(page2.next_offset, None);
+
+        let mut paged_all = Vec::new();
+        paged_all.extend(page0.history.commits);
+        paged_all.extend(page1.commits);
+        paged_all.extend(page2.commits);
+        assert_eq!(paged_all, full.history.commits);
+
+        // Exact multiple: 7 commits + 2 more = 9 commits with page size 3 -> 3, 3, 3 (has_more=false).
+        commit_file(&runner, &repo_dir, "f.txt", "8\n", "c8");
+        commit_file(&runner, &repo_dir, "f.txt", "9\n", "c9");
+        let p0 = read_history_page_for_repo(&runner, &repo_dir, 0, Some(3)).expect("exact p0");
+        let p1 = read_history_page_for_repo(&runner, &repo_dir, 3, Some(3)).expect("exact p1");
+        let p2 = read_history_page_for_repo(&runner, &repo_dir, 6, Some(3)).expect("exact p2");
+        assert!(p0.has_more);
+        assert!(p1.has_more);
+        assert!(!p2.has_more);
+        assert_eq!(p2.next_offset, None);
+        assert_eq!(p0.commits.len() + p1.commits.len() + p2.commits.len(), 9);
+
+        // Page size 0 must fail cleanly.
+        assert!(read_graph_snapshot(&runner, &repo_dir, Some(0)).is_err());
+    }
+
+    #[test]
+    fn graph_reads_succeed_while_index_lock_is_held() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("locked");
+        init_empty_repo(&runner, &repo_dir);
+        commit_file(&runner, &repo_dir, "a.txt", "1\n", "c1");
+
+        let lock_path = repo_dir.join(".git").join("index.lock");
+        fs::write(&lock_path, "locked by another git process\n").expect("write lock");
+
+        let snapshot = read_graph_snapshot(&runner, &repo_dir, None)
+            .expect("read graph succeeds with index.lock held");
+        assert_eq!(snapshot.history.commits.len(), 1);
+        assert!(lock_path.exists(), "Canopy must never remove index.lock");
+    }
+
+    #[test]
+    fn serializes_graph_snapshot_matching_typescript_contract() {
+        let snapshot = GraphSnapshot {
+            refs: RepositoryRefs {
+                head: HeadState::Branch {
+                    name: "main".to_owned(),
+                    ref_name: "refs/heads/main".to_owned(),
+                    commit: "1111111111111111111111111111111111111111".to_owned(),
+                },
+                local_branches: vec![LocalBranchRef {
+                    name: "main".to_owned(),
+                    ref_name: "refs/heads/main".to_owned(),
+                    target: "1111111111111111111111111111111111111111".to_owned(),
+                    upstream: Some(BranchUpstream {
+                        ref_name: "refs/remotes/origin/main".to_owned(),
+                        short_name: "origin/main".to_owned(),
+                        remote_name: Some("origin".to_owned()),
+                        remote_ref: Some("refs/heads/main".to_owned()),
+                    }),
+                }],
+                remote_branches: vec![RemoteBranchRef {
+                    name: "origin/main".to_owned(),
+                    ref_name: "refs/remotes/origin/main".to_owned(),
+                    remote: "origin".to_owned(),
+                    branch: "main".to_owned(),
+                    target: "1111111111111111111111111111111111111111".to_owned(),
+                    is_default: true,
+                }],
+                tags: vec![TagRef {
+                    name: "v1".to_owned(),
+                    ref_name: "refs/tags/v1".to_owned(),
+                    target: "1111111111111111111111111111111111111111".to_owned(),
+                    is_annotated: false,
+                }],
+            },
+            worktrees: vec![WorktreeInfo {
+                path: "/tmp/repo".to_owned(),
+                name: "repo".to_owned(),
+                head: Some("1111111111111111111111111111111111111111".to_owned()),
+                branch: Some("main".to_owned()),
+                branch_ref: Some("refs/heads/main".to_owned()),
+                is_detached: false,
+                is_bare: false,
+                is_locked: false,
+                lock_reason: None,
+                is_missing: false,
+                missing_reason: None,
+                is_current: true,
+            }],
+            history: HistoryPage {
+                commits: vec![GraphCommit {
+                    hash: "1111111111111111111111111111111111111111".to_owned(),
+                    parents: Vec::new(),
+                    author_name: "Ada".to_owned(),
+                    author_email: "ada@example.com".to_owned(),
+                    author_timestamp: 1_733_600_000,
+                    subject: "init".to_owned(),
+                }],
+                offset: 0,
+                page_size: DEFAULT_HISTORY_PAGE_SIZE,
+                has_more: false,
+                next_offset: None,
+            },
+        };
+
+        let json = serde_json::to_value(&snapshot).expect("serialize snapshot");
+        assert_eq!(json["refs"]["head"]["kind"], "branch");
+        assert_eq!(json["refs"]["head"]["refName"], "refs/heads/main");
+        assert_eq!(json["refs"]["remoteBranches"][0]["isDefault"], true);
+        assert_eq!(json["worktrees"][0]["isCurrent"], true);
+        assert_eq!(json["history"]["pageSize"], DEFAULT_HISTORY_PAGE_SIZE);
+        assert_eq!(
+            json["history"]["commits"][0]["authorTimestamp"],
+            1_733_600_000
+        );
+    }
+
+    #[test]
+    #[ignore = "local benchmark against an external repository set in CANOPY_BENCH_REPO"]
+    fn measure_first_page_on_env_repo() {
+        let Ok(repo_env) = std::env::var("CANOPY_BENCH_REPO") else {
+            return;
+        };
+        let repo_path = PathBuf::from(repo_env);
+        let runner = real_git_runner();
+        let mut durations_ms = Vec::new();
+        let mut last_snapshot = None;
+        for _ in 0..5 {
+            let started = std::time::Instant::now();
+            let snapshot = read_graph_snapshot(&runner, &repo_path, None)
+                .expect("benchmark read_graph_snapshot");
+            durations_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+            last_snapshot = Some(snapshot);
+        }
+        durations_ms.sort_by(f64::total_cmp);
+        let snap = last_snapshot.expect("at least one run");
+        println!(
+            "repo={} commits={} has_more={} local_branches={} remote_branches={} tags={} worktrees={} min_ms={:.2} median_ms={:.2} max_ms={:.2}",
+            repo_path.display(),
+            snap.history.commits.len(),
+            snap.history.has_more,
+            snap.refs.local_branches.len(),
+            snap.refs.remote_branches.len(),
+            snap.refs.tags.len(),
+            snap.worktrees.len(),
+            durations_ms[0],
+            durations_ms[durations_ms.len() / 2],
+            durations_ms[durations_ms.len() - 1],
+        );
+    }
+}

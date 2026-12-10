@@ -1,4 +1,5 @@
 pub mod environment;
+pub mod graph;
 pub mod repositories;
 
 use std::path::PathBuf;

@@ -1,7 +1,14 @@
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
-import { REPOSITORY_EVENTS } from "./bindings";
-import type { CommandError, FailureClass, RepositorySession } from "./bindings";
+import { DEFAULT_HISTORY_PAGE_SIZE, REPOSITORY_EVENTS } from "./bindings";
+import type {
+	CommandError,
+	FailureClass,
+	GraphSnapshot,
+	HeadState,
+	HistoryPage,
+	RepositorySession,
+} from "./bindings";
 
 function assertNever(value: never): never {
 	throw new Error(`Unexpected failure class: ${JSON.stringify(value)}`);
@@ -21,6 +28,23 @@ function formatFailureClass(failure: FailureClass): string {
 	}
 }
 
+function formatHeadState(head: HeadState): string {
+	switch (head.kind) {
+		case "branch": {
+			return `branch:${head.name}:${head.commit}`;
+		}
+		case "detached": {
+			return `detached:${head.commit}`;
+		}
+		case "unborn": {
+			return `unborn:${head.name}`;
+		}
+		default: {
+			return assertNever(head);
+		}
+	}
+}
+
 function isCommandError(value: unknown): value is CommandError {
 	return (
 		typeof value === "object" &&
@@ -36,6 +60,25 @@ function isRepositorySession(value: unknown): value is RepositorySession {
 		value !== null &&
 		"id" in value &&
 		"name" in value
+	);
+}
+
+function isHistoryPage(value: unknown): value is HistoryPage {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		"commits" in value &&
+		"hasMore" in value
+	);
+}
+
+function isGraphSnapshot(value: unknown): value is GraphSnapshot {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		"refs" in value &&
+		"worktrees" in value &&
+		"history" in value
 	);
 }
 
@@ -80,5 +123,69 @@ describe("generated IPC bindings", () => {
 		expect(
 			Schema.decodeUnknownSync(RepositorySessionSchema)(rawSession),
 		).toEqual(session);
+	});
+
+	it("exposes DEFAULT_HISTORY_PAGE_SIZE and graph snapshot types", () => {
+		expect(DEFAULT_HISTORY_PAGE_SIZE).toBe(5000);
+
+		const HistoryPageSchema = Schema.declare<HistoryPage>(isHistoryPage);
+		const GraphSnapshotSchema = Schema.declare<GraphSnapshot>(isGraphSnapshot);
+
+		const snapshot: GraphSnapshot = {
+			refs: {
+				head: {
+					kind: "branch",
+					name: "main",
+					refName: "refs/heads/main",
+					commit: "1111111111111111111111111111111111111111",
+				},
+				localBranches: [],
+				remoteBranches: [],
+				tags: [],
+			},
+			worktrees: [],
+			history: {
+				commits: [
+					{
+						hash: "1111111111111111111111111111111111111111",
+						parents: [],
+						authorName: "Ada",
+						authorEmail: "ada@example.com",
+						authorTimestamp: 1_733_600_000,
+						subject: "init",
+					},
+				],
+				offset: 0,
+				pageSize: DEFAULT_HISTORY_PAGE_SIZE,
+				hasMore: false,
+				nextOffset: null,
+			},
+		};
+		const detached: HeadState = {
+			kind: "detached",
+			commit: "2222222222222222222222222222222222222222",
+		};
+		const unborn: HeadState = {
+			kind: "unborn",
+			name: "main",
+			refName: "refs/heads/main",
+		};
+
+		expect(formatHeadState(snapshot.refs.head)).toBe(
+			"branch:main:1111111111111111111111111111111111111111",
+		);
+		expect(formatHeadState(detached)).toBe(
+			"detached:2222222222222222222222222222222222222222",
+		);
+		expect(formatHeadState(unborn)).toBe("unborn:main");
+
+		const rawHistory: unknown = snapshot.history;
+		const rawSnapshot: unknown = snapshot;
+		expect(Schema.decodeUnknownSync(HistoryPageSchema)(rawHistory)).toEqual(
+			snapshot.history,
+		);
+		expect(Schema.decodeUnknownSync(GraphSnapshotSchema)(rawSnapshot)).toEqual(
+			snapshot,
+		);
 	});
 });
