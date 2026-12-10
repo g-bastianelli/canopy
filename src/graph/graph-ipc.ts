@@ -1,13 +1,20 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
-import { Context, Effect, Layer, Schema } from "effect";
-import type {
-	CommandError,
-	GraphSnapshot,
-	HistoryPage,
-	RepositoryId,
+import { listen as tauriListen } from "@tauri-apps/api/event";
+import { Context, Effect, Layer, Queue, Schema, Stream } from "effect";
+import {
+	type CommandError,
+	type GraphSnapshot,
+	type HistoryPage,
+	REPOSITORY_EVENTS,
+	type RepositoryChangedEvent,
+	type RepositoryId,
 } from "../ipc/bindings";
 import { toCommandError } from "../ipc/command-error";
-import { GraphSnapshotSchema, HistoryPageSchema } from "./graph-ipc-schemas";
+import {
+	GraphSnapshotSchema,
+	HistoryPageSchema,
+	isRepositoryChangedEvent,
+} from "./graph-ipc-schemas";
 import { markGraphDataReceived, markGraphLoadStart } from "./graph-timing";
 
 export interface GraphTransport {
@@ -15,6 +22,10 @@ export interface GraphTransport {
 		command: string,
 		args?: Record<string, unknown>,
 	) => Promise<unknown>;
+	readonly listen: (
+		event: string,
+		handler: (payload: unknown) => void,
+	) => Promise<() => void | Promise<void>>;
 }
 
 export interface GraphService {
@@ -27,6 +38,7 @@ export interface GraphService {
 		offset: number,
 		pageSize?: number,
 	) => Effect.Effect<HistoryPage, CommandError>;
+	readonly repositoryChanges: Stream.Stream<RepositoryChangedEvent>;
 }
 
 export function makeGraphService(transport: GraphTransport): GraphService {
@@ -55,6 +67,42 @@ export function makeGraphService(transport: GraphTransport): GraphService {
 		);
 	}
 
+	const repositoryChanges = Stream.callback<RepositoryChangedEvent>(
+		Effect.fnUntraced(function* (queue) {
+			yield* Effect.acquireRelease(
+				Effect.tryPromise(() =>
+					transport.listen(REPOSITORY_EVENTS.repositoryChanged, (payload) => {
+						if (isRepositoryChangedEvent(payload)) {
+							Queue.offerUnsafe(queue, payload);
+						}
+					}),
+				).pipe(
+					Effect.catch((error) =>
+						Effect.logWarning(
+							"Failed to subscribe to graph repository changes",
+							{
+								event: REPOSITORY_EVENTS.repositoryChanged,
+								cause: error.cause,
+							},
+						).pipe(Effect.as(() => {})),
+					),
+				),
+				(unlisten) =>
+					Effect.tryPromise(() => Promise.resolve(unlisten())).pipe(
+						Effect.catch((error) =>
+							Effect.logWarning(
+								"Failed to unsubscribe from graph repository changes",
+								{
+									event: REPOSITORY_EVENTS.repositoryChanged,
+									cause: error.cause,
+								},
+							),
+						),
+					),
+			);
+		}),
+	);
+
 	return {
 		getGraphSnapshot: (repositoryId, pageSize) =>
 			Effect.sync(() => {
@@ -81,6 +129,7 @@ export function makeGraphService(transport: GraphTransport): GraphService {
 				"Failed to load older commit history.",
 				{ repositoryId, offset, pageSize: pageSize ?? null },
 			),
+		repositoryChanges,
 	};
 }
 
@@ -92,6 +141,10 @@ export class GraphIpc extends Context.Service<GraphIpc, GraphService>()(
 		GraphIpc.of(
 			makeGraphService({
 				invoke: (command, args) => tauriInvoke(command, args),
+				listen: (event, handler) =>
+					tauriListen(event, (tauriEvent) => {
+						handler(tauriEvent.payload);
+					}),
 			}),
 		),
 	);

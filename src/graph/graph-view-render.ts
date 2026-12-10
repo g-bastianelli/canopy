@@ -92,13 +92,32 @@ export function renderGraphView(
 		return View.text("");
 	}
 
+	const reloadErrorBanner =
+		model.reloadError !== null
+			? renderCommandErrorNotice(h, {
+					action: "Refresh graph",
+					error: model.reloadError,
+					onDismiss: GraphViewMessage.DismissedReloadError(),
+					retry: {
+						label: "Retry",
+						onRetry: GraphViewMessage.RequestedReload(),
+					},
+				})
+			: View.text("");
+
 	if (data.rows.length === 0) {
-		return renderEmptyRepository(
+		const emptyState = renderEmptyRepository(
 			h,
 			repositoryName,
 			data.head,
-			model.phase === "loading",
+			model.phase === "loading" || model.reloading,
 		);
+		return model.reloadError !== null
+			? h.div
+					.class("graph-surface")
+					.attrs({ "data-repository-id": repositoryId })
+					.children(reloadErrorBanner, emptyState)
+			: emptyState;
 	}
 
 	const graphColumnWidth = computeGraphColumnWidth(data.maxLanes);
@@ -128,6 +147,7 @@ export function renderGraphView(
 				"data-repository-id": repositoryId,
 			})
 			.children(
+				reloadErrorBanner,
 				h.div
 					.ref(graphViewportRef)
 					.class("graph-scroll")
@@ -144,27 +164,20 @@ export function renderGraphView(
 							.class("graph-header")
 							.attrs({ role: "row", "aria-rowindex": "1" })
 							.children(
-								h.div
-									.class("graph-header-cell", "graph-refs-cell")
-									.attrs({ role: "columnheader" })
-									.children("Branch / Tag"),
-								h.div
-									.class("graph-header-cell", "graph-lanes-cell")
-									.style({ width: `${graphColumnWidth}px` })
-									.attrs({ role: "columnheader" })
-									.children("Graph"),
-								h.div
-									.class("graph-header-cell", "graph-message-cell")
-									.attrs({ role: "columnheader" })
-									.children("Message"),
-								h.div
-									.class("graph-header-cell", "graph-author-cell")
-									.attrs({ role: "columnheader" })
-									.children("Author"),
-								h.div
-									.class("graph-header-cell", "graph-date-cell")
-									.attrs({ role: "columnheader" })
-									.children("Date"),
+								[
+									["graph-refs-cell", "Branch / Tag"],
+									["graph-lanes-cell", "Graph"],
+									["graph-message-cell", "Message"],
+									["graph-author-cell", "Author"],
+									["graph-date-cell", "Date"],
+								].map(([cellClass, label]) => {
+									const cell = h.div.class("graph-header-cell", cellClass);
+									const sized =
+										cellClass === "graph-lanes-cell"
+											? cell.style({ width: `${graphColumnWidth}px` })
+											: cell;
+									return sized.attrs({ role: "columnheader" }).children(label);
+								}),
 							),
 						h.div
 							.class("graph-canvas")

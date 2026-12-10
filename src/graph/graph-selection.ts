@@ -10,8 +10,8 @@ export const RowNavDirection = Schema.Literals([
 ]);
 export type RowNavDirection = typeof RowNavDirection.Type;
 
-const STICKY_HEADER_HEIGHT = 26;
-const ROW_HEIGHT_PX = 30;
+export const STICKY_HEADER_HEIGHT = 26;
+export const ROW_HEIGHT_PX = 30;
 
 function computeScrollTopForRowIndex(
 	targetIndex: number,
@@ -33,22 +33,35 @@ function computeScrollTopForRowIndex(
 	return Math.max(0, nextScrollTop);
 }
 
+export function resolveCommitHashForRowId(
+	rows: ReadonlyArray<GraphLayoutRow<GraphCommit>> | undefined,
+	rowId: string | null,
+): string | null {
+	if (rows === undefined || rowId === null) {
+		return null;
+	}
+	const row = rows.find((candidate) => candidate.id === rowId);
+	if (row === undefined || row.node.kind !== "commit") {
+		return null;
+	}
+	return row.node.commit.hash;
+}
+
 export function resolveSelectedCommitHash(model: {
 	readonly data: {
 		readonly rows: ReadonlyArray<GraphLayoutRow<GraphCommit>>;
 	} | null;
 	readonly selectedRowId: string | null;
+	readonly selectedCommitHash?: string | null;
 }): string | null {
 	if (model.data === null || model.selectedRowId === null) {
 		return null;
 	}
-	const row = model.data.rows.find(
-		(candidate) => candidate.id === model.selectedRowId,
+	const fromRows = resolveCommitHashForRowId(
+		model.data.rows,
+		model.selectedRowId,
 	);
-	if (row === undefined || row.node.kind !== "commit") {
-		return null;
-	}
-	return row.node.commit.hash;
+	return fromRows ?? model.selectedCommitHash ?? null;
 }
 
 export function resolveCommitHashSelection(

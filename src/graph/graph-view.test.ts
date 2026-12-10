@@ -16,9 +16,10 @@ import {
 	GraphViewNoDeps,
 	LoadGraphSnapshot,
 	LoadNextHistoryPage,
-	ObserveViewportHeight,
+	ReloadGraphPages,
 } from "./graph-view";
 import { GraphViewMessage } from "./graph-view-model";
+import { ObserveViewportHeight } from "./graph-viewport-mount";
 
 function makeCommit(
 	index: number,
@@ -34,6 +35,24 @@ function makeCommit(
 		subject: `Commit message ${index}`,
 		...overrides,
 	};
+}
+
+function commitAt(
+	commits: ReadonlyArray<GraphCommit>,
+	index: number,
+): GraphCommit {
+	const commit = commits[index];
+	if (commit === undefined) {
+		throw new Error(`Missing test fixture commit at index ${index}`);
+	}
+	return commit;
+}
+
+function commitHashAt(
+	commits: ReadonlyArray<GraphCommit>,
+	index: number,
+): string {
+	return commitAt(commits, index).hash;
 }
 
 function makeChainCommits(count: number, startIndex = 0): Array<GraphCommit> {
@@ -164,6 +183,655 @@ describe("GraphView Story", () => {
 
 				expect(story.model.data?.rows.length).toBe(120);
 				expect(story.model.selectedRowId).toBe("commit-0002");
+			}),
+	);
+
+	it.effect(
+		"reloads only loaded pages on repositoryChanged, keeps scroll and selection, and clears vanished selection (AC-015)",
+		() =>
+			Effect.gen(function* () {
+				const page1Commits = makeChainCommits(100, 0);
+				const page2Commits = makeChainCommits(20, 100);
+				page1Commits[99] = makeCommit(99, [commitHashAt(page2Commits, 0)]);
+				const page2: HistoryPage = {
+					commits: page2Commits,
+					offset: 100,
+					pageSize: 100,
+					hasMore: true,
+					nextOffset: 120,
+				};
+
+				const story = yield* Story.make(GraphViewNoDeps, {
+					repositoryId: "repo-1",
+					repositoryName: "canopy",
+				});
+				expect(story.subscriptions).toEqual(["repositoryChanges"]);
+
+				story
+					.expectExact(
+						LoadGraphSnapshot.make({ repositoryId: "repo-1", generation: 1 }),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(page1Commits, {
+								hasMore: true,
+								nextOffset: 100,
+							}),
+							generation: 1,
+						}),
+					)
+					.send(GraphViewMessage.ResizedViewport({ height: 600 }))
+					// Unrelated repository events do nothing.
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-other",
+						}),
+					)
+					.expectNone()
+					// Load page 2 (with page 3 still available via hasMore: true).
+					.send(GraphViewMessage.Scrolled({ top: 1800 }))
+					.expectExact(
+						LoadNextHistoryPage.make({
+							repositoryId: "repo-1",
+							offset: 100,
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadNextHistoryPage,
+						GraphViewMessage.SucceededLoadNextPage({
+							page: page2,
+							generation: 1,
+						}),
+					)
+					.expectNone()
+					// Select a commit on page 2 and scroll to a non-page-3 position.
+					.send(GraphViewMessage.ClickedRow({ rowId: "commit-0105" }))
+					.send(GraphViewMessage.Scrolled({ top: 2000 }))
+					.expectNone()
+					// Matching repositoryChanged reloads ONLY the 2 loaded pages (never page 3).
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-1",
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-1",
+							pageCount: 2,
+							generation: 2,
+						}),
+					);
+
+				const freshTopCommit = makeCommit(
+					9000,
+					[commitHashAt(page1Commits, 0)],
+					{
+						subject: "New external commit",
+					},
+				);
+				const tailFromPage1 = commitAt(page1Commits, 99);
+				const reloadedPage1 = [freshTopCommit, ...page1Commits.slice(0, 99)];
+				const reloadedPage2: HistoryPage = {
+					commits: [tailFromPage1, ...page2Commits],
+					offset: 100,
+					pageSize: 100,
+					hasMore: true,
+					nextOffset: 121,
+				};
+
+				story
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(reloadedPage1, {
+								hasMore: true,
+								nextOffset: 100,
+							}),
+							extraPages: [reloadedPage2],
+							generation: 2,
+						}),
+					)
+					.expectNone();
+
+				expect(story.model.loadedPageCount).toBe(2);
+				expect(story.model.scrollTop).toBe(2000);
+				expect(story.model.selectedRowId).toBe("commit-0105");
+				expect(story.model.data?.commits[0]?.subject).toBe(
+					"New external commit",
+				);
+
+				// Next change drops commit-0105 (e.g., reset/rebase): selection clears while scroll stays valid.
+				story
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-1",
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-1",
+							pageCount: 2,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(page1Commits, {
+								hasMore: true,
+								nextOffset: 100,
+							}),
+							extraPages: [
+								{
+									commits: page2Commits.slice(0, 5),
+									offset: 100,
+									pageSize: 100,
+									hasMore: false,
+									nextOffset: null,
+								},
+							],
+							generation: 3,
+						}),
+					)
+					.expectNone();
+
+				expect(story.model.selectedRowId).toBeNull();
+				expect(story.model.scrollTop).toBe(2000);
+			}),
+	);
+
+	it.effect(
+		"coalesces overlapping repositoryChanged events into one trailing reload and invalidates stale next-page loads",
+		() =>
+			Effect.gen(function* () {
+				const page1 = makeChainCommits(100, 0);
+				const page2 = makeChainCommits(10, 100);
+				page1[99] = makeCommit(99, [commitHashAt(page2, 0)]);
+
+				const story = yield* Story.make(GraphViewNoDeps, {
+					repositoryId: "repo-1",
+					repositoryName: "canopy",
+				});
+
+				story
+					.expectExact(
+						LoadGraphSnapshot.make({ repositoryId: "repo-1", generation: 1 }),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(page1, {
+								hasMore: true,
+								nextOffset: 100,
+							}),
+							generation: 1,
+						}),
+					)
+					.send(GraphViewMessage.ResizedViewport({ height: 600 }))
+					// Start an older-page load, then keep it pending as repositoryChanged arrives.
+					.send(GraphViewMessage.Scrolled({ top: 1800 }))
+					.expectExact(
+						LoadNextHistoryPage.make({
+							repositoryId: "repo-1",
+							offset: 100,
+							generation: 1,
+						}),
+					)
+					.keepPending(LoadNextHistoryPage)
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-1",
+						}),
+					)
+					.expectExact(
+						LoadNextHistoryPage.make({
+							repositoryId: "repo-1",
+							offset: 100,
+							generation: 1,
+						}),
+						ReloadGraphPages.make({
+							repositoryId: "repo-1",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.keepPending(ReloadGraphPages)
+					// Multiple bursts while reloading coalesce into a single pendingReload.
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-1",
+						}),
+					)
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-1",
+						}),
+					)
+					.expectExact(
+						LoadNextHistoryPage.make({
+							repositoryId: "repo-1",
+							offset: 100,
+							generation: 1,
+						}),
+						ReloadGraphPages.make({
+							repositoryId: "repo-1",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					// Stale next-page response from before the reload is ignored.
+					.resolve(
+						LoadNextHistoryPage,
+						GraphViewMessage.SucceededLoadNextPage({
+							page: {
+								commits: page2,
+								offset: 100,
+								pageSize: 100,
+								hasMore: false,
+								nextOffset: null,
+							},
+							generation: 1,
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-1",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					// Finishing generation 2 triggers exactly ONE trailing reload (generation 3).
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(page1, {
+								hasMore: false,
+								nextOffset: null,
+							}),
+							extraPages: [],
+							generation: 2,
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-1",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(page1, {
+								hasMore: false,
+								nextOffset: null,
+							}),
+							extraPages: [],
+							generation: 3,
+						}),
+					)
+					.expectNone();
+
+				expect(story.model.reloading).toBe(false);
+				expect(story.model.pendingReload).toBe(false);
+				expect(story.model.data?.rows.length).toBe(100);
+			}),
+	);
+
+	it.effect(
+		"defers pagination during reload, keeps selections pushed past page 1, and skips superseded intermediate reload results",
+		() =>
+			Effect.gen(function* () {
+				const page1 = makeChainCommits(100, 0);
+				const tailCommit = makeCommit(100, []);
+				page1[99] = makeCommit(99, [tailCommit.hash]);
+
+				const story = yield* Story.make(GraphViewNoDeps, {
+					repositoryId: "repo-1",
+					repositoryName: "canopy",
+				});
+
+				story
+					.expectExact(
+						LoadGraphSnapshot.make({ repositoryId: "repo-1", generation: 1 }),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(page1, {
+								hasMore: false,
+								nextOffset: null,
+							}),
+							generation: 1,
+						}),
+					)
+					.send(GraphViewMessage.ResizedViewport({ height: 600 }))
+					.send(GraphViewMessage.ClickedRow({ rowId: "commit-0099" }))
+					.send(GraphViewMessage.Scrolled({ top: 2400 }))
+					.expectNone()
+					// Reload starts; scrolling while reloading must NOT start pagination.
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-1",
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-1",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.keepPending(ReloadGraphPages)
+					.send(GraphViewMessage.Scrolled({ top: 2420 }))
+					// A newer change arrives while gen 2 is in flight.
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-1",
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-1",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					// Even if gen 2 returns an empty/shrunk intermediate snapshot, it is
+					// skipped so scroll (2420) and selection (commit-0099) stay intact for gen 3.
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot([]),
+							extraPages: [],
+							generation: 2,
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-1",
+							pageCount: 1,
+							generation: 3,
+						}),
+					);
+
+				// Gen 3 adds a new top commit, pushing commit-0099 onto page 2 (hasMore: true).
+				const newTop = makeCommit(9000, [commitHashAt(page1, 0)]);
+				const page1Tail = commitAt(page1, 99);
+				const shiftedPage1 = [newTop, ...page1.slice(0, 99)];
+				story
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(shiftedPage1, {
+								hasMore: true,
+								nextOffset: 100,
+							}),
+							extraPages: [],
+							generation: 3,
+						}),
+					)
+					// Selection row ID and commit hash stay intact across the page boundary.
+					.expectExact(
+						LoadNextHistoryPage.make({
+							repositoryId: "repo-1",
+							offset: 100,
+							generation: 3,
+						}),
+					);
+
+				expect(story.model.selectedRowId).toBe("commit-0099");
+				expect(story.model.selectedCommitHash).toBe(page1Tail.hash);
+
+				story
+					.resolve(
+						LoadNextHistoryPage,
+						GraphViewMessage.SucceededLoadNextPage({
+							page: {
+								commits: [page1Tail, tailCommit],
+								offset: 100,
+								pageSize: 100,
+								hasMore: false,
+								nextOffset: null,
+							},
+							generation: 3,
+						}),
+					)
+					.expectNone();
+
+				expect(story.model.scrollTop).toBe(2420);
+				expect(story.model.selectedRowId).toBe("commit-0099");
+				expect(story.model.selectedCommitHash).toBe(page1Tail.hash);
+			}),
+	);
+
+	it.effect(
+		"applies non-empty updates on sustained trailing reloads without starving UI",
+		() =>
+			Effect.gen(function* () {
+				const initialCommits = makeChainCommits(5, 0);
+				const story = yield* Story.make(GraphViewNoDeps, {
+					repositoryId: "repo-1",
+					repositoryName: "canopy",
+				});
+
+				story
+					.expectExact(
+						LoadGraphSnapshot.make({ repositoryId: "repo-1", generation: 1 }),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(initialCommits),
+							generation: 1,
+						}),
+					)
+					.expectNone()
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-1",
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-1",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.keepPending(ReloadGraphPages)
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-1",
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(initialCommits),
+							extraPages: [],
+							generation: 2,
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-1",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.keepPending(ReloadGraphPages)
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-1",
+						}),
+					);
+
+				// On the second consecutive pendingReload, non-empty updates are applied immediately.
+				const sustainedTop = makeCommit(
+					9100,
+					[commitHashAt(initialCommits, 0)],
+					{ subject: "Sustained update" },
+				);
+				story
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot([sustainedTop, ...initialCommits]),
+							extraPages: [],
+							generation: 3,
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-1",
+							pageCount: 1,
+							generation: 4,
+						}),
+					);
+
+				expect(story.model.data?.commits[0]?.subject).toBe("Sustained update");
+
+				story
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot([sustainedTop, ...initialCommits]),
+							extraPages: [],
+							generation: 4,
+						}),
+					)
+					.expectNone();
+			}),
+	);
+
+	it.effect(
+		"blocks deferred pagination while reloadError is active and resumes after refresh succeeds",
+		() =>
+			Effect.gen(function* () {
+				const page1 = makeChainCommits(100, 0);
+				const page2Tail = makeCommit(100, []);
+				page1[99] = makeCommit(99, [page2Tail.hash]);
+
+				const story = yield* Story.make(GraphViewNoDeps, {
+					repositoryId: "repo-1",
+					repositoryName: "canopy",
+				});
+
+				story
+					.expectExact(
+						LoadGraphSnapshot.make({ repositoryId: "repo-1", generation: 1 }),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(page1, {
+								hasMore: true,
+								nextOffset: 100,
+							}),
+							generation: 1,
+						}),
+					)
+					.send(GraphViewMessage.ResizedViewport({ height: 600 }))
+					.expectNone()
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-1",
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-1",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.keepPending(ReloadGraphPages)
+					// Scroll into next-page threshold while reload is active; pagination is deferred.
+					.send(GraphViewMessage.Scrolled({ top: 2400 }))
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-1",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.FailedReloadGraph({
+							error: {
+								message: "Reload failed",
+								output: "fatal: transient error",
+								command: "git log",
+								exitCode: 128,
+								failureClass: { kind: "Other" },
+							},
+							generation: 2,
+						}),
+					)
+					// Retained cursor may be invalidated relative to changed history; block paging until refresh succeeds.
+					.expectNone();
+
+				expect(story.model.reloadError?.message).toBe("Reload failed");
+
+				story
+					.send(GraphViewMessage.RequestedReload())
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-1",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(page1, {
+								hasMore: true,
+								nextOffset: 100,
+							}),
+							extraPages: [],
+							generation: 3,
+						}),
+					)
+					.expectExact(
+						LoadNextHistoryPage.make({
+							repositoryId: "repo-1",
+							offset: 100,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						LoadNextHistoryPage,
+						GraphViewMessage.SucceededLoadNextPage({
+							page: {
+								commits: [page2Tail],
+								offset: 100,
+								pageSize: 100,
+								hasMore: false,
+								nextOffset: null,
+							},
+							generation: 3,
+						}),
+					)
+					.expectNone();
+
+				expect(story.model.reloadError).toBeNull();
+				expect(story.model.data?.rows.length).toBe(101);
 			}),
 	);
 });
@@ -688,6 +1356,104 @@ describe("GraphView HtmlScene", () => {
 					.expectNone()
 					.expect(Locator.attr("data-commit-hash", commits[1]!.hash))
 					.toHaveAttribute("aria-selected", "false");
+			}),
+	);
+
+	it.effect(
+		"keeps graph, scroll, and selection on background reload error with manual Retry and Dismiss (AC-015, AC-093)",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(40, 0);
+				const reloadError: CommandError = {
+					message: "git log failed",
+					output: "fatal: index read error",
+					command: "git log --topo-order",
+					exitCode: 128,
+					failureClass: { kind: "Other" },
+				};
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-reload-err",
+					repositoryName: "canopy",
+				});
+
+				scene
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-reload-err",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits),
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.click(Locator.text("Commit message 2"))
+					.fire(Locator.className("graph-scroll"), "scroll", {
+						top: 60,
+						left: 0,
+					})
+					.expectNone()
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-reload-err",
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-reload-err",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.FailedReloadGraph({
+							error: reloadError,
+							generation: 2,
+						}),
+					)
+					.expectNone()
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/fatal: index read error/u)
+					// Existing graph rows and selection remain visible.
+					.expect(Locator.attr("data-commit-hash", commitHashAt(commits, 2)))
+					.toHaveAttribute("aria-selected", "true")
+					.click(HtmlLocator.role("button", { name: "Retry" }))
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-reload-err",
+							pageCount: 1,
+							generation: 3,
+						}),
+					);
+
+				const updatedCommits = [
+					makeCommit(999, [commitHashAt(commits, 0)], {
+						subject: "Refreshed commit",
+					}),
+					...commits,
+				];
+				scene
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(updatedCommits),
+							extraPages: [],
+							generation: 3,
+						}),
+					)
+					.expectNone()
+					.expect(HtmlLocator.role("alert"))
+					.toBeAbsent()
+					.expect(Locator.attr("data-commit-hash", commitHashAt(commits, 2)))
+					.toHaveAttribute("aria-selected", "true")
+					.expect(HtmlLocator.role("grid", { name: "canopy commit graph" }))
+					.toHaveAttribute("aria-rowcount", "42");
 			}),
 	);
 

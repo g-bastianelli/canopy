@@ -1,76 +1,103 @@
 import { Layer, Schema } from "effect";
-import { Command, Component, Mount, UiSchema } from "effect/ui";
+import { Command, Component, Mount, Subscription, UiSchema } from "effect/ui";
 import { Html, HtmlCommand, HtmlSubscription } from "effect/ui/html";
 import { WorktreeActivation } from "../worktrees";
 import { LoadGraphSnapshot, LoadNextHistoryPage } from "./graph-commands";
 import { GraphIpc } from "./graph-ipc";
 import {
-	resolveCommitHashSelection,
-	resolveRowNavSelection,
-} from "./graph-selection";
+	ReloadGraphPages,
+	repositoryChangesStream,
+} from "./graph-reload-command";
+import { resolveCommitHashForRowId } from "./graph-selection";
 import {
-	applyNextPageLoaded,
-	applySnapshotFailure,
-	applySnapshotLoaded,
 	createInitialGraphModel,
 	GraphViewMessage,
 	GraphViewModel,
-	needsNextPage,
 	pruneVisibleOverflow,
 } from "./graph-view-model";
 import { renderGraphView, selectedRowRef } from "./graph-view-render";
+import type {
+	GraphTransitionAction,
+	GraphTransitionPlan,
+} from "./graph-view-transitions";
+import {
+	planNextPageTransition,
+	transitionFailedLoadSnapshot,
+	transitionFailedNextPage,
+	transitionFailedReloadGraph,
+	transitionRepositoryChanged,
+	transitionRequestedReload,
+	transitionRetriedNextPage,
+	transitionRowNav,
+	transitionSelectedParentCommit,
+	transitionSucceededLoadSnapshot,
+	transitionSucceededNextPage,
+	transitionSucceededReloadGraph,
+} from "./graph-view-transitions";
 import { ObserveViewportHeight } from "./graph-viewport-mount";
 
-export { LoadGraphSnapshot, LoadNextHistoryPage, ObserveViewportHeight };
+export { LoadGraphSnapshot, LoadNextHistoryPage, ReloadGraphPages };
 
-function planNextPage(repositoryId: string, nextModel: GraphViewModel) {
-	const offset = needsNextPage(nextModel);
-	if (offset === null) {
-		return { model: nextModel, command: null } as const;
-	}
-	const generation = nextModel.nextPageGeneration + 1;
-	return {
-		model: {
-			...nextModel,
-			loadingNextPage: true,
-			nextPageError: null,
-			nextPageGeneration: generation,
-		},
-		command: LoadNextHistoryPage.make({
-			repositoryId,
-			offset,
-			generation,
-		}),
-	} as const;
+function assertNeverAction(value: never): never {
+	throw new Error(
+		`Unexpected graph transition action: ${JSON.stringify(value)}`,
+	);
 }
 
-function applyRowSelection(
+function buildActionCommand(
 	repositoryId: string,
-	model: GraphViewModel,
-	selection: { readonly rowId: string; readonly scrollTop: number },
+	action: GraphTransitionAction | null,
 ) {
-	const scrollChanged = selection.scrollTop !== model.scrollTop;
-	const nextModel: GraphViewModel = {
-		...model,
-		selectedRowId: selection.rowId,
-		openOverflowRowId: null,
-		hoverOverflowRowId: null,
-		suppressedHoverOverflowRowId: null,
-		scrollTop: selection.scrollTop,
-		keyboardScrollRevision: scrollChanged
-			? model.keyboardScrollRevision + 1
-			: model.keyboardScrollRevision,
-	};
-	const planned = planNextPage(repositoryId, nextModel);
-	const focusCmd = HtmlCommand.Focus.make({
+	if (action === null) {
+		return null;
+	}
+	switch (action.kind) {
+		case "loadSnapshot": {
+			return LoadGraphSnapshot.make({
+				repositoryId,
+				generation: action.generation,
+			});
+		}
+		case "reloadPages": {
+			return ReloadGraphPages.make({
+				repositoryId,
+				pageCount: action.pageCount,
+				generation: action.generation,
+			});
+		}
+		case "loadNextPage": {
+			return LoadNextHistoryPage.make({
+				repositoryId,
+				offset: action.offset,
+				generation: action.generation,
+			});
+		}
+		default: {
+			return assertNeverAction(action);
+		}
+	}
+}
+
+function focusSelectedRowCmd() {
+	return HtmlCommand.Focus.make({
 		ref: selectedRowRef,
 		options: { preventScroll: true },
 	}).pipe(Command.asNoop);
+}
+
+function resolveSelectionTransition(
+	repositoryId: string,
+	plan: GraphTransitionPlan,
+) {
+	const cmd = buildActionCommand(repositoryId, plan.action);
+	if (plan.focusSelectedRow !== true) {
+		return cmd !== null ? { model: plan.model, cmds: [cmd] as const } : null;
+	}
+	const focusCmd = focusSelectedRowCmd();
 	return {
-		model: planned.model,
-		nextPageCmd: planned.command,
-		focusCmd,
-	} as const;
+		model: plan.model,
+		cmds: cmd !== null ? ([cmd, focusCmd] as const) : ([focusCmd] as const),
+	};
 }
 
 export const GraphViewEvents = UiSchema.TaggedEnum({
@@ -102,89 +129,83 @@ export const GraphViewNoDeps = Html.component({
 	},
 	update: {
 		RequestedReload: ($) => {
-			if ($.model.phase === "loading") {
-				return $.model;
-			}
-			const generation = $.model.requestGeneration + 1;
-			return $.evolve({
-				phase: "loading",
-				snapshotError: null,
-				loadingNextPage: false,
-				nextPageError: null,
-				blockedNextPageOffset: null,
-				openOverflowRowId: null,
-				hoverOverflowRowId: null,
-				suppressedHoverOverflowRowId: null,
-				requestGeneration: generation,
-			}).run(
-				LoadGraphSnapshot.make({
-					repositoryId: $.props.repositoryId,
-					generation,
-				}),
+			const plan = transitionRequestedReload($.model);
+			const cmd = buildActionCommand($.props.repositoryId, plan.action);
+			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
+		},
+		ReceivedRepositoryChanged: ($, { repositoryId }) => {
+			const plan = transitionRepositoryChanged(
+				$.model,
+				$.props.repositoryId,
+				repositoryId,
 			);
+			const cmd = buildActionCommand($.props.repositoryId, plan.action);
+			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
 		},
 		SucceededLoadSnapshot: ($, { snapshot, generation }) => {
-			if (generation !== $.model.requestGeneration) {
-				return $.model;
-			}
-			const planned = planNextPage(
-				$.props.repositoryId,
-				applySnapshotLoaded($.model, snapshot),
+			const plan = transitionSucceededLoadSnapshot(
+				$.model,
+				snapshot,
+				generation,
 			);
-			return planned.command !== null
-				? $.set(planned.model).run(planned.command)
-				: planned.model;
+			const cmd = buildActionCommand($.props.repositoryId, plan.action);
+			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
 		},
-		FailedLoadSnapshot: ($, { error, generation }) =>
-			applySnapshotFailure($.model, error, generation),
+		FailedLoadSnapshot: ($, { error, generation }) => {
+			const plan = transitionFailedLoadSnapshot($.model, error, generation);
+			const cmd = buildActionCommand($.props.repositoryId, plan.action);
+			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
+		},
+		SucceededReloadGraph: ($, { snapshot, extraPages, generation }) => {
+			const plan = transitionSucceededReloadGraph(
+				$.model,
+				snapshot,
+				extraPages,
+				generation,
+			);
+			const cmd = buildActionCommand($.props.repositoryId, plan.action);
+			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
+		},
+		FailedReloadGraph: ($, { error, generation }) => {
+			const plan = transitionFailedReloadGraph($.model, error, generation);
+			const cmd = buildActionCommand($.props.repositoryId, plan.action);
+			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
+		},
+		DismissedReloadError: ($) => $.evolve({ reloadError: null }),
 		Scrolled: ($, { top }) => {
-			const planned = planNextPage(
-				$.props.repositoryId,
+			const plan = planNextPageTransition(
 				pruneVisibleOverflow({ ...$.model, scrollTop: Math.max(0, top) }),
 			);
-			return planned.command !== null
-				? $.set(planned.model).run(planned.command)
-				: planned.model;
+			const cmd = buildActionCommand($.props.repositoryId, plan.action);
+			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
 		},
 		ResizedViewport: ($, { height }) => {
-			if (height <= 0 || height === $.model.viewportHeight) return $.model;
-			const planned = planNextPage(
-				$.props.repositoryId,
+			if (height <= 0 || height === $.model.viewportHeight) {
+				return $.model;
+			}
+			const plan = planNextPageTransition(
 				pruneVisibleOverflow({ ...$.model, viewportHeight: height }),
 			);
-			return planned.command !== null
-				? $.set(planned.model).run(planned.command)
-				: planned.model;
+			const cmd = buildActionCommand($.props.repositoryId, plan.action);
+			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
 		},
 		ClickedRow: ($, { rowId }) =>
 			$.evolve({
 				selectedRowId: rowId,
+				selectedCommitHash: resolveCommitHashForRowId(
+					$.model.data?.rows,
+					rowId,
+				),
 				openOverflowRowId: null,
 				hoverOverflowRowId: null,
 				suppressedHoverOverflowRowId: null,
 			}),
-		ClearedSelection: ($) => $.evolve({ selectedRowId: null }),
+		ClearedSelection: ($) =>
+			$.evolve({ selectedRowId: null, selectedCommitHash: null }),
 		SelectedParentCommit: ($, { hash }) => {
-			if ($.model.data === null) {
-				return $.model;
-			}
-			const selection = resolveCommitHashSelection(
-				$.model.data.rows,
-				hash,
-				$.model.scrollTop,
-				$.model.viewportHeight,
-			);
-			if (selection === null) {
-				return $.model;
-			}
-			const applied = applyRowSelection(
-				$.props.repositoryId,
-				$.model,
-				selection,
-			);
-			return applied.nextPageCmd !== null
-				? $.set(applied.model).run(applied.nextPageCmd, applied.focusCmd)
-				: $.set(applied.model).run(applied.focusCmd);
+			const plan = transitionSelectedParentCommit($.model, hash);
+			const next = resolveSelectionTransition($.props.repositoryId, plan);
+			return next !== null ? $.set(next.model).run(...next.cmds) : plan.model;
 		},
 		ClickedWorktree: ($, { worktree }) =>
 			$.evolve({
@@ -240,72 +261,21 @@ export const GraphViewNoDeps = Html.component({
 				suppressedHoverOverflowRowId: $.model.hoverOverflowRowId,
 			}),
 		PressedRowNav: ($, { direction }) => {
-			if ($.model.data === null) {
-				return $.model;
-			}
-			const selection = resolveRowNavSelection(
-				$.model.data.rows,
-				$.model.selectedRowId,
-				direction,
-				$.model.scrollTop,
-				$.model.viewportHeight,
-			);
-			if (selection === null) {
-				return $.model;
-			}
-			const applied = applyRowSelection(
-				$.props.repositoryId,
-				$.model,
-				selection,
-			);
-			return applied.nextPageCmd !== null
-				? $.set(applied.model).run(applied.nextPageCmd, applied.focusCmd)
-				: $.set(applied.model).run(applied.focusCmd);
+			const plan = transitionRowNav($.model, direction);
+			const next = resolveSelectionTransition($.props.repositoryId, plan);
+			return next !== null ? $.set(next.model).run(...next.cmds) : plan.model;
 		},
 		SucceededLoadNextPage: ($, { page, generation }) => {
-			if (generation !== $.model.nextPageGeneration || $.model.data === null) {
-				return $.model;
-			}
-			const planned = planNextPage($.props.repositoryId, {
-				...$.model,
-				data: applyNextPageLoaded($.model.data, page),
-				loadingNextPage: false,
-				nextPageError: null,
-				blockedNextPageOffset: null,
-			});
-			return planned.command !== null
-				? $.set(planned.model).run(planned.command)
-				: planned.model;
+			const plan = transitionSucceededNextPage($.model, page, generation);
+			const cmd = buildActionCommand($.props.repositoryId, plan.action);
+			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
 		},
 		FailedLoadNextPage: ($, { error, generation }) =>
-			generation === $.model.nextPageGeneration
-				? $.evolve({
-						loadingNextPage: false,
-						nextPageError: error,
-						blockedNextPageOffset: $.model.data?.nextOffset ?? null,
-					})
-				: $.model,
+			transitionFailedNextPage($.model, error, generation),
 		RetriedNextPage: ($) => {
-			if (
-				$.model.data === null ||
-				$.model.data.nextOffset === null ||
-				$.model.loadingNextPage
-			) {
-				return $.model;
-			}
-			const nextPageGeneration = $.model.nextPageGeneration + 1;
-			return $.evolve({
-				loadingNextPage: true,
-				nextPageError: null,
-				blockedNextPageOffset: null,
-				nextPageGeneration,
-			}).run(
-				LoadNextHistoryPage.make({
-					repositoryId: $.props.repositoryId,
-					offset: $.model.data.nextOffset,
-					generation: nextPageGeneration,
-				}),
-			);
+			const plan = transitionRetriedNextPage($.model);
+			const cmd = buildActionCommand($.props.repositoryId, plan.action);
+			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
 		},
 		DismissedNextPageError: ($) => $.evolve({ nextPageError: null }),
 	},
@@ -313,6 +283,7 @@ export const GraphViewNoDeps = Html.component({
 		const hasVisibleOverflow =
 			model.openOverflowRowId !== null || model.hoverOverflowRowId !== null;
 		return [
+			Subscription.make("repositoryChanges", repositoryChangesStream),
 			(hasVisibleOverflow || model.selectedRowId !== null) &&
 				HtmlSubscription.shortcuts([
 					{
@@ -343,8 +314,10 @@ export const GraphViewNoDeps = Html.component({
 
 export const GraphView = GraphViewNoDeps.pipe(
 	Component.provide(
-		Layer.mergeAll(LoadGraphSnapshot.layer, LoadNextHistoryPage.layer).pipe(
-			Layer.provideMerge(GraphIpc.layerTauri),
-		),
+		Layer.mergeAll(
+			LoadGraphSnapshot.layer,
+			LoadNextHistoryPage.layer,
+			ReloadGraphPages.layer,
+		).pipe(Layer.provideMerge(GraphIpc.layerTauri)),
 	),
 );

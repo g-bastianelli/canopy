@@ -312,13 +312,21 @@ impl TabManager {
         .await
         .map_err(|error| CommandError::internal(format!("Task join error: {error}")))?;
 
-        let mut guard = lock_state(&self.state);
-        Ok(apply_restored_probes(
-            &mut guard,
-            repositories,
-            probed,
-            persisted.active_tab.as_deref(),
-        ))
+        let snapshot = {
+            let mut guard = lock_state(&self.state);
+            apply_restored_probes(
+                &mut guard,
+                repositories,
+                probed,
+                persisted.active_tab.as_deref(),
+            )
+        };
+        for tab in &snapshot.tabs {
+            if let TabEntry::Open { repository, .. } = tab {
+                repositories.ensure_watching(runner, &repository.id).await;
+            }
+        }
+        Ok(snapshot)
     }
 
     /// Resolves `path` to a git working copy, opens or focuses its tab, and
@@ -344,6 +352,7 @@ impl TabManager {
         let persist_lock = Arc::clone(&self.persist_lock);
         let state = Arc::clone(&self.state);
         let repositories = Arc::clone(repositories);
+        let runner_for_watch = Arc::clone(runner);
 
         // Execute inside an owned task so caller cancellation keeps all locks
         // and disk/state updates serialized together.
@@ -376,41 +385,48 @@ impl TabManager {
             persist_snapshot(&persist_lock, persistence_path, candidate_persisted).await?;
 
             let session = repositories.register_canonical_path(canonical_path.clone());
-            let mut guard = lock_state(&state);
-            if let Some(existing_id) = guard.tabs.iter_mut().find_map(|tab| match tab {
-                StoredTab::Open {
-                    id,
-                    repository,
-                    canonical_path: existing_path,
-                } if existing_path == &canonical_path => {
-                    *repository = session.clone();
-                    Some(id.clone())
+            let session_id = session.id.clone();
+            let snapshot = {
+                let mut guard = lock_state(&state);
+                if let Some(existing_id) = guard.tabs.iter_mut().find_map(|tab| match tab {
+                    StoredTab::Open {
+                        id,
+                        repository,
+                        canonical_path: existing_path,
+                    } if existing_path == &canonical_path => {
+                        *repository = session.clone();
+                        Some(id.clone())
+                    }
+                    _ => None,
+                }) {
+                    guard.active_tab_id = Some(existing_id);
+                } else if let Some(slot) = guard.tabs.iter_mut().find(|tab| match tab {
+                    StoredTab::NotFound { path, .. } => Path::new(path) == canonical_path,
+                    StoredTab::Open { .. } => false,
+                }) {
+                    let id = slot.id().clone();
+                    *slot = StoredTab::Open {
+                        id: id.clone(),
+                        repository: session,
+                        canonical_path,
+                    };
+                    guard.active_tab_id = Some(id);
+                } else {
+                    let id = guard.next_tab_id();
+                    guard.tabs.push(StoredTab::Open {
+                        id: id.clone(),
+                        repository: session,
+                        canonical_path,
+                    });
+                    guard.active_tab_id = Some(id);
                 }
-                _ => None,
-            }) {
-                guard.active_tab_id = Some(existing_id);
-            } else if let Some(slot) = guard.tabs.iter_mut().find(|tab| match tab {
-                StoredTab::NotFound { path, .. } => Path::new(path) == canonical_path,
-                StoredTab::Open { .. } => false,
-            }) {
-                let id = slot.id().clone();
-                *slot = StoredTab::Open {
-                    id: id.clone(),
-                    repository: session,
-                    canonical_path,
-                };
-                guard.active_tab_id = Some(id);
-            } else {
-                let id = guard.next_tab_id();
-                guard.tabs.push(StoredTab::Open {
-                    id: id.clone(),
-                    repository: session,
-                    canonical_path,
-                });
-                guard.active_tab_id = Some(id);
-            }
-            guard.restored = true;
-            Ok(guard.bump_snapshot())
+                guard.restored = true;
+                guard.bump_snapshot()
+            };
+            repositories
+                .ensure_watching(&runner_for_watch, &session_id)
+                .await;
+            Ok(snapshot)
         })
         .await
         .map_err(|error| CommandError::internal(format!("Task join error: {error}")))?

@@ -7,6 +7,7 @@ import type {
 	HistoryPage,
 	LocalBranchRef,
 	RemoteBranchRef,
+	RepositoryChangedEvent,
 	RepositoryRefs,
 	TagRef,
 	WorktreeInfo,
@@ -159,3 +160,9 @@ function isGraphSnapshot(value: unknown): value is GraphSnapshot {
 
 export const GraphSnapshotSchema =
 	Schema.declare<GraphSnapshot>(isGraphSnapshot);
+
+export function isRepositoryChangedEvent(
+	value: unknown,
+): value is RepositoryChangedEvent {
+	return isRecord(value) && typeof value["repositoryId"] === "string";
+}
