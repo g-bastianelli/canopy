@@ -241,6 +241,105 @@ describe("CommitDetailPanel Story", () => {
 				expect(story.model.diffPhase).toBe("ready");
 			}),
 	);
+
+	it.effect(
+		"ignores stale copy failures after a newer copy succeeds and allows retrying current failures",
+		() =>
+			Effect.gen(function* () {
+				const story = yield* Story.make(CommitDetailPanelNoDeps, {
+					repositoryId: "repo-1",
+					commitHash: sampleHash,
+					loadedCommitHashes: new Set([sampleHash, parentOne]),
+				});
+
+				const copyError: CommandError = {
+					message: "Clipboard unavailable",
+					output: "Clipboard unavailable",
+					command: "clipboard.writeText",
+					exitCode: null,
+					failureClass: { kind: "Other" },
+				};
+				const copyOne = CopyCommitHash.make({
+					hash: sampleHash,
+					generation: 1,
+				});
+				const copyTwo = CopyCommitHash.make({
+					hash: sampleHash,
+					generation: 2,
+				});
+
+				story
+					.expectExact(
+						LoadCommitDetail.make({
+							repositoryId: "repo-1",
+							commitHash: sampleHash,
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadCommitDetail,
+						CommitDetailMessage.SucceededLoadDetail({
+							detail: sampleDetail,
+							generation: 1,
+						}),
+					)
+					.send(CommitDetailMessage.ClickedCopyHash())
+					.expectExact(copyOne)
+					.keepPending(copyOne)
+					.send(CommitDetailMessage.ClickedCopyHash())
+					.expectExact(copyOne, copyTwo)
+					.resolve(
+						copyTwo,
+						CommitDetailMessage.SucceededCopyHash({ generation: 2 }),
+					)
+					.resolve(
+						copyOne,
+						CommitDetailMessage.FailedCopyHash({
+							error: copyError,
+							generation: 1,
+						}),
+					)
+					.expectNone();
+
+				expect(story.model.copyState).toBe("copied");
+				expect(story.model.copyError).toBeNull();
+
+				const copyThree = CopyCommitHash.make({
+					hash: sampleHash,
+					generation: 3,
+				});
+				const copyFour = CopyCommitHash.make({
+					hash: sampleHash,
+					generation: 4,
+				});
+
+				story
+					.send(CommitDetailMessage.ClickedCopyHash())
+					.expectExact(copyThree)
+					.resolve(
+						copyThree,
+						CommitDetailMessage.FailedCopyHash({
+							error: copyError,
+							generation: 3,
+						}),
+					)
+					.expectNone();
+
+				expect(story.model.copyState).toBe("error");
+
+				story
+					.send(CommitDetailMessage.ClickedCopyHash())
+					.expectExact(copyFour)
+					.resolve(
+						copyFour,
+						CommitDetailMessage.SucceededCopyHash({ generation: 4 }),
+					)
+					.expectNone();
+
+				expect(story.model.copyState).toBe("copied");
+				expect(story.model.copyError).toBeNull();
+			}),
+	);
 });
 
 describe("CommitDetailPanel HtmlScene", () => {
@@ -304,8 +403,11 @@ describe("CommitDetailPanel HtmlScene", () => {
 					.toExist()
 					// Copy full hash action (AC-012)
 					.click(HtmlLocator.role("button", { name: "Copy full commit hash" }))
-					.expectExact(CopyCommitHash.make({ hash: sampleHash }))
-					.resolve(CopyCommitHash, CommitDetailMessage.SucceededCopyHash())
+					.expectExact(CopyCommitHash.make({ hash: sampleHash, generation: 1 }))
+					.resolve(
+						CopyCommitHash,
+						CommitDetailMessage.SucceededCopyHash({ generation: 1 }),
+					)
 					.expect(HtmlLocator.role("button", { name: "Copy full commit hash" }))
 					.toHaveText("Copied")
 					// Select changed text file (AC-013)

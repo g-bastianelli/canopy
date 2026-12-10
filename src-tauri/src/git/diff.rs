@@ -204,35 +204,32 @@ pub(crate) fn parse_unified_diff_sections(
         if tracker.has_remaining()
             && let Some(current) = sections.last_mut()
         {
-            let consumed =
-                parse_hunk_body_line(line_ref, current, &mut tracker, &mut total_lines, max_lines);
-            if consumed {
-                if total_lines >= max_lines {
+            match parse_hunk_body_line(line_ref, current, &mut tracker, &mut total_lines, max_lines)
+            {
+                HunkLineOutcome::Appended => continue,
+                HunkLineOutcome::LimitReached => {
                     current.is_truncated = true;
                     break;
                 }
-                continue;
+                HunkLineOutcome::NotHunkLine => {}
             }
         }
 
-        if tracker.allow_no_newline
-            && line_ref == "\\ No newline at end of file"
-            && let Some(current) = sections.last_mut()
-            && let Some(hunk) = current.hunks.last_mut()
-        {
-            hunk.lines.push(DiffLine {
-                kind: DiffLineKind::NoNewline,
-                old_line: None,
-                new_line: None,
-                text: line_ref.to_owned(),
-            });
-            tracker.allow_no_newline = false;
-            total_lines += 1;
-            if total_lines >= max_lines {
-                current.is_truncated = true;
-                break;
+        if let Some(current) = sections.last_mut() {
+            match try_append_no_newline(
+                line_ref,
+                current,
+                &mut tracker,
+                &mut total_lines,
+                max_lines,
+            ) {
+                HunkLineOutcome::Appended => continue,
+                HunkLineOutcome::LimitReached => {
+                    current.is_truncated = true;
+                    break;
+                }
+                HunkLineOutcome::NotHunkLine => {}
             }
-            continue;
         }
 
         if raw_line.starts_with(b"diff --git ") {
@@ -255,6 +252,10 @@ pub(crate) fn parse_unified_diff_sections(
 
         if let Some(hunk_result) = parse_hunk_header(line_ref) {
             let (old_start, old_count, new_start, new_count) = hunk_result?;
+            if total_lines >= max_lines && (old_count > 0 || new_count > 0) {
+                current.is_truncated = true;
+                break;
+            }
             current.hunks.push(DiffHunk {
                 header: line_ref.to_owned(),
                 old_start,
@@ -276,28 +277,69 @@ pub(crate) fn parse_unified_diff_sections(
         }
 
         if tracker.in_hunk {
-            if parse_hunk_body_line(line_ref, current, &mut tracker, &mut total_lines, max_lines) {
-                if total_lines >= max_lines {
+            match parse_hunk_body_line(line_ref, current, &mut tracker, &mut total_lines, max_lines)
+            {
+                HunkLineOutcome::Appended => continue,
+                HunkLineOutcome::LimitReached => {
                     current.is_truncated = true;
                     break;
                 }
-                continue;
+                HunkLineOutcome::NotHunkLine => {
+                    tracker.in_hunk = false;
+                }
             }
-            tracker.in_hunk = false;
         }
 
-        if let Some(from) = raw_line.strip_prefix(b"rename from ") {
-            current.rename_from = Some(unquote_git_path(from));
-        } else if let Some(to) = raw_line.strip_prefix(b"rename to ") {
-            current.rename_to = Some(unquote_git_path(to));
-        } else if let Some(old_path) = raw_line.strip_prefix(b"--- ") {
-            current.old_header_path = parse_diff_header_path(old_path, b"a/");
-        } else if let Some(new_path) = raw_line.strip_prefix(b"+++ ") {
-            current.new_header_path = parse_diff_header_path(new_path, b"b/");
-        }
+        parse_section_header_metadata(raw_line, current);
     }
 
     Ok(sections)
+}
+
+fn parse_section_header_metadata(raw_line: &[u8], section: &mut ParsedDiffSection) {
+    if let Some(from) = raw_line.strip_prefix(b"rename from ") {
+        section.rename_from = Some(unquote_git_path(from));
+    } else if let Some(to) = raw_line.strip_prefix(b"rename to ") {
+        section.rename_to = Some(unquote_git_path(to));
+    } else if let Some(old_path) = raw_line.strip_prefix(b"--- ") {
+        section.old_header_path = parse_diff_header_path(old_path, b"a/");
+    } else if let Some(new_path) = raw_line.strip_prefix(b"+++ ") {
+        section.new_header_path = parse_diff_header_path(new_path, b"b/");
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HunkLineOutcome {
+    NotHunkLine,
+    Appended,
+    LimitReached,
+}
+
+fn try_append_no_newline(
+    line: &str,
+    section: &mut ParsedDiffSection,
+    tracker: &mut HunkTracker,
+    total_lines: &mut usize,
+    max_lines: usize,
+) -> HunkLineOutcome {
+    if !tracker.allow_no_newline || line != "\\ No newline at end of file" {
+        return HunkLineOutcome::NotHunkLine;
+    }
+    let Some(hunk) = section.hunks.last_mut() else {
+        return HunkLineOutcome::NotHunkLine;
+    };
+    if *total_lines >= max_lines {
+        return HunkLineOutcome::LimitReached;
+    }
+    hunk.lines.push(DiffLine {
+        kind: DiffLineKind::NoNewline,
+        old_line: None,
+        new_line: None,
+        text: line.to_owned(),
+    });
+    tracker.allow_no_newline = false;
+    *total_lines += 1;
+    HunkLineOutcome::Appended
 }
 
 fn parse_hunk_body_line(
@@ -306,28 +348,21 @@ fn parse_hunk_body_line(
     tracker: &mut HunkTracker,
     total_lines: &mut usize,
     max_lines: usize,
-) -> bool {
-    let Some(hunk) = section.hunks.last_mut() else {
-        return false;
-    };
-
-    if tracker.allow_no_newline && line == "\\ No newline at end of file" {
-        if *total_lines >= max_lines {
-            return true;
-        }
-        hunk.lines.push(DiffLine {
-            kind: DiffLineKind::NoNewline,
-            old_line: None,
-            new_line: None,
-            text: line.to_owned(),
-        });
-        tracker.allow_no_newline = false;
-        *total_lines += 1;
-        return true;
+) -> HunkLineOutcome {
+    let no_newline_outcome = try_append_no_newline(line, section, tracker, total_lines, max_lines);
+    if no_newline_outcome != HunkLineOutcome::NotHunkLine {
+        return no_newline_outcome;
     }
+
+    let Some(hunk) = section.hunks.last_mut() else {
+        return HunkLineOutcome::NotHunkLine;
+    };
 
     // With `diff.suppressBlankEmpty=true`, Git omits the leading space on blank context lines.
     if line.is_empty() && tracker.rem_old > 0 && tracker.rem_new > 0 {
+        if *total_lines >= max_lines {
+            return HunkLineOutcome::LimitReached;
+        }
         let old_line = tracker.cur_old;
         let new_line = tracker.cur_new;
         tracker.cur_old = tracker.cur_old.saturating_add(1);
@@ -343,15 +378,18 @@ fn parse_hunk_body_line(
         tracker.allow_no_newline = true;
         *total_lines += 1;
         tracker.finish_if_complete();
-        return true;
+        return HunkLineOutcome::Appended;
     }
 
     let Some((prefix, content)) = split_first_char(line) else {
-        return false;
+        return HunkLineOutcome::NotHunkLine;
     };
 
     let diff_line = match prefix {
         ' ' if tracker.rem_old > 0 && tracker.rem_new > 0 => {
+            if *total_lines >= max_lines {
+                return HunkLineOutcome::LimitReached;
+            }
             let old_line = tracker.cur_old;
             let new_line = tracker.cur_new;
             tracker.cur_old = tracker.cur_old.saturating_add(1);
@@ -366,6 +404,9 @@ fn parse_hunk_body_line(
             }
         }
         '+' if tracker.rem_new > 0 => {
+            if *total_lines >= max_lines {
+                return HunkLineOutcome::LimitReached;
+            }
             let new_line = tracker.cur_new;
             tracker.cur_new = tracker.cur_new.saturating_add(1);
             tracker.rem_new -= 1;
@@ -377,6 +418,9 @@ fn parse_hunk_body_line(
             }
         }
         '-' if tracker.rem_old > 0 => {
+            if *total_lines >= max_lines {
+                return HunkLineOutcome::LimitReached;
+            }
             let old_line = tracker.cur_old;
             tracker.cur_old = tracker.cur_old.saturating_add(1);
             tracker.rem_old -= 1;
@@ -387,14 +431,14 @@ fn parse_hunk_body_line(
                 text: content.to_owned(),
             }
         }
-        _ => return false,
+        _ => return HunkLineOutcome::NotHunkLine,
     };
 
     hunk.lines.push(diff_line);
     tracker.allow_no_newline = true;
     *total_lines += 1;
     tracker.finish_if_complete();
-    true
+    HunkLineOutcome::Appended
 }
 
 fn split_first_char(text: &str) -> Option<(char, &str)> {
@@ -465,6 +509,12 @@ fn make_pathspec(prefix: &[u8], path_bytes: &[u8], suffix: &[u8]) -> OsString {
     OsString::from_vec(raw)
 }
 
+fn should_exclude_descendants(candidate: &[u8], other_endpoint: Option<&[u8]>) -> bool {
+    other_endpoint.is_none_or(|other| {
+        !(other.starts_with(candidate) && other.get(candidate.len()) == Some(&b'/'))
+    })
+}
+
 fn build_diff_tree_args(
     commit_hash: &str,
     path_bytes: &[u8],
@@ -483,14 +533,17 @@ fn build_diff_tree_args(
     }
     args.push(OsString::from(commit_hash));
     args.push(OsString::from("--"));
-    if let Some(old) = old_path_bytes
-        && old != path_bytes
-    {
+    let rename_old = old_path_bytes.filter(|&old| old != path_bytes);
+    if let Some(old) = rename_old {
         args.push(make_pathspec(b":(literal)", old, b""));
-        args.push(make_pathspec(b":(exclude,literal)", old, b"/"));
+        if should_exclude_descendants(old, Some(path_bytes)) {
+            args.push(make_pathspec(b":(exclude,literal)", old, b"/"));
+        }
     }
     args.push(make_pathspec(b":(literal)", path_bytes, b""));
-    args.push(make_pathspec(b":(exclude,literal)", path_bytes, b"/"));
+    if should_exclude_descendants(path_bytes, rename_old) {
+        args.push(make_pathspec(b":(exclude,literal)", path_bytes, b"/"));
+    }
     args
 }
 
@@ -1127,5 +1180,70 @@ diff --git a/blank.txt b/blank.txt
                 .expect("merge first-parent diff");
         assert_eq!(merge_notes_diff.status, FileChangeStatus::Modified);
         assert_eq!(merge_notes_diff.hunks.len(), 1);
+    }
+
+    #[test]
+    fn marks_diff_truncated_only_when_an_eligible_row_is_omitted() {
+        let exact_patch = b"diff --git a/a.txt b/a.txt\nindex 111..222 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n keep\n-old\n+new\n";
+        let exact = parse_unified_diff_sections(exact_patch, 3).expect("exact limit");
+        assert_eq!(exact.len(), 1);
+        assert!(!exact[0].is_truncated);
+        assert_eq!(exact[0].hunks[0].lines.len(), 3);
+
+        let no_newline_over = b"diff --git a/a.txt b/a.txt\nindex 111..222 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n keep\n-old\n+new\n\\ No newline at end of file\n";
+        let truncated_no_newline =
+            parse_unified_diff_sections(no_newline_over, 3).expect("no-newline over limit");
+        assert!(truncated_no_newline[0].is_truncated);
+        assert_eq!(truncated_no_newline[0].hunks[0].lines.len(), 3);
+
+        let body_over = b"diff --git a/a.txt b/a.txt\nindex 111..222 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1,4 +1,4 @@\n keep\n-old\n+new\n tail\n";
+        let truncated_body = parse_unified_diff_sections(body_over, 3).expect("body over limit");
+        assert!(truncated_body[0].is_truncated);
+        assert_eq!(truncated_body[0].hunks[0].lines.len(), 3);
+    }
+
+    #[test]
+    fn reads_file_to_directory_and_directory_to_file_rename_diffs() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        runner
+            .run_git(&repo, GitRunMode::Mutation, ["init", "-b", "main"])
+            .expect("git init");
+
+        fs::write(repo.join("a"), "payload line 1\npayload line 2\n").expect("write a");
+        runner
+            .run_git(&repo, GitRunMode::Mutation, ["add", "a"])
+            .expect("git add a");
+        run_git_commit(&runner, &repo, "initial a file");
+
+        fs::remove_file(repo.join("a")).expect("remove file a");
+        fs::create_dir_all(repo.join("a")).expect("mkdir a");
+        fs::write(repo.join("a/b"), "payload line 1\npayload line 2\n").expect("write a/b");
+        fs::write(repo.join("a/other"), "unrelated sibling\n").expect("write a/other");
+        runner
+            .run_git(&repo, GitRunMode::Mutation, ["add", "-A"])
+            .expect("git add a/b");
+        let c_forward = run_git_commit(&runner, &repo, "rename a to a/b");
+
+        let forward_diff = read_commit_file_diff(&runner, &repo, &c_forward, b"a/b", Some(b"a"))
+            .expect("a -> a/b diff");
+        assert_eq!(forward_diff.status, FileChangeStatus::Renamed);
+        assert_eq!(forward_diff.old_path.as_deref(), Some("a"));
+        assert_eq!(forward_diff.path, "a/b");
+
+        fs::remove_dir_all(repo.join("a")).expect("rm dir a");
+        fs::write(repo.join("a"), "payload line 1\npayload line 2\n").expect("write a again");
+        runner
+            .run_git(&repo, GitRunMode::Mutation, ["add", "-A"])
+            .expect("git add a");
+        let c_reverse = run_git_commit(&runner, &repo, "rename a/b to a");
+
+        let reverse_diff = read_commit_file_diff(&runner, &repo, &c_reverse, b"a", Some(b"a/b"))
+            .expect("a/b -> a diff");
+        assert_eq!(reverse_diff.status, FileChangeStatus::Renamed);
+        assert_eq!(reverse_diff.old_path.as_deref(), Some("a/b"));
+        assert_eq!(reverse_diff.path, "a");
     }
 }

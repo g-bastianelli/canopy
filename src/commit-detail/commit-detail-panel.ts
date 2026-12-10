@@ -103,18 +103,25 @@ export class LoadCommitFileDiff extends Command.Service<LoadCommitFileDiff>()(
 export class CopyCommitHash extends Command.Service<CopyCommitHash>()(
 	"commit-detail/CopyCommitHash",
 	{
-		args: { hash: Schema.String },
+		args: { hash: Schema.String, generation: Schema.Finite },
 		success: CommitDetailMessage,
 	},
 ) {
 	static readonly layer = this.toLayer(
 		Effect.gen(function* () {
 			const ipc = yield* CommitDetailIpc;
-			return (args: { readonly hash: string }) =>
+			return (args: { readonly hash: string; readonly generation: number }) =>
 				ipc.copyText(args.hash).pipe(
 					Effect.match({
-						onSuccess: () => CommitDetailMessage.SucceededCopyHash(),
-						onFailure: (error) => CommitDetailMessage.FailedCopyHash({ error }),
+						onSuccess: () =>
+							CommitDetailMessage.SucceededCopyHash({
+								generation: args.generation,
+							}),
+						onFailure: (error) =>
+							CommitDetailMessage.FailedCopyHash({
+								error,
+								generation: args.generation,
+							}),
 					}),
 				);
 		}),
@@ -211,16 +218,27 @@ export const CommitDetailPanelNoDeps = Html.component({
 			applyDetailLoaded($.model, detail, generation),
 		FailedLoadDetail: ($, { error, generation }) =>
 			applyDetailFailure($.model, error, generation),
-		ClickedCopyHash: ($) =>
-			$.evolve({ copyState: "idle", copyError: null }).run(
+		ClickedCopyHash: ($) => {
+			const copyGeneration = $.model.copyGeneration + 1;
+			return $.evolve({
+				copyState: "idle",
+				copyError: null,
+				copyGeneration,
+			}).run(
 				CopyCommitHash.make({
 					hash: $.model.detail?.hash ?? $.props.commitHash,
+					generation: copyGeneration,
 				}),
-			),
-		SucceededCopyHash: ($) =>
-			$.evolve({ copyState: "copied", copyError: null }),
-		FailedCopyHash: ($, { error }) =>
-			$.evolve({ copyState: "error", copyError: error }),
+			);
+		},
+		SucceededCopyHash: ($, { generation }) =>
+			generation === $.model.copyGeneration
+				? $.evolve({ copyState: "copied", copyError: null })
+				: $.model,
+		FailedCopyHash: ($, { error, generation }) =>
+			generation === $.model.copyGeneration
+				? $.evolve({ copyState: "error", copyError: error })
+				: $.model,
 		ClickedParentHash: ($, { hash }) =>
 			$.emit(CommitDetailEvents.SelectedParent({ hash })),
 		ClickedClose: ($) => $.emit(CommitDetailEvents.RequestedClose()),

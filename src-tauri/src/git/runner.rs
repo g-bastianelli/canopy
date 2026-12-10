@@ -356,6 +356,10 @@ impl ProcessRunner {
             .env_remove("GIT_OBJECT_DIRECTORY")
             .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
             .env_remove("GIT_CEILING_DIRECTORIES")
+            .env_remove("GIT_LITERAL_PATHSPECS")
+            .env_remove("GIT_GLOB_PATHSPECS")
+            .env_remove("GIT_NOGLOB_PATHSPECS")
+            .env_remove("GIT_ICASE_PATHSPECS")
             .env("PATH", self.shell_env.path())
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_EDITOR", ":")
@@ -396,6 +400,21 @@ struct RawCappedOutput {
     command: String,
 }
 
+fn classify_capped_exit(
+    hit_limit: bool,
+    terminated_for_limit: bool,
+    exit_code: Option<i32>,
+    succeeded: bool,
+) -> (bool, bool, Option<i32>) {
+    if terminated_for_limit {
+        (false, true, None)
+    } else if succeeded {
+        (true, hit_limit, exit_code)
+    } else {
+        (false, false, exit_code)
+    }
+}
+
 fn spawn_git_output_capped(
     command: &mut Command,
     display_command: String,
@@ -408,55 +427,73 @@ fn spawn_git_output_capped(
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
-    let (stdout, stderr, truncated, status_res) = std::thread::scope(|scope| {
-        let stderr_handle = scope.spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut pipe) = stderr_pipe {
-                let _ = pipe.read_to_end(&mut buf);
+    let (stdout, stderr, hit_limit, terminated_for_limit, status_res) =
+        std::thread::scope(|scope| {
+            let stderr_handle = scope.spawn(move || {
+                let mut buf = Vec::new();
+                if let Some(mut pipe) = stderr_pipe {
+                    let _ = pipe.read_to_end(&mut buf);
+                }
+                buf
+            });
+
+            let mut stdout_buf = Vec::new();
+            let mut hit_limit = false;
+            if let Some(pipe) = stdout_pipe {
+                let limit = u64::try_from(max_bytes)
+                    .unwrap_or(u64::MAX)
+                    .saturating_add(1);
+                let _ = pipe.take(limit).read_to_end(&mut stdout_buf);
+                if stdout_buf.len() > max_bytes {
+                    stdout_buf.truncate(max_bytes);
+                    hit_limit = true;
+                }
             }
-            buf
+
+            let (terminated_for_limit, status) = if hit_limit {
+                match child.try_wait() {
+                    Ok(Some(existing)) => (false, Ok(existing)),
+                    Ok(None) => {
+                        let _ = child.kill();
+                        (true, child.wait())
+                    }
+                    Err(error) => (false, Err(error)),
+                }
+            } else {
+                (false, child.wait())
+            };
+            let stderr_buf = stderr_handle.join().unwrap_or_default();
+            (
+                stdout_buf,
+                stderr_buf,
+                hit_limit,
+                terminated_for_limit,
+                status,
+            )
         });
 
-        let mut stdout_buf = Vec::new();
-        let mut hit_limit = false;
-        if let Some(pipe) = stdout_pipe {
-            let limit = u64::try_from(max_bytes)
-                .unwrap_or(u64::MAX)
-                .saturating_add(1);
-            let _ = pipe.take(limit).read_to_end(&mut stdout_buf);
-            if stdout_buf.len() > max_bytes {
-                stdout_buf.truncate(max_bytes);
-                hit_limit = true;
-            }
-        }
-
-        if hit_limit {
-            let _ = child.kill();
-        }
-        let status = child.wait();
-        let stderr_buf = stderr_handle.join().unwrap_or_default();
-        (stdout_buf, stderr_buf, hit_limit, status)
-    });
-
-    if truncated {
+    if terminated_for_limit {
+        let (success, truncated, exit_code) = classify_capped_exit(hit_limit, true, None, false);
         return Ok(RawCappedOutput {
             stdout,
             stderr,
-            exit_code: None,
-            success: false,
-            truncated: true,
+            exit_code,
+            success,
+            truncated,
             command: display_command,
         });
     }
 
     let status =
         status_res.map_err(|error| CommandError::spawn_failed(display_command.clone(), &error))?;
+    let (success, truncated, exit_code) =
+        classify_capped_exit(hit_limit, false, status.code(), status.success());
     Ok(RawCappedOutput {
         stdout,
         stderr,
-        exit_code: status.code(),
-        success: status.success(),
-        truncated: false,
+        exit_code,
+        success,
+        truncated,
         command: display_command,
     })
 }
@@ -939,6 +976,10 @@ exit 128
             "GIT_OBJECT_DIRECTORY",
             "GIT_ALTERNATE_OBJECT_DIRECTORIES",
             "GIT_CEILING_DIRECTORIES",
+            "GIT_LITERAL_PATHSPECS",
+            "GIT_GLOB_PATHSPECS",
+            "GIT_NOGLOB_PATHSPECS",
+            "GIT_ICASE_PATHSPECS",
         ] {
             assert!(
                 envs.contains(&(OsStr::new(key), None)),
@@ -973,5 +1014,25 @@ exit 128
         let unbounded_envs: Vec<(&OsStr, Option<&OsStr>)> = unbounded.get_envs().collect();
         assert!(unbounded_envs.contains(&(OsStr::new("GIT_CONFIG"), None)));
         assert!(unbounded_envs.contains(&(OsStr::new("GIT_CEILING_DIRECTORIES"), None)));
+    }
+
+    #[test]
+    fn capped_exit_classification_preserves_independent_nonzero_exit() {
+        assert_eq!(
+            classify_capped_exit(true, true, Some(1), false),
+            (false, true, None)
+        );
+        assert_eq!(
+            classify_capped_exit(true, false, Some(23), false),
+            (false, false, Some(23))
+        );
+        assert_eq!(
+            classify_capped_exit(true, false, Some(0), true),
+            (true, true, Some(0))
+        );
+        assert_eq!(
+            classify_capped_exit(false, false, Some(0), true),
+            (true, false, Some(0))
+        );
     }
 }
