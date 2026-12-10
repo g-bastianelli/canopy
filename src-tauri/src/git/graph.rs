@@ -1446,11 +1446,8 @@ mod tests {
         let canonical_checkout = fs::canonicalize(&checkout_dir).expect("canonical checkout");
         let canonical_linked = fs::canonicalize(&linked_dir).expect("canonical linked");
         let ext_include = temp.path().join("ext.cfg");
-        fs::write(
-            &ext_include,
-            "[extensions]\n\tworktreeConfig = not-a-bool\n",
-        )
-        .expect("write included extensions");
+        fs::write(&ext_include, "[extensions]\n\tworktreeConfig = true\n")
+            .expect("write included extensions");
         git_run(
             &runner,
             &checkout_dir,
@@ -1465,16 +1462,11 @@ mod tests {
                 &canonical_checkout.to_string_lossy(),
             ],
         );
-        let bad_feature_include = temp.path().join("feature.cfg");
-        fs::write(&bad_feature_include, "[unfinished section\n").expect("write bad include");
         fs::write(
             meta_dir.join("config.worktree"),
-            format!(
-                "[includeIf \"onbranch:feature\"]\n\tpath = {}\n",
-                bad_feature_include.display()
-            ),
+            format!("[core]\n\tworktree = {}\n", canonical_linked.display()),
         )
-        .expect("write primary config.worktree");
+        .expect("write stale primary config.worktree");
 
         let global_cfg = temp.path().join("global.cfg");
         fs::write(
@@ -1498,11 +1490,109 @@ mod tests {
         );
 
         let snapshot = read_graph_snapshot(&wrapped_runner, &canonical_linked, None)
-            .expect("fallback must evaluate in primary context and ignore included extension");
+            .expect("fallback must ignore included extensions.worktreeConfig");
         assert_eq!(
             snapshot.worktrees[0].path,
             Some(canonical_checkout.to_string_lossy().into_owned())
         );
+    }
+
+    #[test]
+    fn checkout_scoped_fallback_evaluates_primary_branch_and_stays_usable() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let checkout_dir = temp.path().join("checkout");
+        let meta_dir = temp.path().join("meta.git");
+        fs::create_dir_all(&checkout_dir).expect("create checkout dir");
+        git_run(
+            &runner,
+            &checkout_dir,
+            [
+                "init",
+                "-b",
+                "main",
+                "--separate-git-dir",
+                &meta_dir.to_string_lossy(),
+            ],
+        );
+        commit_file(&runner, &checkout_dir, "a.txt", "1\n", "c1");
+        let linked_dir = temp.path().join("linked");
+        git_run(
+            &runner,
+            &checkout_dir,
+            [
+                "worktree",
+                "add",
+                "-b",
+                "feature",
+                &linked_dir.to_string_lossy(),
+            ],
+        );
+
+        let canonical_checkout = fs::canonicalize(&checkout_dir).expect("canonical checkout");
+        let canonical_linked = fs::canonicalize(&linked_dir).expect("canonical linked");
+        git_run(
+            &runner,
+            &checkout_dir,
+            ["config", "extensions.worktreeConfig", "true"],
+        );
+        let bad_feature_include = temp.path().join("feature.cfg");
+        fs::write(&bad_feature_include, "[unfinished section\n").expect("write bad include");
+        let good_main_include = temp.path().join("main.cfg");
+        fs::write(
+            &good_main_include,
+            format!("[core]\n\tworktree = {}\n", canonical_checkout.display()),
+        )
+        .expect("write primary main include");
+        fs::write(
+            meta_dir.join("config.worktree"),
+            format!(
+                "[includeIf \"onbranch:feature\"]\n\tpath = {}\n[includeIf \"onbranch:main\"]\n\tpath = {}\n",
+                bad_feature_include.display(),
+                good_main_include.display()
+            ),
+        )
+        .expect("write primary config.worktree includes");
+
+        let global_cfg = temp.path().join("global.cfg");
+        fs::write(
+            &global_cfg,
+            format!(
+                "[safe]\n\tdirectory = {}\n\tdirectory = {}\n",
+                canonical_linked.display(),
+                canonical_checkout.display()
+            ),
+        )
+        .expect("write safe directories");
+        let wrapped_runner = runner_with_git_env_wrapper(
+            temp.path(),
+            &runner,
+            "git-checkout-fallback-branch",
+            &[
+                ("GIT_CONFIG_GLOBAL", &global_cfg),
+                ("GIT_CONFIG_NOSYSTEM", Path::new("1")),
+                ("GIT_TEST_ASSUME_DIFFERENT_OWNER", Path::new("1")),
+            ],
+        );
+
+        let snapshot = read_graph_snapshot(&wrapped_runner, &canonical_linked, None)
+            .expect("fallback must evaluate onbranch against primary HEAD");
+        assert_eq!(
+            snapshot.worktrees[0].path,
+            Some(canonical_checkout.to_string_lossy().into_owned())
+        );
+
+        // When only `linked` is trusted and a primary-only include errors, keep linked usable.
+        fs::write(
+            &global_cfg,
+            format!("[safe]\n\tdirectory = {}\n", canonical_linked.display()),
+        )
+        .expect("restrict trust to linked only");
+        fs::write(&good_main_include, "[unfinished primary include\n")
+            .expect("break primary-only include");
+        let fallback_error_snapshot = read_graph_snapshot(&wrapped_runner, &canonical_linked, None)
+            .expect("untrusted primary config error must leave linked snapshot usable");
+        assert_eq!(fallback_error_snapshot.worktrees[0].path, None);
     }
 
     #[test]
