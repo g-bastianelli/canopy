@@ -349,6 +349,9 @@ body {
 
 /* Graph surface & virtualized rows (DESIGN.md § Graph Rows & Label Anatomy) */
 .graph-surface {
+	position: relative;
+	z-index: 0;
+	isolation: isolate;
 	display: flex;
 	flex: 1;
 	flex-direction: column;
@@ -584,6 +587,25 @@ body {
 	border-radius: var(--radius-md);
 	background: var(--color-surface-raised);
 	box-shadow: var(--shadow-popover);
+}
+
+.ref-overflow-popover::before {
+	position: absolute;
+	right: 0;
+	left: 0;
+	top: -6px;
+	height: 6px;
+	content: "";
+}
+
+.ref-overflow-up .ref-overflow-popover {
+	top: auto;
+	bottom: calc(100% + 4px);
+}
+
+.ref-overflow-up .ref-overflow-popover::before {
+	top: auto;
+	bottom: -6px;
 }
 
 .ref-overflow:hover .ref-overflow-popover,

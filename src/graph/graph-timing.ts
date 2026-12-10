@@ -4,6 +4,9 @@ const GRAPH_TIMING_MARKS = {
 	graphLoadToFirstScreen: "canopy:graph-load-to-first-screen",
 } as const;
 
+let pendingOpenMarkPending = false;
+let pendingOpenRepositoryId: string | null = null;
+
 function getPerformanceApi(): Performance | null {
 	if (typeof globalThis.performance === "undefined") {
 		return null;
@@ -58,9 +61,26 @@ function graphFirstPaintMark(repositoryId: string): string {
 }
 
 export function markOpenRepositoryStart(): void {
+	pendingOpenMarkPending = true;
+	pendingOpenRepositoryId = null;
 	const perf = getPerformanceApi();
 	if (perf === null) return;
 	safeMark(perf, GRAPH_TIMING_MARKS.openTabStart);
+}
+
+export function pairOpenedRepository(repositoryId: string | null): void {
+	if (!pendingOpenMarkPending || repositoryId === null) {
+		pendingOpenMarkPending = false;
+		pendingOpenRepositoryId = null;
+		return;
+	}
+	pendingOpenMarkPending = false;
+	pendingOpenRepositoryId = repositoryId;
+}
+
+export function clearPendingOpenTiming(): void {
+	pendingOpenMarkPending = false;
+	pendingOpenRepositoryId = null;
 }
 
 export function markGraphLoadStart(repositoryId: string): void {
@@ -80,12 +100,15 @@ export function markGraphFirstPaint(repositoryId: string): void {
 	if (perf === null) return;
 	const endMark = graphFirstPaintMark(repositoryId);
 	safeMark(perf, endMark);
-	safeMeasure(
-		perf,
-		GRAPH_TIMING_MARKS.openToFirstScreen,
-		GRAPH_TIMING_MARKS.openTabStart,
-		endMark,
-	);
+	if (pendingOpenRepositoryId === repositoryId) {
+		pendingOpenRepositoryId = null;
+		safeMeasure(
+			perf,
+			GRAPH_TIMING_MARKS.openToFirstScreen,
+			GRAPH_TIMING_MARKS.openTabStart,
+			endMark,
+		);
+	}
 	safeMeasure(
 		perf,
 		GRAPH_TIMING_MARKS.graphLoadToFirstScreen,

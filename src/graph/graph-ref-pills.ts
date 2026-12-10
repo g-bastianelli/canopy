@@ -172,27 +172,34 @@ function renderRefPill(
 export function renderRefsCell(
 	h: Html.H<GraphViewMessage>,
 	labels: ReadonlyArray<GraphRefLabel>,
+	openUpward: boolean,
 ): View.Content<GraphViewMessage> {
 	if (labels.length === 0) {
-		return h.div.class("graph-refs-cell").children("");
+		return h.div
+			.class("graph-refs-cell")
+			.attrs({ role: "gridcell" })
+			.children("");
 	}
 	const { primary, overflow } = splitVisibleRefLabels(labels);
-	return h.div.class("graph-refs-cell").children(
-		primary !== null ? renderRefPill(h, primary) : View.text(""),
-		overflow.length > 0
-			? h.span
-					.class("ref-overflow")
-					.attrs({ tabindex: "0" })
-					.children(
-						h.span
-							.class("ref-pill", "ref-pill-more")
-							.attrs({ "aria-label": `${overflow.length} more refs` })
-							.children(`+${overflow.length}`),
-						h.div
-							.class("ref-overflow-popover")
-							.attrs({ role: "tooltip" })
-							.children(overflow.map((item) => renderRefPill(h, item))),
-					)
-			: View.text(""),
-	);
+	return h.div
+		.class("graph-refs-cell")
+		.attrs({ role: "gridcell" })
+		.children(
+			primary !== null ? renderRefPill(h, primary) : View.text(""),
+			overflow.length > 0
+				? h.span
+						.class("ref-overflow", ...(openUpward ? ["ref-overflow-up"] : []))
+						.attrs({ tabindex: "0" })
+						.children(
+							h.span
+								.class("ref-pill", "ref-pill-more")
+								.attrs({ "aria-label": `${overflow.length} more refs` })
+								.children(`+${overflow.length}`),
+							h.div
+								.class("ref-overflow-popover")
+								.attrs({ role: "tooltip" })
+								.children(overflow.map((item) => renderRefPill(h, item))),
+						)
+				: View.text(""),
+		);
 }

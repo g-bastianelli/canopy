@@ -54,12 +54,18 @@ export interface GraphLayoutResult<
 	readonly maxLanes: number;
 }
 
-function allocateFreeLane(lanes: Array<string | null>): number {
-	const freeIndex = lanes.indexOf(null);
-	if (freeIndex !== -1) {
-		return freeIndex;
+function allocateFreeLane(
+	lanes: Array<string | null>,
+	excludedLane?: number,
+): number {
+	for (let i = 0; i < lanes.length; i += 1) {
+		if (lanes[i] === null && i !== excludedLane) {
+			return i;
+		}
 	}
-	lanes.push(null);
+	do {
+		lanes.push(null);
+	} while (lanes.length - 1 === excludedLane);
 	return lanes.length - 1;
 }
 
@@ -116,6 +122,7 @@ function placeWorkingCopyRow<TCommit extends LayoutCommitInput>(
 	lanes: Array<string | null>,
 	workingCopy: WorkingCopyVirtualNode,
 	startRowIndex: number,
+	reservedLane?: number,
 ): number {
 	const before = lanes.slice();
 	if (workingCopy.parentCommitHash === null) {
@@ -134,7 +141,10 @@ function placeWorkingCopyRow<TCommit extends LayoutCommitInput>(
 			startRowIndex,
 		);
 	}
-	const existingIndex = lanes.indexOf(workingCopy.parentCommitHash);
+	const existingIndex =
+		reservedLane !== undefined
+			? reservedLane
+			: lanes.indexOf(workingCopy.parentCommitHash);
 	const col = existingIndex !== -1 ? existingIndex : allocateFreeLane(lanes);
 	// Seat the working copy directly above HEAD in its lane so HEAD resolves into it below.
 	lanes[col] = workingCopy.parentCommitHash;
@@ -159,10 +169,11 @@ function placeStashRow<TCommit extends LayoutCommitInput>(
 	lanes: Array<string | null>,
 	stash: StashVirtualNode,
 	startRowIndex: number,
+	reservedLane?: number,
 ): number {
 	const before = lanes.slice();
 	// Place each stash as a branch tip whose only parent is its base commit (D11).
-	const col = allocateFreeLane(lanes);
+	const col = allocateFreeLane(lanes, reservedLane);
 	lanes[col] = stash.baseCommitHash;
 	return emitVirtualNodeRow(
 		rows,
@@ -244,26 +255,47 @@ export function computeGraphLayout<TCommit extends LayoutCommitInput>(
 	}
 
 	for (const commit of commits) {
-		if (
+		const workingCopyForCommit =
 			workingCopy !== null &&
 			!workingCopyPlaced &&
 			workingCopy.parentCommitHash === commit.hash
+				? workingCopy
+				: null;
+		const stashesOnCommit = stashesByBase.get(commit.hash);
+		let reservedHeadLane: number | undefined;
+		if (
+			workingCopyForCommit !== null &&
+			stashesOnCommit !== undefined &&
+			stashesOnCommit.length > 0 &&
+			!lanes.includes(commit.hash)
 		) {
-			maxLanes = Math.max(
-				maxLanes,
-				placeWorkingCopyRow(rows, lanes, workingCopy, startRowIndex),
-			);
-			workingCopyPlaced = true;
+			// Reserve HEAD's future lane before placing stashes so stashes take side
+			// lanes without drawing a line above the working-copy or stash tip rows.
+			const firstNull = lanes.indexOf(null);
+			reservedHeadLane = firstNull !== -1 ? firstNull : lanes.length;
 		}
 
-		const stashesOnCommit = stashesByBase.get(commit.hash);
 		if (stashesOnCommit !== undefined) {
 			for (const stash of stashesOnCommit) {
 				maxLanes = Math.max(
 					maxLanes,
-					placeStashRow(rows, lanes, stash, startRowIndex),
+					placeStashRow(rows, lanes, stash, startRowIndex, reservedHeadLane),
 				);
 			}
+		}
+
+		if (workingCopyForCommit !== null) {
+			maxLanes = Math.max(
+				maxLanes,
+				placeWorkingCopyRow(
+					rows,
+					lanes,
+					workingCopyForCommit,
+					startRowIndex,
+					reservedHeadLane,
+				),
+			);
+			workingCopyPlaced = true;
 		}
 
 		maxLanes = Math.max(

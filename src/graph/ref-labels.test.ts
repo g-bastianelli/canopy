@@ -192,13 +192,67 @@ describe("buildRefLabelsByCommit", () => {
 			"v1.0.0",
 		]);
 	});
+
+	it("prefers configured upstream matches over same-name fallback regardless of HEAD", () => {
+		const remote = {
+			name: "origin/stable",
+			refName: "refs/remotes/origin/stable",
+			remote: "origin",
+			branch: "stable",
+			target: "c1",
+			isDefault: false,
+		};
+		const localBranches = [
+			{
+				name: "main",
+				refName: "refs/heads/main",
+				target: "c1",
+				upstream: {
+					refName: remote.refName,
+					shortName: remote.name,
+					remoteName: "origin",
+					remoteRef: "refs/heads/stable",
+				},
+			},
+			{
+				name: "stable",
+				refName: "refs/heads/stable",
+				target: "c1",
+				upstream: null,
+			},
+		];
+
+		const withStableCheckedOut =
+			buildRefLabelsByCommit({
+				head: {
+					kind: "branch",
+					name: "stable",
+					refName: "refs/heads/stable",
+					commit: "c1",
+				},
+				localBranches,
+				remoteBranches: [remote],
+				tags: [],
+			}).get("c1") ?? [];
+
+		expect(
+			withStableCheckedOut.map((l) => [
+				l.name,
+				"hasRemote" in l ? l.hasRemote : false,
+			]),
+		).toEqual([
+			["stable", false],
+			["main", true],
+		]);
+	});
 });
 
 describe("formatAuthorInitials", () => {
-	it("matches prototype initials formatting", () => {
+	it("matches prototype initials formatting and preserves non-BMP code points", () => {
 		expect(formatAuthorInitials("Ada Lovelace")).toBe("AL");
 		expect(formatAuthorInitials("g-bastianelli")).toBe("GB");
 		expect(formatAuthorInitials("renovate[bot]")).toBe("R");
+		expect(formatAuthorInitials("Ada 𐐀")).toBe("A𐐀");
 		expect(formatAuthorInitials("")).toBe("?");
 		expect(formatAuthorInitials("   ")).toBe("?");
 	});

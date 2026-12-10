@@ -102,7 +102,18 @@ describe("buildRowSvgGeometry", () => {
 			},
 		);
 
-		const wcRow = layout.rows[1]!;
+		const stashRow = layout.rows[1]!;
+		const stashGeom = buildRowSvgGeometry(stashRow, false);
+		expect(stashGeom.node).toEqual({
+			kind: "stash",
+			x: laneX(1) - GRAPH_STASH_SIZE / 2,
+			y: 15 - GRAPH_STASH_SIZE / 2,
+			size: GRAPH_STASH_SIZE,
+			rx: 4,
+			lane: 1,
+		});
+
+		const wcRow = layout.rows[2]!;
 		const wcGeom = buildRowSvgGeometry(wcRow, false);
 		expect(wcGeom.node).toEqual({
 			kind: "workingCopy",
@@ -113,18 +124,8 @@ describe("buildRowSvgGeometry", () => {
 		// Pass-through in lane 0 already covers top->bot once without duplicating mid->bot.
 		expect(wcGeom.paths).toEqual([
 			{ d: `M${laneX(0)} 0V30`, lane: 0, variant: "lane" },
+			{ d: `M${laneX(1)} 0V30`, lane: 1, variant: "lane" },
 		]);
-
-		const stashRow = layout.rows[2]!;
-		const stashGeom = buildRowSvgGeometry(stashRow, false);
-		expect(stashGeom.node).toEqual({
-			kind: "stash",
-			x: laneX(1) - GRAPH_STASH_SIZE / 2,
-			y: 15 - GRAPH_STASH_SIZE / 2,
-			size: GRAPH_STASH_SIZE,
-			rx: 4,
-			lane: 1,
-		});
 	});
 
 	it("computes column widths and cycles 10 theme lane CSS tokens", () => {

@@ -1,6 +1,6 @@
 import { Effect, Layer, Queue, Schema, Stream } from "effect";
 import { Command, Component, Mount } from "effect/ui";
-import { Html } from "effect/ui/html";
+import { Html, HtmlCommand } from "effect/ui/html";
 import { GraphIpc } from "./graph-ipc";
 import { markGraphFirstPaint } from "./graph-timing";
 import {
@@ -11,9 +11,9 @@ import {
 	GraphViewMessage,
 	GraphViewModel,
 	needsNextPage,
-	resolveRowNavTarget,
+	resolveRowNavSelection,
 } from "./graph-view-model";
-import { renderGraphView } from "./graph-view-render";
+import { renderGraphView, selectedRowRef } from "./graph-view-render";
 
 export class LoadGraphSnapshot extends Command.Service<LoadGraphSnapshot>()(
 	"graph/LoadGraphSnapshot",
@@ -89,11 +89,19 @@ export class LoadNextHistoryPage extends Command.Service<LoadNextHistoryPage>()(
 
 export const ObserveViewportHeight = Mount.makeStream(
 	"ObserveViewportHeight",
-	{ args: { repositoryId: Schema.String, ready: Schema.Boolean } },
+	{
+		args: {
+			repositoryId: Schema.String,
+			ready: Schema.Boolean,
+			keyboardScrollTop: Schema.Finite,
+			keyboardScrollRevision: Schema.Finite,
+		},
+	},
 	(node: HTMLElement, initialArgs, changes) =>
 		Stream.callback<number>(
 			Effect.fnUntraced(function* (queue) {
 				let painted = false;
+				let appliedScrollRevision = initialArgs.keyboardScrollRevision;
 				const schedulePaintMark = (repositoryId: string, ready: boolean) => {
 					if (painted || !ready) return;
 					painted = true;
@@ -134,6 +142,10 @@ export const ObserveViewportHeight = Mount.makeStream(
 					Effect.sync(() => {
 						emitHeight();
 						schedulePaintMark(args.repositoryId, args.ready);
+						if (args.keyboardScrollRevision !== appliedScrollRevision) {
+							appliedScrollRevision = args.keyboardScrollRevision;
+							node.scrollTop = args.keyboardScrollTop;
+						}
 					}),
 				).pipe(Effect.forkScoped);
 			}),
@@ -187,6 +199,7 @@ export const GraphViewNoDeps = Html.component({
 				snapshotError: null,
 				loadingNextPage: false,
 				nextPageError: null,
+				blockedNextPageOffset: null,
 				requestGeneration: generation,
 			}).run(
 				LoadGraphSnapshot.make({
@@ -235,14 +248,33 @@ export const GraphViewNoDeps = Html.component({
 			if ($.model.data === null) {
 				return $.model;
 			}
-			const targetId = resolveRowNavTarget(
+			const selection = resolveRowNavSelection(
 				$.model.data.rows,
 				$.model.selectedRowId,
 				direction,
+				$.model.scrollTop,
+				$.model.viewportHeight,
 			);
-			return targetId === null
-				? $.model
-				: $.evolve({ selectedRowId: targetId });
+			if (selection === null) {
+				return $.model;
+			}
+			const scrollChanged = selection.scrollTop !== $.model.scrollTop;
+			const nextModel: GraphViewModel = {
+				...$.model,
+				selectedRowId: selection.rowId,
+				scrollTop: selection.scrollTop,
+				keyboardScrollRevision: scrollChanged
+					? $.model.keyboardScrollRevision + 1
+					: $.model.keyboardScrollRevision,
+			};
+			const planned = planNextPage($.props.repositoryId, nextModel);
+			const focusCmd = HtmlCommand.Focus.make({
+				ref: selectedRowRef,
+				options: { preventScroll: true },
+			}).pipe(Command.asNoop);
+			return planned.command !== null
+				? $.set(planned.model).run(planned.command, focusCmd)
+				: $.set(planned.model).run(focusCmd);
 		},
 		SucceededLoadNextPage: ($, { page, generation }) => {
 			if (generation !== $.model.nextPageGeneration || $.model.data === null) {
@@ -253,6 +285,7 @@ export const GraphViewNoDeps = Html.component({
 				data: applyNextPageLoaded($.model.data, page),
 				loadingNextPage: false,
 				nextPageError: null,
+				blockedNextPageOffset: null,
 			});
 			return planned.command !== null
 				? $.set(planned.model).run(planned.command)
@@ -260,7 +293,11 @@ export const GraphViewNoDeps = Html.component({
 		},
 		FailedLoadNextPage: ($, { error, generation }) =>
 			generation === $.model.nextPageGeneration
-				? $.evolve({ loadingNextPage: false, nextPageError: error })
+				? $.evolve({
+						loadingNextPage: false,
+						nextPageError: error,
+						blockedNextPageOffset: $.model.data?.nextOffset ?? null,
+					})
 				: $.model,
 		RetriedNextPage: ($) => {
 			if (
@@ -274,6 +311,7 @@ export const GraphViewNoDeps = Html.component({
 			return $.evolve({
 				loadingNextPage: true,
 				nextPageError: null,
+				blockedNextPageOffset: null,
 				nextPageGeneration,
 			}).run(
 				LoadNextHistoryPage.make({
@@ -294,6 +332,8 @@ export const GraphViewNoDeps = Html.component({
 			ObserveViewportHeight({
 				repositoryId: h.props.repositoryId,
 				ready: model.phase === "ready",
+				keyboardScrollTop: model.scrollTop,
+				keyboardScrollRevision: model.keyboardScrollRevision,
 			}).pipe(
 				Mount.map((height) => GraphViewMessage.ResizedViewport({ height })),
 			),

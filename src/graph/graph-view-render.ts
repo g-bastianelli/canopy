@@ -16,6 +16,7 @@ import type { GraphLayoutRow } from "./lane-layout";
 import { formatCommitTimestamp, type GraphRefLabel } from "./ref-labels";
 
 const graphViewportRef = Html.ref("GraphViewport", "div");
+export const selectedRowRef = Html.ref("SelectedGraphRow", "div");
 
 const rowNavShortcuts = HtmlKeyboard.shortcuts([
 	{
@@ -79,6 +80,7 @@ function renderGraphRow(
 	graphColumnWidth: number,
 	selectedRowId: string | null,
 	hasAnySelection: boolean,
+	openUpward: boolean,
 ): View.Content<GraphViewMessage> {
 	const isSelected = row.id === selectedRowId;
 	const isMerge = row.parents.length > 1;
@@ -86,14 +88,17 @@ function renderGraphRow(
 	const { subject, author, timestamp, commitHash } = describeRowColumns(row);
 	const focusable = isSelected || (!hasAnySelection && row.rowIndex === 0);
 
-	return h.div
+	const baseRow = h.div
 		.key(row.id)
 		.class(
 			"graph-row",
 			...(isSelected ? ["graph-row-selected"] : []),
 			...(isMerge ? ["graph-row-merge"] : []),
 			...(isWorkingCopy ? ["graph-row-working-copy"] : []),
-		)
+		);
+	const rowWithRef = isSelected ? baseRow.ref(selectedRowRef) : baseRow;
+
+	return rowWithRef
 		.style({
 			top: `${row.rowIndex * GRAPH_ROW_HEIGHT}px`,
 			"--lane-color": laneColorVar(row.col),
@@ -101,7 +106,7 @@ function renderGraphRow(
 		})
 		.attrs({
 			role: "row",
-			"aria-rowindex": String(row.rowIndex + 1),
+			"aria-rowindex": String(row.rowIndex + 2),
 			"aria-selected": `${isSelected}`,
 			tabindex: focusable ? "0" : "-1",
 			...(commitHash !== undefined ? { "data-commit-hash": commitHash } : {}),
@@ -109,20 +114,24 @@ function renderGraphRow(
 		.on("click", GraphViewMessage.ClickedRow({ rowId: row.id }))
 		.on("keydown", rowNavShortcuts, { preventDefault: true })
 		.children(
-			renderRefsCell(h, labels),
+			renderRefsCell(h, labels, openUpward),
 			h.div
 				.class("graph-lanes-cell")
 				.style({ width: `${graphColumnWidth}px` })
+				.attrs({ role: "gridcell" })
 				.children(renderRowSvg(h, row, labels.length > 0, graphColumnWidth)),
 			h.div
 				.class("graph-message-cell")
-				.attrs({ title: subject })
+				.attrs({ role: "gridcell", title: subject })
 				.children(subject),
 			h.div
 				.class("graph-author-cell")
-				.attrs({ title: author })
+				.attrs({ role: "gridcell", title: author })
 				.children(author),
-			h.div.class("graph-date-cell").children(timestamp),
+			h.div
+				.class("graph-date-cell")
+				.attrs({ role: "gridcell" })
+				.children(timestamp),
 		);
 }
 
@@ -190,25 +199,34 @@ export function renderGraphView(
 	const hasAnySelection =
 		model.selectedRowId !== null &&
 		data.rows.some((row) => row.id === model.selectedRowId);
+	const renderedHasTabStop = visibleRows.some(
+		(row) =>
+			row.id === model.selectedRowId ||
+			(!hasAnySelection && row.rowIndex === 0),
+	);
 
 	return h.div
 		.class("graph-surface")
 		.attrs({
 			role: "grid",
 			"aria-label": `${repositoryName} commit graph`,
-			"aria-rowcount": String(data.rows.length),
+			"aria-rowcount": String(data.rows.length + 1),
 			"data-repository-id": repositoryId,
 		})
 		.children(
 			h.div
 				.ref(graphViewportRef)
 				.class("graph-scroll")
+				.attrs({
+					tabindex: renderedHasTabStop ? undefined : "0",
+				})
 				.on("scroll", ({ top }) => GraphViewMessage.Scrolled({ top }))
+				.on("keydown", rowNavShortcuts, { preventDefault: true })
 				.onMount(viewportMount)
 				.children(
 					h.div
 						.class("graph-header")
-						.attrs({ role: "row" })
+						.attrs({ role: "row", "aria-rowindex": "1" })
 						.children(
 							h.div
 								.class("graph-header-cell", "graph-refs-cell")
@@ -241,6 +259,11 @@ export function renderGraphView(
 									row.node.kind === "commit"
 										? (data.refLabelsByCommit.get(row.node.commit.hash) ?? [])
 										: [];
+								const offsetInViewport =
+									row.rowIndex * GRAPH_ROW_HEIGHT - model.scrollTop;
+								const openUpward =
+									offsetInViewport > model.viewportHeight - 160 &&
+									offsetInViewport > 120;
 								return renderGraphRow(
 									h,
 									row,
@@ -248,6 +271,7 @@ export function renderGraphView(
 									graphColumnWidth,
 									model.selectedRowId,
 									hasAnySelection,
+									openUpward,
 								);
 							}),
 						),

@@ -60,39 +60,84 @@ function getOrCreateBucket(
 	return created;
 }
 
-function matchesLocalBranch(
-	localName: string,
-	localBranch: LocalBranchRef | null,
-	remote: RemoteBranchRef,
-): boolean {
-	if (remote.branch === localName) {
-		return true;
-	}
-	return (
-		localBranch?.upstream !== null &&
-		localBranch?.upstream !== undefined &&
-		localBranch.upstream.refName === remote.refName
-	);
+interface BranchCandidate {
+	readonly key: string;
+	readonly name: string;
+	readonly isHead: boolean;
+	readonly localBranch: LocalBranchRef | null;
 }
 
-function consumeMatchingRemotes(
-	localName: string,
-	localBranch: LocalBranchRef | null,
-	remainingRemotes: Array<RemoteBranchRef>,
-): {
-	readonly matched: ReadonlyArray<RemoteBranchRef>;
-	readonly rest: Array<RemoteBranchRef>;
-} {
-	const matched: Array<RemoteBranchRef> = [];
-	const rest: Array<RemoteBranchRef> = [];
-	for (const remote of remainingRemotes) {
-		if (matchesLocalBranch(localName, localBranch, remote)) {
-			matched.push(remote);
-		} else {
-			rest.push(remote);
+function collectBranchCandidates(
+	commit: string,
+	refs: RepositoryRefs,
+	locals: ReadonlyArray<LocalBranchRef>,
+): ReadonlyArray<BranchCandidate> {
+	const candidates: Array<BranchCandidate> = [];
+	const headBranch =
+		refs.head.kind === "branch" && refs.head.commit === commit
+			? refs.head
+			: null;
+	if (headBranch !== null) {
+		const headLocal =
+			locals.find((branch) => branch.name === headBranch.name) ?? null;
+		candidates.push({
+			key: `head:${headBranch.refName}`,
+			name: headBranch.name,
+			isHead: true,
+			localBranch: headLocal,
+		});
+	}
+	for (const local of locals) {
+		if (local.name !== headBranch?.name) {
+			candidates.push({
+				key: `local:${local.refName}`,
+				name: local.name,
+				isHead: false,
+				localBranch: local,
+			});
 		}
 	}
-	return { matched, rest };
+	return candidates;
+}
+
+function groupRemotesByCandidate(
+	candidates: ReadonlyArray<BranchCandidate>,
+	remotes: ReadonlyArray<RemoteBranchRef>,
+): {
+	readonly matchedByCandidate: ReadonlyMap<
+		string,
+		ReadonlyArray<RemoteBranchRef>
+	>;
+	readonly unmatchedRemotes: ReadonlyArray<RemoteBranchRef>;
+} {
+	const remaining = new Set(remotes);
+	const matchedByCandidate = new Map<string, Array<RemoteBranchRef>>();
+	for (const candidate of candidates) {
+		const matched: Array<RemoteBranchRef> = [];
+		const upstreamRef = candidate.localBranch?.upstream?.refName;
+		if (upstreamRef !== undefined) {
+			for (const remote of Array.from(remaining)) {
+				if (remote.refName === upstreamRef) {
+					matched.push(remote);
+					remaining.delete(remote);
+				}
+			}
+		}
+		matchedByCandidate.set(candidate.key, matched);
+	}
+	for (const candidate of candidates) {
+		const matched = matchedByCandidate.get(candidate.key) ?? [];
+		for (const remote of Array.from(remaining)) {
+			if (remote.branch === candidate.name) {
+				matched.push(remote);
+				remaining.delete(remote);
+			}
+		}
+	}
+	return {
+		matchedByCandidate,
+		unmatchedRemotes: Array.from(remaining),
+	};
 }
 
 function buildLabelsForCommit(
@@ -101,29 +146,13 @@ function buildLabelsForCommit(
 	bucket: CommitRefBucket,
 ): ReadonlyArray<GraphRefLabel> {
 	const labels: Array<GraphRefLabel> = [];
-	let remainingRemotes = bucket.remotes.slice();
-	let consumedHeadLocalName: string | null = null;
+	const candidates = collectBranchCandidates(commit, refs, bucket.locals);
+	const { matchedByCandidate, unmatchedRemotes } = groupRemotesByCandidate(
+		candidates,
+		bucket.remotes,
+	);
 
-	if (refs.head.kind === "branch" && refs.head.commit === commit) {
-		const headName = refs.head.name;
-		const headLocal =
-			bucket.locals.find((branch) => branch.name === headName) ?? null;
-		const { matched, rest } = consumeMatchingRemotes(
-			headName,
-			headLocal,
-			remainingRemotes,
-		);
-		remainingRemotes = rest;
-		consumedHeadLocalName = headName;
-		labels.push({
-			kind: "headBranch",
-			key: `head:${refs.head.refName}`,
-			name: headName,
-			localBranch: headLocal,
-			remoteBranches: matched,
-			hasRemote: matched.length > 0,
-		});
-	} else if (refs.head.kind === "detached" && refs.head.commit === commit) {
+	if (refs.head.kind === "detached" && refs.head.commit === commit) {
 		labels.push({
 			kind: "detachedHead",
 			key: `head:detached:${commit}`,
@@ -132,27 +161,30 @@ function buildLabelsForCommit(
 		});
 	}
 
-	for (const local of bucket.locals) {
-		if (local.name === consumedHeadLocalName) {
-			continue;
+	for (const candidate of candidates) {
+		const remoteBranches = matchedByCandidate.get(candidate.key) ?? [];
+		if (candidate.isHead) {
+			labels.push({
+				kind: "headBranch",
+				key: candidate.key,
+				name: candidate.name,
+				localBranch: candidate.localBranch,
+				remoteBranches,
+				hasRemote: remoteBranches.length > 0,
+			});
+		} else if (candidate.localBranch !== null) {
+			labels.push({
+				kind: "localBranch",
+				key: candidate.key,
+				name: candidate.name,
+				localBranch: candidate.localBranch,
+				remoteBranches,
+				hasRemote: remoteBranches.length > 0,
+			});
 		}
-		const { matched, rest } = consumeMatchingRemotes(
-			local.name,
-			local,
-			remainingRemotes,
-		);
-		remainingRemotes = rest;
-		labels.push({
-			kind: "localBranch",
-			key: `local:${local.refName}`,
-			name: local.name,
-			localBranch: local,
-			remoteBranches: matched,
-			hasRemote: matched.length > 0,
-		});
 	}
 
-	for (const remote of remainingRemotes) {
+	for (const remote of unmatchedRemotes) {
 		labels.push({
 			kind: "remoteBranch",
 			key: `remote:${remote.refName}`,
@@ -220,8 +252,9 @@ export function formatAuthorInitials(name: string): string {
 	const parts = name
 		.split(/[\s._-]+/u)
 		.filter((part) => part.length > 0)
+		.slice(0, 2)
 		.map((part) => Array.from(part)[0] ?? "");
-	const initials = parts.join("").slice(0, 2).toUpperCase();
+	const initials = parts.join("").toUpperCase();
 	return initials.length > 0 ? initials : "?";
 }
 

@@ -58,9 +58,11 @@ export const GraphViewModel = Schema.Struct({
 	data: Schema.NullOr(GraphDataSchema),
 	snapshotError: Schema.NullOr(CommandErrorSchema),
 	nextPageError: Schema.NullOr(CommandErrorSchema),
+	blockedNextPageOffset: Schema.NullOr(Schema.Finite),
 	loadingNextPage: Schema.Boolean,
 	selectedRowId: Schema.NullOr(Schema.String),
 	scrollTop: Schema.Finite,
+	keyboardScrollRevision: Schema.Finite,
 	viewportHeight: Schema.Finite,
 	requestGeneration: Schema.Finite,
 	nextPageGeneration: Schema.Finite,
@@ -100,9 +102,11 @@ export function createInitialGraphModel(): GraphViewModel {
 		data: null,
 		snapshotError: null,
 		nextPageError: null,
+		blockedNextPageOffset: null,
 		loadingNextPage: false,
 		selectedRowId: null,
 		scrollTop: 0,
+		keyboardScrollRevision: 0,
 		viewportHeight: DEFAULT_VIEWPORT_HEIGHT,
 		requestGeneration: 1,
 		nextPageGeneration: 0,
@@ -137,6 +141,7 @@ export function applySnapshotLoaded(
 		},
 		snapshotError: null,
 		nextPageError: null,
+		blockedNextPageOffset: null,
 		loadingNextPage: false,
 		selectedRowId: selectionStillExists ? model.selectedRowId : null,
 	};
@@ -200,12 +205,50 @@ export function needsNextPage(model: GraphViewModel): number | null {
 			hasMore: model.data.hasMore,
 			nextOffset,
 			loadingNextPage: model.loadingNextPage,
-			hasNextPageError: model.nextPageError !== null,
+			hasNextPageError:
+				model.nextPageError !== null ||
+				model.blockedNextPageOffset === nextOffset,
 		})
 	) {
 		return null;
 	}
 	return nextOffset;
+}
+
+const STICKY_HEADER_HEIGHT = 26;
+const ROW_HEIGHT_PX = 30;
+
+export function resolveRowNavSelection(
+	rows: ReadonlyArray<GraphLayoutRow<GraphCommit>>,
+	selectedRowId: string | null,
+	direction: RowNavDirection,
+	scrollTop: number,
+	viewportHeight: number,
+): { readonly rowId: string; readonly scrollTop: number } | null {
+	const targetId = resolveRowNavTarget(rows, selectedRowId, direction);
+	if (targetId === null) {
+		return null;
+	}
+	const targetIndex = rows.findIndex((row) => row.id === targetId);
+	if (targetIndex === -1) {
+		return null;
+	}
+	const rowTop = targetIndex * ROW_HEIGHT_PX;
+	const rowBottom = rowTop + ROW_HEIGHT_PX;
+	const visibleContentHeight = Math.max(
+		ROW_HEIGHT_PX,
+		viewportHeight - STICKY_HEADER_HEIGHT,
+	);
+	let nextScrollTop = scrollTop;
+	if (rowTop < scrollTop) {
+		nextScrollTop = rowTop;
+	} else if (rowBottom > scrollTop + visibleContentHeight) {
+		nextScrollTop = rowBottom - visibleContentHeight;
+	}
+	return {
+		rowId: targetId,
+		scrollTop: Math.max(0, nextScrollTop),
+	};
 }
 
 function assertNeverDirection(value: never): never {
@@ -214,7 +257,7 @@ function assertNeverDirection(value: never): never {
 	);
 }
 
-export function resolveRowNavTarget(
+function resolveRowNavTarget(
 	rows: ReadonlyArray<GraphLayoutRow<GraphCommit>>,
 	selectedRowId: string | null,
 	direction: RowNavDirection,

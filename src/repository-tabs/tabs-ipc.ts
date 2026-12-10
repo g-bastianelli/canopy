@@ -2,7 +2,11 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { open as tauriOpenDialog } from "@tauri-apps/plugin-dialog";
 import { Context, Effect, Layer, Option, Queue, Schema, Stream } from "effect";
-import { markOpenRepositoryStart } from "../graph";
+import {
+	clearPendingOpenTiming,
+	markOpenRepositoryStart,
+	pairOpenedRepository,
+} from "../graph";
 import {
 	type CommandError,
 	type ExecutablesInfo,
@@ -235,6 +239,22 @@ export function makeRepositoryTabsService(
 						TabsSnapshotSchema,
 						`Could not open \`${path}\`.`,
 						{ path },
+					).pipe(
+						Effect.tap((snapshot) =>
+							Effect.sync(() => {
+								const active = snapshot.tabs.find(
+									(tab) => tab.id === snapshot.activeTabId,
+								);
+								pairOpenedRepository(
+									active?.status === "open" ? active.repository.id : null,
+								);
+							}),
+						),
+						Effect.tapError(() =>
+							Effect.sync(() => {
+								clearPendingOpenTiming();
+							}),
+						),
 					),
 				),
 			),

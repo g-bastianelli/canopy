@@ -165,14 +165,41 @@ describe("computeGraphLayout", () => {
 
 		expect(result.rows.map((row) => [row.id, row.col])).toEqual([
 			["C", 0],
-			["working-copy", 0],
 			["stash:stash@{0}", 1],
 			["stash:stash@{1}", 2],
+			["working-copy", 0],
 			["B", 0],
 			["A", 0],
 		]);
 		expect(result.rows[4]?.before).toEqual(["B", "B", "B"]);
 		expect(result.rows[4]?.after).toEqual(["A"]);
+	});
+
+	it("places stashes before working-copy even when HEAD is a branch tip", () => {
+		const commits = [commit("H", "A"), commit("A")];
+
+		const result = computeGraphLayout(commits, {
+			workingCopy: { parentCommitHash: "H", changedFileCount: 1 },
+			stashes: [
+				{
+					id: "stash@{0}",
+					baseCommitHash: "H",
+					message: "WIP on H",
+					timestamp: 100,
+				},
+			],
+		});
+
+		expect(result.rows.map((row) => [row.id, row.col])).toEqual([
+			["stash:stash@{0}", 1],
+			["working-copy", 0],
+			["H", 0],
+			["A", 0],
+		]);
+		expect(result.rows[0]?.before).toEqual([]);
+		expect(result.rows[0]?.after).toEqual([null, "H"]);
+		expect(result.rows[1]?.before).toEqual([null, "H"]);
+		expect(result.rows[1]?.after).toEqual(["H", "H"]);
 	});
 
 	it("attaches stashes to the page containing their base commit", () => {

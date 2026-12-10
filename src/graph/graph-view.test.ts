@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
+import { HtmlCommand } from "effect/ui/html";
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Locator, Story } from "effect/ui/testing";
 import type {
@@ -257,7 +258,7 @@ describe("GraphView HtmlScene", () => {
 					)
 					.mounted(ObserveViewportHeight, 300)
 					.expect(HtmlLocator.role("grid", { name: "canopy commit graph" }))
-					.toHaveAttribute("aria-rowcount", "120")
+					.toHaveAttribute("aria-rowcount", "121")
 					// 300px viewport = 10 visible rows + 8 overscan = 18 rendered rows (far below 120).
 					.expect(
 						Locator.and(
@@ -279,7 +280,7 @@ describe("GraphView HtmlScene", () => {
 					.toHaveText("feature/local-only")
 					.expect(Locator.attr("data-ref-kind", "remote"))
 					.toHaveText("origin/renovate")
-					// Clicking and keyboard navigation select rows with zero git commands.
+					// Clicking and keyboard navigation select rows and scroll into view with zero git commands.
 					.click(Locator.text("Commit message 0"))
 					.expectNone()
 					.expect(Locator.attr("data-commit-hash", commits[0]!.hash))
@@ -289,18 +290,28 @@ describe("GraphView HtmlScene", () => {
 						"ArrowDown",
 					)
 					.expectDefaultPrevented()
-					.expectNone()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
 					.expect(Locator.attr("data-commit-hash", commits[1].hash))
 					.toHaveAttribute("aria-selected", "true")
-					// Scrolling moves the virtualized window down.
+					// End jumps to the last commit, updates virtualized window, and keeps it selected.
+					.keydown(Locator.attr("data-commit-hash", commits[1].hash), "End")
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(Locator.attr("data-commit-hash", commits[119]!.hash))
+					.toHaveAttribute("aria-selected", "true")
+					// Scrolling back to top keeps the scroller tab-focusable while selection is offscreen.
 					.fire(Locator.className("graph-scroll"), "scroll", {
-						top: 1500,
+						top: 0,
 						left: 0,
 					})
 					.expectNone()
-					.expect(Locator.attr("data-commit-hash", commits[0]!.hash))
+					.expect(Locator.className("graph-scroll"))
+					.toHaveAttribute("tabindex", "0")
+					.expect(Locator.attr("data-commit-hash", commits[119]!.hash))
 					.toBeAbsent()
-					.expect(Locator.attr("data-commit-hash", commits[50]!.hash))
+					.expect(Locator.attr("data-commit-hash", commits[0]!.hash))
 					.toExist();
 			}),
 	);
@@ -460,7 +471,65 @@ describe("GraphView HtmlScene", () => {
 					.expect(HtmlLocator.role("alert"))
 					.toBeAbsent()
 					.expect(HtmlLocator.role("grid", { name: "paged-repo commit graph" }))
-					.toHaveAttribute("aria-rowcount", "20");
+					.toHaveAttribute("aria-rowcount", "21");
+			}),
+	);
+
+	it.effect(
+		"keeps failed next-page offset paused after Dismiss across scroll events until Retry",
+		() =>
+			Effect.gen(function* () {
+				const page1 = makeChainCommits(15, 0);
+				const error: CommandError = {
+					message: "git log page 2 failed",
+					output: "fatal: missing object",
+					command: "git log --skip=15",
+					exitCode: 128,
+					failureClass: { kind: "Other" },
+				};
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-dismiss",
+					repositoryName: "dismiss-repo",
+				});
+
+				scene
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-dismiss",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(page1, {
+								hasMore: true,
+								nextOffset: 15,
+							}),
+							generation: 1,
+						}),
+					)
+					.expectExact(
+						LoadNextHistoryPage.make({
+							repositoryId: "repo-dismiss",
+							offset: 15,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 600)
+					.resolve(
+						LoadNextHistoryPage,
+						GraphViewMessage.FailedLoadNextPage({ error, generation: 1 }),
+					)
+					.click(HtmlLocator.role("button", { name: "Dismiss" }))
+					.expectNone()
+					.expect(HtmlLocator.role("alert"))
+					.toBeAbsent()
+					.fire(Locator.className("graph-scroll"), "scroll", {
+						top: 100,
+						left: 0,
+					})
+					.expectNone();
 			}),
 	);
 
