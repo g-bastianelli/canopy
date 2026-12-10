@@ -2133,6 +2133,7 @@ mod tests {
                         remote_name: Some("origin".to_owned()),
                         remote_ref: Some("refs/heads/main".to_owned()),
                     }),
+                    is_lossy_name: false,
                 }],
                 remote_branches: vec![RemoteBranchRef {
                     name: "origin/main".to_owned(),

@@ -70,7 +70,8 @@ function isLocalBranchRef(value: unknown): value is LocalBranchRef {
 		typeof value["name"] === "string" &&
 		typeof value["refName"] === "string" &&
 		typeof value["target"] === "string" &&
-		(value["upstream"] === null || isBranchUpstream(value["upstream"]))
+		(value["upstream"] === null || isBranchUpstream(value["upstream"])) &&
+		typeof value["isLossyName"] === "boolean"
 	);
 }
 

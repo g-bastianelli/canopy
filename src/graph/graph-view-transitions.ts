@@ -1,5 +1,5 @@
 import type { CommandError, GraphSnapshot, HistoryPage } from "../ipc/bindings";
-import { applyNextPageLoaded } from "./graph-data";
+import { applyNextPageLoaded, needsNextPage } from "./graph-data";
 import {
 	resolveCommitHashForRowId,
 	resolveCommitHashSelection,
@@ -9,10 +9,8 @@ import {
 import {
 	applyReloadedGraph,
 	applyReloadFailure,
-	applySnapshotFailure,
 	applySnapshotLoaded,
 	type GraphViewModel,
-	needsNextPage,
 } from "./graph-view-model";
 
 export type GraphTransitionAction =
@@ -174,7 +172,12 @@ export function transitionFailedLoadSnapshot(
 		return startInitialSnapshot(model);
 	}
 	return {
-		model: applySnapshotFailure(model, error, generation),
+		model: {
+			...model,
+			phase: "error",
+			snapshotError: error,
+			loadingNextPage: false,
+		},
 		action: null,
 	};
 }

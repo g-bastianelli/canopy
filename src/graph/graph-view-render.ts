@@ -1,15 +1,24 @@
 import { type Mount, View } from "effect/ui";
 import { Html, HtmlKeyboard } from "effect/ui/html";
-import { renderCommandErrorNotice, renderLoadingSkeleton } from "../components";
+import {
+	CreateBranchDialog,
+	DeleteBranchDialog,
+	renderBranchContextMenu,
+} from "../branches";
+import { CommitDetailPanel } from "../commit-detail";
+import {
+	type OperationStateValue,
+	readOperationGate,
+	renderCommandErrorNotice,
+	renderLoadingSkeleton,
+} from "../components";
 import type { HeadState } from "../ipc/bindings";
-import { renderGraphRow, selectedRowRef } from "./graph-row-view";
-import { computeGraphColumnWidth, GRAPH_ROW_HEIGHT } from "./graph-svg";
+import { BranchDialogState } from "./graph-branch-state";
+import { renderGraphRow } from "./graph-row-view";
 import { resolveSelectedCommitHash } from "./graph-selection";
+import { computeGraphColumnWidth, GRAPH_ROW_HEIGHT } from "./graph-svg";
 import { GraphViewMessage, type GraphViewModel } from "./graph-view-model";
 import { computeVisibleRange } from "./graph-viewport";
-import { CommitDetailPanel } from "../commit-detail";
-
-export { selectedRowRef };
 
 const graphViewportRef = Html.ref("GraphViewport", "div");
 
@@ -58,13 +67,72 @@ function renderEmptyRepository(
 		);
 }
 
+function renderBranchDialog(
+	h: Html.H<GraphViewMessage>,
+	repositoryId: string,
+	branchDialog: BranchDialogState | null,
+	revision: number,
+) {
+	if (branchDialog === null) {
+		return View.text("");
+	}
+	const key = `branch-dialog-${revision}`;
+	return BranchDialogState.match(branchDialog, {
+		CreateBranch: ({ commitHash, commitSubject, initialName, initialError }) =>
+			CreateBranchDialog(h, {
+				key,
+				props: {
+					repositoryId,
+					commitHash,
+					commitSubject,
+					initialName,
+					initialError,
+				},
+				onEmit: {
+					Confirmed: ({ branchName, commitHash: targetHash }) =>
+						GraphViewMessage.ConfirmedCreateBranch({
+							branchName,
+							commitHash: targetHash,
+						}),
+					Closed: () => GraphViewMessage.ClosedBranchDialog(),
+				},
+			}),
+		DeleteBranch: ({ branchName, initialPlan, confirmationChanged }) =>
+			DeleteBranchDialog(h, {
+				key,
+				props: {
+					repositoryId,
+					branchName,
+					initialPlan,
+					confirmationChanged,
+				},
+				onEmit: {
+					Confirmed: ({
+						branchName: targetBranch,
+						expectedTipHash,
+						expectedUnreachableCommitCount,
+					}) =>
+						GraphViewMessage.ConfirmedDeleteBranch({
+							branchName: targetBranch,
+							expectedTipHash,
+							expectedUnreachableCommitCount,
+						}),
+					RequestedOpenWorktree: ({ worktree }) =>
+						GraphViewMessage.RequestedOpenWorktreeFromDialog({ worktree }),
+					Closed: () => GraphViewMessage.ClosedBranchDialog(),
+				},
+			}),
+	});
+}
+
 export function renderGraphView(
 	h: Html.H<GraphViewMessage>,
 	repositoryName: string,
 	repositoryId: string,
 	model: GraphViewModel,
+	operations: OperationStateValue,
 	viewportMount: Mount.Issued<GraphViewMessage, never, HTMLElement, number>,
-): View.Content<GraphViewMessage> {
+) {
 	if (model.phase === "loading" && model.data === null) {
 		return renderLoadingSkeleton(h, {
 			className: "graph-loading",
@@ -136,6 +204,7 @@ export function renderGraphView(
 			(!hasAnySelection && row.rowIndex === 0),
 	);
 	const selectedCommitHash = resolveSelectedCommitHash(model);
+	const gate = readOperationGate(operations, repositoryId);
 
 	return h.div.class("graph-workbench").children(
 		h.div
@@ -148,6 +217,13 @@ export function renderGraphView(
 			})
 			.children(
 				reloadErrorBanner,
+				model.branchError !== null
+					? renderCommandErrorNotice(h, {
+							action: model.branchError.action,
+							error: model.branchError.error,
+							onDismiss: GraphViewMessage.DismissedBranchError(),
+						})
+					: View.text(""),
 				h.div
 					.ref(graphViewportRef)
 					.class("graph-scroll")
@@ -257,5 +333,23 @@ export function renderGraphView(
 					},
 				})
 			: View.text(""),
+		model.contextMenu !== null
+			? renderBranchContextMenu(h, model.contextMenu, gate, {
+					onClose: GraphViewMessage.ClosedContextMenu(),
+					onCreateBranch: (commitHash, commitSubject) =>
+						GraphViewMessage.RequestedCreateBranch({
+							commitHash,
+							commitSubject,
+						}),
+					onDeleteLocalBranch: (branchName, isLossyName) =>
+						GraphViewMessage.RequestedDeleteBranch({ branchName, isLossyName }),
+				})
+			: View.text(""),
+		renderBranchDialog(
+			h,
+			repositoryId,
+			model.branchDialog,
+			model.branchDialogRevision,
+		),
 	);
 }

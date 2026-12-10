@@ -1,76 +1,16 @@
 import { View } from "effect/ui";
-import type { Html } from "effect/ui/html";
+import { type Html, HtmlKeyboard } from "effect/ui/html";
 import {
 	renderWorktreePill,
 	toWorktreeActivation,
 	type WorktreeLabel,
 } from "../worktrees";
+import { cloudIcon, detachedHeadIcon, tagIcon } from "./graph-ref-icons";
 import { GraphViewMessage } from "./graph-view-model";
 import { type GraphRefLabel, splitVisibleRefLabels } from "./ref-labels";
 
 function assertNeverLabel(value: never): never {
 	throw new Error(`Unexpected graph ref label: ${JSON.stringify(value)}`);
-}
-
-function cloudIcon<Msg>(h: Html.H<Msg>) {
-	return h.svg
-		.class("ref-pill-icon")
-		.attrs({
-			viewBox: "0 0 16 16",
-			width: "12",
-			height: "12",
-			fill: "currentColor",
-			"aria-hidden": "true",
-		})
-		.children(
-			h.path.attr(
-				"d",
-				"M4.5 13a3.5 3.5 0 0 1-.4-7A4.5 4.5 0 0 1 12.8 6.5a3.25 3.25 0 0 1-.55 6.5z",
-			),
-		);
-}
-
-function tagIcon<Msg>(h: Html.H<Msg>) {
-	return h.svg
-		.class("ref-pill-icon")
-		.attrs({
-			viewBox: "0 0 16 16",
-			width: "11",
-			height: "11",
-			fill: "none",
-			"aria-hidden": "true",
-		})
-		.children(
-			h.path.attrs({
-				d: "M2.5 2.5h4.7l5.8 5.8-4.7 4.7-5.8-5.8V2.5Z",
-				stroke: "currentColor",
-				"stroke-width": "1.3",
-				"stroke-linejoin": "round",
-			}),
-			h.circle.attrs({ cx: "5.5", cy: "5.5", r: "1", fill: "currentColor" }),
-		);
-}
-
-function detachedHeadIcon<Msg>(h: Html.H<Msg>) {
-	return h.svg
-		.class("ref-pill-icon")
-		.attrs({
-			viewBox: "0 0 16 16",
-			width: "11",
-			height: "11",
-			fill: "none",
-			"aria-hidden": "true",
-		})
-		.children(
-			h.circle.attrs({
-				cx: "8",
-				cy: "8",
-				r: "4.5",
-				stroke: "currentColor",
-				"stroke-width": "1.5",
-				"stroke-dasharray": "2.4 1.8",
-			}),
-		);
 }
 
 function describeLabelTitle(label: GraphRefLabel): string {
@@ -117,25 +57,128 @@ function renderPillName<Msg>(h: Html.H<Msg>, name: string) {
 		);
 }
 
+function makeBranchMenuShortcuts(
+	branchName: string,
+	isLossyName: boolean,
+	commitContext: {
+		readonly commitHash: string;
+		readonly commitSubject: string;
+	},
+) {
+	const opened = GraphViewMessage.OpenedBranchMenu({
+		branchName,
+		isLossyName,
+		commitHash: commitContext.commitHash,
+		commitSubject: commitContext.commitSubject,
+		x: 24,
+		y: 24,
+	});
+	return HtmlKeyboard.shortcuts([
+		{ key: "ContextMenu", message: opened },
+		{ key: "F10", shift: true, message: opened },
+		{
+			key: "ArrowUp",
+			message: GraphViewMessage.PressedRowNav({ direction: "prev" }),
+		},
+		{
+			key: "ArrowDown",
+			message: GraphViewMessage.PressedRowNav({ direction: "next" }),
+		},
+		{
+			key: "Home",
+			message: GraphViewMessage.PressedRowNav({ direction: "first" }),
+		},
+		{
+			key: "End",
+			message: GraphViewMessage.PressedRowNav({ direction: "last" }),
+		},
+	]);
+}
+
+function renderBranchPillWithMenu(
+	h: Html.H<GraphViewMessage>,
+	options: {
+		readonly key: string;
+		readonly pillClass: "ref-pill-head" | "ref-pill-local";
+		readonly refKind: "head" | "local";
+		readonly labelName: string;
+		readonly isLossyName: boolean;
+		readonly hasRemote: boolean;
+		readonly title: string;
+	},
+	commitContext: {
+		readonly commitHash: string;
+		readonly commitSubject: string;
+	} | null,
+): View.Content<GraphViewMessage> {
+	const base = h.span
+		.key(options.key)
+		.class("ref-pill", options.pillClass)
+		.attrs({
+			title: options.title,
+			"data-ref-kind": options.refKind,
+			"data-branch-name": options.labelName,
+			...(options.hasRemote ? { "data-has-remote": "true" } : {}),
+			...(commitContext !== null
+				? { tabindex: "0", "aria-haspopup": "menu" as const }
+				: {}),
+		})
+		.children(
+			options.hasRemote ? cloudIcon(h) : View.text(""),
+			renderPillName(h, options.labelName),
+		);
+	if (commitContext === null) {
+		return base;
+	}
+	return base
+		.on(
+			"contextmenu",
+			({ x, y }) =>
+				GraphViewMessage.OpenedBranchMenu({
+					branchName: options.labelName,
+					isLossyName: options.isLossyName,
+					commitHash: commitContext.commitHash,
+					commitSubject: commitContext.commitSubject,
+					x,
+					y,
+				}),
+			{ preventDefault: true },
+		)
+		.on(
+			"keydown",
+			makeBranchMenuShortcuts(
+				options.labelName,
+				options.isLossyName,
+				commitContext,
+			),
+			{ preventDefault: true },
+		);
+}
+
 function renderRefPill(
 	h: Html.H<GraphViewMessage>,
 	label: GraphRefLabel,
+	commitContext: {
+		readonly commitHash: string;
+		readonly commitSubject: string;
+	} | null,
 ): View.Content<GraphViewMessage> {
 	const title = describeLabelTitle(label);
 	switch (label.kind) {
 		case "headBranch": {
-			return h.span
-				.key(label.key)
-				.class("ref-pill", "ref-pill-head")
-				.attrs({
+			return renderBranchPillWithMenu(
+				h,
+				{
+					key: label.key,
+					pillClass: "ref-pill-head",
+					refKind: "head",
+					labelName: label.name,
+					isLossyName: label.isLossyName,
+					hasRemote: label.hasRemote,
 					title,
-					"data-ref-kind": "head",
-					...(label.hasRemote ? { "data-has-remote": "true" } : {}),
-				})
-				.children(
-					label.hasRemote ? cloudIcon(h) : View.text(""),
-					renderPillName(h, label.name),
-				);
+				},
+				commitContext,
+			);
 		}
 		case "detachedHead": {
 			return h.span
@@ -145,18 +188,19 @@ function renderRefPill(
 				.children(detachedHeadIcon(h), renderPillName(h, label.name));
 		}
 		case "localBranch": {
-			return h.span
-				.key(label.key)
-				.class("ref-pill", "ref-pill-local")
-				.attrs({
+			return renderBranchPillWithMenu(
+				h,
+				{
+					key: label.key,
+					pillClass: "ref-pill-local",
+					refKind: "local",
+					labelName: label.name,
+					isLossyName: label.isLossyName,
+					hasRemote: label.hasRemote,
 					title,
-					"data-ref-kind": "local",
-					...(label.hasRemote ? { "data-has-remote": "true" } : {}),
-				})
-				.children(
-					label.hasRemote ? cloudIcon(h) : View.text(""),
-					renderPillName(h, label.name),
-				);
+				},
+				commitContext,
+			);
 		}
 		case "remoteBranch": {
 			return h.span
@@ -197,6 +241,10 @@ export function renderRefsCell(
 		readonly rowId: string;
 		readonly openUpward: boolean;
 		readonly isOverflowOpen: boolean;
+		readonly commitContext: {
+			readonly commitHash: string;
+			readonly commitSubject: string;
+		} | null;
 	},
 ): View.Content<GraphViewMessage> {
 	if (labels.length === 0 && worktrees.length === 0) {
@@ -212,7 +260,9 @@ export function renderRefsCell(
 		.class("graph-refs-cell")
 		.attrs({ role: "gridcell" })
 		.children(
-			primary !== null ? renderRefPill(h, primary) : View.text(""),
+			primary !== null
+				? renderRefPill(h, primary, options.commitContext)
+				: View.text(""),
 			primaryWorktree !== undefined
 				? renderWorktreeLabelPill(h, primaryWorktree)
 				: View.text(""),
@@ -250,7 +300,9 @@ export function renderRefsCell(
 									.class("ref-overflow-list")
 									.attrs({ role: "group", "aria-label": "Additional refs" })
 									.children(
-										overflow.map((item) => renderRefPill(h, item)),
+										overflow.map((item) =>
+											renderRefPill(h, item, options.commitContext),
+										),
 										overflowWorktrees.map((item) =>
 											renderWorktreeLabelPill(h, item),
 										),

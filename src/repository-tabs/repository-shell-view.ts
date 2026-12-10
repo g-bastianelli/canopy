@@ -316,7 +316,7 @@ export function renderRepositoryShell(
 	h: Html.H<RepositoryShellMessage>,
 	model: RepositoryShellModel,
 	operations: OperationStateValue,
-): View.Content<RepositoryShellMessage> {
+) {
 	if (model.phase === "missingGit") {
 		return renderMissingGitScreen(h);
 	}

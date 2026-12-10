@@ -1,3 +1,4 @@
+pub mod branches;
 pub mod commit_detail;
 pub mod diff;
 pub mod error;

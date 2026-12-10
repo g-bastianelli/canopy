@@ -19,7 +19,13 @@ function assertNeverRowNode(value: never): never {
 	throw new Error(`Unexpected graph row node: ${JSON.stringify(value)}`);
 }
 
-function makeRowShortcuts(rowId: string) {
+function makeRowShortcuts(
+	rowId: string,
+	commitContext: {
+		readonly commitHash: string;
+		readonly commitSubject: string;
+	} | null,
+) {
 	return HtmlKeyboard.shortcuts([
 		{
 			key: "ArrowUp",
@@ -45,6 +51,29 @@ function makeRowShortcuts(rowId: string) {
 			key: " ",
 			message: GraphViewMessage.ClickedRow({ rowId }),
 		},
+		...(commitContext !== null
+			? [
+					{
+						key: "ContextMenu",
+						message: GraphViewMessage.OpenedCommitMenu({
+							commitHash: commitContext.commitHash,
+							commitSubject: commitContext.commitSubject,
+							x: 24,
+							y: 24,
+						}),
+					},
+					{
+						key: "F10",
+						shift: true,
+						message: GraphViewMessage.OpenedCommitMenu({
+							commitHash: commitContext.commitHash,
+							commitSubject: commitContext.commitSubject,
+							x: 24,
+							y: 24,
+						}),
+					},
+				]
+			: []),
 	]);
 }
 
@@ -104,6 +133,9 @@ export function renderGraphRow(
 		describeRowColumns(row);
 	const focusable = isSelected || (!hasAnySelection && row.rowIndex === 0);
 
+	const commitContext =
+		commitHash !== undefined ? { commitHash, commitSubject: subject } : null;
+
 	const baseRow = h.div
 		.key(row.id)
 		.class(
@@ -113,8 +145,7 @@ export function renderGraphRow(
 			...(isWorkingCopy ? ["graph-row-working-copy"] : []),
 		);
 	const rowWithRef = isSelected ? baseRow.ref(selectedRowRef) : baseRow;
-
-	return rowWithRef
+	const rowWithAttrs = rowWithRef
 		.style({
 			top: `${row.rowIndex * GRAPH_ROW_HEIGHT}px`,
 			"--lane-color": laneColorVar(row.col),
@@ -128,39 +159,58 @@ export function renderGraphRow(
 			...(commitHash !== undefined ? { "data-commit-hash": commitHash } : {}),
 		})
 		.on("click", GraphViewMessage.ClickedRow({ rowId: row.id }))
-		.on("keydown", makeRowShortcuts(row.id), { preventDefault: true })
-		.children(
-			renderRefsCell(h, labels, worktrees, {
-				rowId: row.id,
-				openUpward,
-				isOverflowOpen,
-			}),
-			h.div
-				.class("graph-lanes-cell")
-				.style({ width: `${graphColumnWidth}px` })
-				.attrs({ role: "gridcell" })
-				.children(
-					renderRowSvg(
-						h,
-						row,
-						labels.length > 0 || worktrees.length > 0,
-						graphColumnWidth,
-					),
+		.on("keydown", makeRowShortcuts(row.id, commitContext), {
+			preventDefault: true,
+		});
+
+	const interactiveRow =
+		commitContext !== null
+			? rowWithAttrs.on(
+					"contextmenu",
+					({ x, y }) =>
+						GraphViewMessage.OpenedCommitMenu({
+							commitHash: commitContext.commitHash,
+							commitSubject: commitContext.commitSubject,
+							x,
+							y,
+						}),
+					{ preventDefault: true },
+				)
+			: rowWithAttrs;
+
+	return interactiveRow.children(
+		renderRefsCell(h, labels, worktrees, {
+			rowId: row.id,
+			openUpward,
+			isOverflowOpen,
+			commitContext,
+		}),
+		h.div
+			.class("graph-lanes-cell")
+			.style({ width: `${graphColumnWidth}px` })
+			.attrs({ role: "gridcell" })
+			.children(
+				renderRowSvg(
+					h,
+					row,
+					labels.length > 0 || worktrees.length > 0,
+					graphColumnWidth,
 				),
-			h.div
-				.class("graph-message-cell")
-				.attrs({ role: "gridcell", title: subject })
-				.children(subject),
-			h.div
-				.class("graph-author-cell")
-				.attrs({ role: "gridcell", title: author })
-				.children(author),
-			h.div
-				.class("graph-date-cell")
-				.attrs({
-					role: "gridcell",
-					...(timestampTitle.length > 0 ? { title: timestampTitle } : {}),
-				})
-				.children(timestamp),
-		);
+			),
+		h.div
+			.class("graph-message-cell")
+			.attrs({ role: "gridcell", title: subject })
+			.children(subject),
+		h.div
+			.class("graph-author-cell")
+			.attrs({ role: "gridcell", title: author })
+			.children(author),
+		h.div
+			.class("graph-date-cell")
+			.attrs({
+				role: "gridcell",
+				...(timestampTitle.length > 0 ? { title: timestampTitle } : {}),
+			})
+			.children(timestamp),
+	);
 }

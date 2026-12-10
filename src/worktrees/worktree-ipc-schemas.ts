@@ -7,7 +7,7 @@ function isStringOrNull(value: unknown): value is string | null {
 	return typeof value === "string" || value === null;
 }
 
-function isParadevWorkspace(value: unknown): value is ParadevWorkspace {
+export function isParadevWorkspace(value: unknown): value is ParadevWorkspace {
 	return (
 		isRecord(value) &&
 		typeof value["id"] === "string" &&

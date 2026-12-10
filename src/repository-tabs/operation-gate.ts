@@ -1,38 +1,14 @@
 import { Effect, Schema, Stream } from "effect";
-import { Component, Subscription, UiSchema } from "effect/ui";
+import { Subscription, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import type { RepositoryId } from "../ipc/bindings";
+import {
+	OperationStateKey,
+	OperationStateValue,
+	readOperationGate,
+} from "../components";
 import { OperationLifecycleEvent, RepositoryTabsIpc } from "./tabs-ipc";
 
-export const OperationStateValue = Schema.Struct({
-	runningByRepository: Schema.Record(Schema.String, Schema.String),
-});
-export type OperationStateValue = typeof OperationStateValue.Type;
-
-export interface OperationGate {
-	readonly busy: boolean;
-	readonly operation: string | null;
-}
-
-/**
- * Shared key for reading the per-repository operation gate across mutating
- * controls in any tab (AC-071, AC-016).
- */
-export const OperationStateKey = Component.sharedKey({
-	name: "OperationState",
-	schema: OperationStateValue,
-});
-
-export function readOperationGate(
-	state: OperationStateValue,
-	repositoryId: RepositoryId,
-): OperationGate {
-	const operation = state.runningByRepository[repositoryId] ?? null;
-	return {
-		busy: operation !== null,
-		operation,
-	};
-}
+export { OperationStateKey, OperationStateValue, readOperationGate };
 
 export const OperationStateMessage = UiSchema.TaggedEnum({
 	ReceivedOperationEvent: { event: OperationLifecycleEvent },
@@ -77,6 +53,7 @@ function clearRunningOperation(
 const OperationStateModel = Schema.Struct({
 	runningByRepository: Schema.Record(Schema.String, Schema.String),
 	revisionByRepository: Schema.Record(Schema.String, Schema.Finite),
+	completedRevisionByRepository: Schema.Record(Schema.String, Schema.Finite),
 });
 
 export const OperationStateProvider = Html.component({
@@ -85,12 +62,19 @@ export const OperationStateProvider = Html.component({
 	message: OperationStateMessage,
 	shares: {
 		key: OperationStateKey,
-		value: ({ model }) => ({ runningByRepository: model.runningByRepository }),
+		value: ({ model }) => ({
+			runningByRepository: model.runningByRepository,
+			completedRevisionByRepository: model.completedRevisionByRepository,
+		}),
 		schema: OperationStateValue,
 	},
 	restore: false,
 }).make({
-	init: () => ({ runningByRepository: {}, revisionByRepository: {} }),
+	init: () => ({
+		runningByRepository: {},
+		revisionByRepository: {},
+		completedRevisionByRepository: {},
+	}),
 	update: {
 		ReceivedOperationEvent: ($, { event }) =>
 			OperationLifecycleEvent.match(event, {
@@ -100,6 +84,7 @@ export const OperationStateProvider = Html.component({
 						return $.model;
 					}
 					return {
+						...$.model,
 						runningByRepository: setRunningOperation(
 							$.model.runningByRepository,
 							repositoryId,
@@ -123,6 +108,10 @@ export const OperationStateProvider = Html.component({
 						),
 						revisionByRepository: {
 							...$.model.revisionByRepository,
+							[repositoryId]: revision,
+						},
+						completedRevisionByRepository: {
+							...$.model.completedRevisionByRepository,
 							[repositoryId]: revision,
 						},
 					};

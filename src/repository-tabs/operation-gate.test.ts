@@ -6,6 +6,7 @@ import {
 	OperationStateProvider,
 	readOperationGate,
 } from "./operation-gate";
+import { readCompletedOperationRevision } from "../components";
 import { OperationLifecycleEvent } from "./tabs-ipc";
 
 describe("OperationStateProvider Story", () => {
@@ -19,6 +20,7 @@ describe("OperationStateProvider Story", () => {
 					busy: false,
 					operation: null,
 				});
+				expect(readCompletedOperationRevision(story.model, "repo-1")).toBe(0);
 
 				story.expectNone().subscription(
 					"operations",
@@ -71,6 +73,7 @@ describe("OperationStateProvider Story", () => {
 					busy: false,
 					operation: null,
 				});
+				expect(readCompletedOperationRevision(story.model, "repo-1")).toBe(3);
 				expect(readOperationGate(story.model, "repo-2")).toEqual({
 					busy: true,
 					operation: "commit",
@@ -92,6 +95,7 @@ describe("OperationStateProvider Story", () => {
 					busy: false,
 					operation: null,
 				});
+				expect(readCompletedOperationRevision(story.model, "repo-1")).toBe(3);
 
 				story.expectNone().subscription(
 					"operations",

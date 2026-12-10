@@ -274,13 +274,6 @@ impl RepositoryRegistry {
     /// per-repository operation lock, emits `operation-started`, runs `task`
     /// on a blocking thread, and emits `operation-finished` before releasing
     /// the lock.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "single entry point used by mutating commands starting in slice 2"
-        )
-    )]
     pub(crate) async fn run_mutating_operation<T, F>(
         &self,
         repository_id: &RepositoryId,

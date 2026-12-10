@@ -41,6 +41,7 @@ pub struct LocalBranchRef {
     pub ref_name: String,
     pub target: String,
     pub upstream: Option<BranchUpstream>,
+    pub is_lossy_name: bool,
 }
 
 /// Remote-tracking branch ref under `refs/remotes/`.
@@ -184,6 +185,7 @@ pub(crate) fn parse_for_each_ref(
                     ref_name,
                     target,
                     upstream,
+                    is_lossy_name: std::str::from_utf8(fields[0]).is_err(),
                 },
                 raw_ref_name: fields[0].to_vec(),
             });
@@ -525,12 +527,14 @@ mod tests {
                         remote_name: Some("origin".to_owned()),
                         remote_ref: Some("refs/heads/feature/café".to_owned()),
                     }),
+                    is_lossy_name: false,
                 },
                 LocalBranchRef {
                     name: "local-only".to_owned(),
                     ref_name: "refs/heads/local-only".to_owned(),
                     target: "2222222222222222222222222222222222222222".to_owned(),
                     upstream: None,
+                    is_lossy_name: false,
                 },
             ]
         );
@@ -579,12 +583,16 @@ mod tests {
         let mut raw = Vec::new();
         raw.extend_from_slice(b"refs/heads/topic-\xfe\0commit\x001111111111111111111111111111111111111111\0\0\0\0\0\0\0\n");
         raw.extend_from_slice(b"refs/heads/topic-\xff\0commit\x002222222222222222222222222222222222222222\0\0\0\0\0\0\0\n");
+        raw.extend_from_slice("refs/heads/topic-\u{FFFD}\0commit\x003333333333333333333333333333333333333333\0\0\0\0\0\0\0\n".as_bytes());
 
         let parsed = parse_for_each_ref(&raw, &[]).expect("parse non-utf8 branch refs");
         let matched =
             find_local_branch_by_raw_ref(&parsed.local_branches, b"refs/heads/topic-\xff")
                 .expect("must match exact 0xff branch");
         assert_eq!(matched.target, "2222222222222222222222222222222222222222");
+        assert!(parsed.local_branches[0].branch.is_lossy_name);
+        assert!(parsed.local_branches[1].branch.is_lossy_name);
+        assert!(!parsed.local_branches[2].branch.is_lossy_name);
     }
 
     #[test]

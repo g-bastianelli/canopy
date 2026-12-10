@@ -5,7 +5,9 @@ import type {
 	HeadState,
 	HistoryPage,
 } from "../ipc/bindings";
+import type { CommandError } from "../ipc/bindings";
 import { buildWorktreeLabelsByCommit, type WorktreeLabel } from "../worktrees";
+import { shouldLoadNextPage } from "./graph-viewport";
 import {
 	appendGraphLayoutPage,
 	computeGraphLayout,
@@ -109,4 +111,43 @@ export function applyNextPageLoaded(
 		nextOffset: page.nextOffset,
 		pageSize: page.pageSize,
 	};
+}
+
+export function needsNextPage(model: {
+	readonly phase: string;
+	readonly data: GraphData | null;
+	readonly reloading: boolean;
+	readonly reloadError: CommandError | null;
+	readonly scrollTop: number;
+	readonly viewportHeight: number;
+	readonly loadingNextPage: boolean;
+	readonly nextPageError: CommandError | null;
+	readonly blockedNextPageOffset: number | null;
+}): number | null {
+	if (
+		model.phase !== "ready" ||
+		model.data === null ||
+		model.reloading ||
+		model.reloadError !== null
+	) {
+		return null;
+	}
+	const nextOffset = model.data.nextOffset;
+	if (
+		nextOffset === null ||
+		!shouldLoadNextPage({
+			totalRows: model.data.rows.length,
+			scrollTop: model.scrollTop,
+			viewportHeight: model.viewportHeight,
+			hasMore: model.data.hasMore,
+			nextOffset,
+			loadingNextPage: model.loadingNextPage,
+			hasNextPageError:
+				model.nextPageError !== null ||
+				model.blockedNextPageOffset === nextOffset,
+		})
+	) {
+		return null;
+	}
+	return nextOffset;
 }

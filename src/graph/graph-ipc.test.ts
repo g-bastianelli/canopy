@@ -22,6 +22,7 @@ const sampleSnapshot: GraphSnapshot = {
 				refName: "refs/heads/main",
 				target: "1111111111111111111111111111111111111111",
 				upstream: null,
+				isLossyName: false,
 			},
 		],
 		remoteBranches: [],

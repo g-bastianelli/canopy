@@ -27,12 +27,14 @@ describe("buildRefLabelsByCommit", () => {
 						remoteName: "origin",
 						remoteRef: "refs/heads/main",
 					},
+					isLossyName: false,
 				},
 				{
 					name: "feature/ui",
 					refName: "refs/heads/feature/ui",
 					target: "c2",
 					upstream: null,
+					isLossyName: false,
 				},
 			],
 			remoteBranches: [
@@ -115,6 +117,7 @@ describe("buildRefLabelsByCommit", () => {
 						remoteName: "origin",
 						remoteRef: "refs/heads/release-v1",
 					},
+					isLossyName: false,
 				},
 			],
 			remoteBranches: [
@@ -165,12 +168,14 @@ describe("buildRefLabelsByCommit", () => {
 					refName: "refs/heads/main",
 					target: "c1",
 					upstream: null,
+					isLossyName: false,
 				},
 				{
 					name: "develop",
 					refName: "refs/heads/develop",
 					target: "c1",
 					upstream: null,
+					isLossyName: false,
 				},
 			],
 			remoteBranches: [],
@@ -213,12 +218,14 @@ describe("buildRefLabelsByCommit", () => {
 					remoteName: "origin",
 					remoteRef: "refs/heads/stable",
 				},
+				isLossyName: false,
 			},
 			{
 				name: "stable",
 				refName: "refs/heads/stable",
 				target: "c1",
 				upstream: null,
+				isLossyName: false,
 			},
 		];
 

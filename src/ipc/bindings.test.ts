@@ -2,8 +2,11 @@ import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_HISTORY_PAGE_SIZE, REPOSITORY_EVENTS } from "./bindings";
 import type {
+	BranchNameValidation,
 	CommandError,
 	CommitDetail,
+	CreateBranchResult,
+	DeleteLocalBranchResult,
 	DiffLineKind,
 	FailureClass,
 	FileChangeStatus,
@@ -11,6 +14,7 @@ import type {
 	GraphSnapshot,
 	HeadState,
 	HistoryPage,
+	LocalBranchDeletePlan,
 	OpenWorktreeResult,
 	RepositorySession,
 } from "./bindings";
@@ -140,6 +144,77 @@ function formatDiffLineKind(kind: DiffLineKind): string {
 		}
 		default: {
 			return assertNever(kind);
+		}
+	}
+}
+
+function formatBranchNameValidation(result: BranchNameValidation): string {
+	switch (result.kind) {
+		case "valid": {
+			return `valid:${result.branch}`;
+		}
+		case "invalidName": {
+			return `invalid:${result.branch}:${result.reason}`;
+		}
+		case "alreadyExists": {
+			return `exists:${result.branch}:${result.reason}`;
+		}
+		default: {
+			return assertNever(result);
+		}
+	}
+}
+
+function formatCreateBranchResult(result: CreateBranchResult): string {
+	switch (result.kind) {
+		case "created": {
+			return `created:${result.branch}:${result.commit}`;
+		}
+		case "invalidName": {
+			return `invalid:${result.branch}`;
+		}
+		case "alreadyExists": {
+			return `exists:${result.branch}`;
+		}
+		default: {
+			return assertNever(result);
+		}
+	}
+}
+
+function formatDeletePlan(plan: LocalBranchDeletePlan): string {
+	switch (plan.kind) {
+		case "confirm": {
+			return `confirm:${plan.branch}:${plan.tipHash}:${plan.unreachableCommitCount}`;
+		}
+		case "refusedCurrentBranch": {
+			return `current:${plan.branch}`;
+		}
+		case "refusedCheckedOutInWorktree": {
+			return `worktree:${plan.branch}:${plan.worktreeName}`;
+		}
+		default: {
+			return assertNever(plan);
+		}
+	}
+}
+
+function formatDeleteResult(result: DeleteLocalBranchResult): string {
+	switch (result.kind) {
+		case "deleted": {
+			return `deleted:${result.branch}`;
+		}
+		case "confirmationChanged": {
+			return `changed:${result.branch}:${result.tipHash}:${result.unreachableCommitCount}`;
+		}
+		case "refusedCurrentBranch": {
+			return `current:${result.branch}`;
+		}
+		case "refusedCheckedOutInWorktree": {
+			return `worktree:${result.branch}:${result.worktreeName}`;
+		}
+		default: {
+			return assertNever(result);
 		}
 	}
 }
@@ -360,5 +435,65 @@ describe("generated IPC bindings", () => {
 		expect(formatOpenWorktreeResult(openedParadev)).toBe("paradev:ws-1");
 		expect(formatOpenWorktreeResult(openedTab)).toBe("tab:tab-1");
 		expect(formatOpenWorktreeResult(missing)).toBe("missing:wt-gone");
+	});
+
+	it("supports exhaustive matching on branch IPC contract types", () => {
+		const valid: BranchNameValidation = { kind: "valid", branch: "feat/a" };
+		const invalid: BranchNameValidation = {
+			kind: "invalidName",
+			branch: "bad name",
+			reason: "not valid",
+		};
+		const exists: BranchNameValidation = {
+			kind: "alreadyExists",
+			branch: "main",
+			reason: "exists",
+		};
+		const created: CreateBranchResult = {
+			kind: "created",
+			branch: "feat/a",
+			commit: "1111111111111111111111111111111111111111",
+		};
+		const confirm: LocalBranchDeletePlan = {
+			kind: "confirm",
+			branch: "feat/a",
+			tipHash: "1111111111111111111111111111111111111111",
+			unreachableCommitCount: 2,
+		};
+		const changed: DeleteLocalBranchResult = {
+			kind: "confirmationChanged",
+			branch: "feat/a",
+			tipHash: "2222222222222222222222222222222222222222",
+			unreachableCommitCount: 3,
+		};
+		const refusedCurrent: DeleteLocalBranchResult = {
+			kind: "refusedCurrentBranch",
+			branch: "main",
+		};
+		const refusedWt: DeleteLocalBranchResult = {
+			kind: "refusedCheckedOutInWorktree",
+			branch: "feat/wt",
+			worktreeName: "wt-1",
+			worktreePath: "/repos/wt-1",
+			worktreeIsMissing: false,
+			paradevWorkspace: null,
+		};
+
+		expect(formatBranchNameValidation(valid)).toBe("valid:feat/a");
+		expect(formatBranchNameValidation(invalid)).toBe(
+			"invalid:bad name:not valid",
+		);
+		expect(formatBranchNameValidation(exists)).toBe("exists:main:exists");
+		expect(formatCreateBranchResult(created)).toBe(
+			"created:feat/a:1111111111111111111111111111111111111111",
+		);
+		expect(formatDeletePlan(confirm)).toBe(
+			"confirm:feat/a:1111111111111111111111111111111111111111:2",
+		);
+		expect(formatDeleteResult(changed)).toBe(
+			"changed:feat/a:2222222222222222222222222222222222222222:3",
+		);
+		expect(formatDeleteResult(refusedCurrent)).toBe("current:main");
+		expect(formatDeleteResult(refusedWt)).toBe("worktree:feat/wt:wt-1");
 	});
 });

@@ -10,6 +10,7 @@ export type GraphRefLabel =
 			readonly kind: "headBranch";
 			readonly key: string;
 			readonly name: string;
+			readonly isLossyName: boolean;
 			readonly localBranch: LocalBranchRef | null;
 			readonly remoteBranches: ReadonlyArray<RemoteBranchRef>;
 			readonly hasRemote: boolean;
@@ -24,6 +25,7 @@ export type GraphRefLabel =
 			readonly kind: "localBranch";
 			readonly key: string;
 			readonly name: string;
+			readonly isLossyName: boolean;
 			readonly localBranch: LocalBranchRef;
 			readonly remoteBranches: ReadonlyArray<RemoteBranchRef>;
 			readonly hasRemote: boolean;
@@ -168,6 +170,7 @@ function buildLabelsForCommit(
 				kind: "headBranch",
 				key: candidate.key,
 				name: candidate.name,
+				isLossyName: candidate.localBranch?.isLossyName ?? false,
 				localBranch: candidate.localBranch,
 				remoteBranches,
 				hasRemote: remoteBranches.length > 0,
@@ -177,6 +180,7 @@ function buildLabelsForCommit(
 				kind: "localBranch",
 				key: candidate.key,
 				name: candidate.name,
+				isLossyName: candidate.localBranch.isLossyName,
 				localBranch: candidate.localBranch,
 				remoteBranches,
 				hasRemote: remoteBranches.length > 0,

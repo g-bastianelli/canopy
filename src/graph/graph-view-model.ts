@@ -1,8 +1,14 @@
 import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
+import {
+	BranchContextMenuState,
+	CreateBranchResultSchema,
+	DeleteLocalBranchResultSchema,
+} from "../branches";
 import type { CommandError, GraphSnapshot, HistoryPage } from "../ipc/bindings";
 import { CommandErrorSchema } from "../ipc/command-error";
 import { WorktreeActivation } from "../worktrees";
+import { BranchDialogState, BranchErrorSchema } from "./graph-branch-state";
 import {
 	applyNextPageLoaded,
 	buildInitialGraphData,
@@ -15,11 +21,7 @@ import {
 	RowNavDirection,
 	STICKY_HEADER_HEIGHT,
 } from "./graph-selection";
-import {
-	computeVisibleRange,
-	DEFAULT_VIEWPORT_HEIGHT,
-	shouldLoadNextPage,
-} from "./graph-viewport";
+import { computeVisibleRange, DEFAULT_VIEWPORT_HEIGHT } from "./graph-viewport";
 
 const GraphPhase = Schema.Literals(["loading", "ready", "error"]);
 
@@ -45,6 +47,11 @@ export const GraphViewModel = Schema.Struct({
 	viewportHeight: Schema.Finite,
 	requestGeneration: Schema.Finite,
 	nextPageGeneration: Schema.Finite,
+	lastSeenCompletedOperationRevision: Schema.Finite,
+	contextMenu: Schema.NullOr(BranchContextMenuState),
+	branchDialog: Schema.NullOr(BranchDialogState),
+	branchDialogRevision: Schema.Finite,
+	branchError: Schema.NullOr(BranchErrorSchema),
 });
 export type GraphViewModel = typeof GraphViewModel.Type;
 
@@ -90,10 +97,56 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 	},
 	RetriedNextPage: {},
 	DismissedNextPageError: {},
+	OpenedCommitMenu: {
+		commitHash: Schema.String,
+		commitSubject: Schema.String,
+		x: Schema.Finite,
+		y: Schema.Finite,
+	},
+	OpenedBranchMenu: {
+		branchName: Schema.String,
+		isLossyName: Schema.Boolean,
+		commitHash: Schema.String,
+		commitSubject: Schema.String,
+		x: Schema.Finite,
+		y: Schema.Finite,
+	},
+	ClosedContextMenu: {},
+	RequestedCreateBranch: {
+		commitHash: Schema.String,
+		commitSubject: Schema.String,
+	},
+	RequestedDeleteBranch: {
+		branchName: Schema.String,
+		isLossyName: Schema.Boolean,
+	},
+	ClosedBranchDialog: {},
+	ConfirmedCreateBranch: {
+		branchName: Schema.String,
+		commitHash: Schema.String,
+	},
+	SucceededCreateBranch: {
+		result: CreateBranchResultSchema,
+		commitHash: Schema.String,
+		commitSubject: Schema.String,
+	},
+	FailedCreateBranch: { error: CommandErrorSchema },
+	ConfirmedDeleteBranch: {
+		branchName: Schema.String,
+		expectedTipHash: Schema.String,
+		expectedUnreachableCommitCount: Schema.Finite,
+	},
+	SucceededDeleteBranch: { result: DeleteLocalBranchResultSchema },
+	FailedDeleteBranch: { error: CommandErrorSchema },
+	RequestedOpenWorktreeFromDialog: { worktree: WorktreeActivation },
+	DismissedBranchError: {},
+	ChangedOperationState: {},
 });
 export type GraphViewMessage = typeof GraphViewMessage.Type;
 
-export function createInitialGraphModel(): GraphViewModel {
+export function createInitialGraphModel(
+	lastSeenCompletedOperationRevision = 0,
+): GraphViewModel {
 	return {
 		phase: "loading",
 		data: null,
@@ -116,6 +169,11 @@ export function createInitialGraphModel(): GraphViewModel {
 		viewportHeight: DEFAULT_VIEWPORT_HEIGHT,
 		requestGeneration: 1,
 		nextPageGeneration: 0,
+		lastSeenCompletedOperationRevision,
+		contextMenu: null,
+		branchDialog: null,
+		branchDialogRevision: 0,
+		branchError: null,
 	};
 }
 
@@ -287,50 +345,5 @@ export function pruneVisibleOverflow(model: GraphViewModel): GraphViewModel {
 		openOverflowRowId,
 		hoverOverflowRowId,
 		suppressedHoverOverflowRowId,
-	};
-}
-
-export function needsNextPage(model: GraphViewModel): number | null {
-	if (
-		model.phase !== "ready" ||
-		model.data === null ||
-		model.reloading ||
-		model.reloadError !== null
-	) {
-		return null;
-	}
-	const nextOffset = model.data.nextOffset;
-	if (
-		nextOffset === null ||
-		!shouldLoadNextPage({
-			totalRows: model.data.rows.length,
-			scrollTop: model.scrollTop,
-			viewportHeight: model.viewportHeight,
-			hasMore: model.data.hasMore,
-			nextOffset,
-			loadingNextPage: model.loadingNextPage,
-			hasNextPageError:
-				model.nextPageError !== null ||
-				model.blockedNextPageOffset === nextOffset,
-		})
-	) {
-		return null;
-	}
-	return nextOffset;
-}
-
-export function applySnapshotFailure(
-	model: GraphViewModel,
-	error: CommandError,
-	generation: number,
-): GraphViewModel {
-	if (generation !== model.requestGeneration) {
-		return model;
-	}
-	return {
-		...model,
-		phase: "error",
-		snapshotError: error,
-		loadingNextPage: false,
 	};
 }
