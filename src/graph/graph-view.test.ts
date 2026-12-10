@@ -95,6 +95,7 @@ function makeSnapshot(
 							name: "main",
 							refName: "refs/heads/main",
 							commit: headHash,
+							isLossyName: false,
 						}
 					: {
 							kind: "unborn",
@@ -869,6 +870,7 @@ describe("GraphView HtmlScene", () => {
 							name: "main",
 							refName: "refs/heads/main",
 							commit: commits[0]!.hash,
+							isLossyName: false,
 						},
 						localBranches: [
 							{
@@ -1666,6 +1668,7 @@ describe("GraphView HtmlScene", () => {
 							name: "main",
 							refName: "refs/heads/main",
 							commit: commits[0]!.hash,
+							isLossyName: false,
 						},
 						localBranches: [
 							{
@@ -1789,6 +1792,7 @@ describe("GraphView HtmlScene", () => {
 							name: "main",
 							refName: "refs/heads/main",
 							commit: commits[0]!.hash,
+							isLossyName: false,
 						},
 						localBranches: [
 							{
@@ -1926,6 +1930,7 @@ describe("GraphView HtmlScene", () => {
 							name: "main",
 							refName: "refs/heads/main",
 							commit: commits[0]!.hash,
+							isLossyName: false,
 						},
 						localBranches: [
 							{
@@ -2084,7 +2089,11 @@ describe("GraphView HtmlScene", () => {
 					.resolve(
 						DeleteLocalBranch,
 						GraphViewMessage.SucceededDeleteBranch({
-							result: { kind: "deleted", branch: "feat/overflow" },
+							result: {
+								kind: "deleted",
+								branch: "feat/overflow",
+								configCleanupError: null,
+							},
 						}),
 					)
 					.expectExact(
@@ -2118,6 +2127,7 @@ describe("GraphView HtmlScene", () => {
 							name: "main",
 							refName: "refs/heads/main",
 							commit: commits[0]!.hash,
+							isLossyName: false,
 						},
 						localBranches: [
 							{
@@ -2200,7 +2210,45 @@ describe("GraphView HtmlScene", () => {
 					.expect(
 						HtmlLocator.role("menuitem", { name: "Create branch here\u2026" }),
 					)
-					.toBeDisabled(false);
+					.toBeDisabled(false)
+					// Arrow navigation works inside open menu and skips disabled items; Escape closes menu and restores opener focus.
+					.keydown(
+						HtmlLocator.role("menuitem", { name: "Create branch here\u2026" }),
+						"ArrowUp",
+					)
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.fireDocument("keydown", { key: "Escape" })
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(
+						HtmlLocator.role("menu", { name: "Branch and commit actions" }),
+					)
+					.toBeAbsent()
+					// Reopen on non-lossy `main` pill and navigate with ArrowDown / Home / End.
+					.fire(Locator.attr("data-branch-name", "main"), "contextmenu", {
+						x: 50,
+						y: 50,
+					})
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.keydown(
+						HtmlLocator.role("menuitem", { name: "Delete main" }),
+						"ArrowDown",
+					)
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.keydown(
+						HtmlLocator.role("menuitem", { name: "Create branch here\u2026" }),
+						"Home",
+					)
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true });
 			}),
 	);
 
@@ -2418,6 +2466,96 @@ describe("GraphView HtmlScene", () => {
 							},
 						}),
 					);
+			}),
+	);
+
+	it.effect(
+		"surfaces configCleanupError on Deleted and queues reload when operation finishes during initial load",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(2, 0);
+				const story = yield* Story.make(GraphViewNoDeps, {
+					repositoryId: "repo-init-op",
+					repositoryName: "canopy",
+				});
+
+				// Operation finishes while initial LoadGraphSnapshot is still in flight -> reload follows snapshot.
+				story
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-init-op",
+							generation: 1,
+						}),
+					)
+					.keepPending(LoadGraphSnapshot)
+					.shared(OperationStateKey, {
+						runningByRepository: {},
+						completedRevisionByRepository: { "repo-init-op": 2 },
+					})
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits),
+							generation: 1,
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-init-op",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							generation: 2,
+						}),
+					)
+					.expectNone();
+
+				const cleanupError: CommandError = {
+					message:
+						"Deleted local branch 'feat/warn', but could not remove its git config section",
+					output: "error: could not lock config file .git/config",
+					command: "git config --local --remove-section branch.feat/warn",
+					exitCode: 255,
+					failureClass: { kind: "Other" },
+				};
+				story
+					.send(
+						GraphViewMessage.SucceededDeleteBranch({
+							result: {
+								kind: "deleted",
+								branch: "feat/warn",
+								configCleanupError: cleanupError,
+							},
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-init-op",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							generation: 3,
+						}),
+					)
+					.expectNone();
+
+				expect(story.model.branchError).toEqual({
+					action: "Delete branch",
+					error: cleanupError,
+				});
 			}),
 	);
 });

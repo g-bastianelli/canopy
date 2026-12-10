@@ -105,7 +105,8 @@ function isHeadState(value: unknown): value is HeadState {
 		return (
 			typeof value["name"] === "string" &&
 			typeof value["refName"] === "string" &&
-			typeof value["commit"] === "string"
+			typeof value["commit"] === "string" &&
+			typeof value["isLossyName"] === "boolean"
 		);
 	}
 	if (value["kind"] === "detached") {

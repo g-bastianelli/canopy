@@ -52,7 +52,7 @@ export type RemoteBranchRef = { name: string, refName: string, remote: string, b
 
 export type TagRef = { name: string, refName: string, target: string, isAnnotated: boolean, };
 
-export type HeadState = { "kind": "branch", name: string, refName: string, commit: string, } | { "kind": "detached", commit: string, } | { "kind": "unborn", name: string, refName: string, };
+export type HeadState = { "kind": "branch", name: string, refName: string, commit: string, isLossyName: boolean, } | { "kind": "detached", commit: string, } | { "kind": "unborn", name: string, refName: string, };
 
 export type RepositoryRefs = { head: HeadState, localBranches: Array<LocalBranchRef>, remoteBranches: Array<RemoteBranchRef>, tags: Array<TagRef>, };
 
@@ -84,5 +84,5 @@ export type CreateBranchResult = { "kind": "created", branch: string, commit: st
 
 export type LocalBranchDeletePlan = { "kind": "confirm", branch: string, tipHash: string, unreachableCommitCount: number, } | { "kind": "refusedCurrentBranch", branch: string, } | { "kind": "refusedCheckedOutInWorktree", branch: string, worktreeName: string, worktreePath: string | null, worktreeIsMissing: boolean, paradevWorkspace: ParadevWorkspace | null, };
 
-export type DeleteLocalBranchResult = { "kind": "deleted", branch: string, } | { "kind": "confirmationChanged", branch: string, tipHash: string, unreachableCommitCount: number, } | { "kind": "refusedCurrentBranch", branch: string, } | { "kind": "refusedCheckedOutInWorktree", branch: string, worktreeName: string, worktreePath: string | null, worktreeIsMissing: boolean, paradevWorkspace: ParadevWorkspace | null, };
+export type DeleteLocalBranchResult = { "kind": "deleted", branch: string, configCleanupError: CommandError | null, } | { "kind": "confirmationChanged", branch: string, tipHash: string, unreachableCommitCount: number, } | { "kind": "refusedCurrentBranch", branch: string, } | { "kind": "refusedCheckedOutInWorktree", branch: string, worktreeName: string, worktreePath: string | null, worktreeIsMissing: boolean, paradevWorkspace: ParadevWorkspace | null, };
 

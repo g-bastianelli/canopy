@@ -2,6 +2,7 @@ import type { View } from "effect/ui";
 import { Html, HtmlKeyboard } from "effect/ui/html";
 import type { GraphCommit } from "../ipc/bindings";
 import type { WorktreeLabel } from "../worktrees";
+import { BranchContextMenuOpener } from "./graph-branch-state";
 import { renderRefsCell } from "./graph-ref-pills";
 import { renderRowSvg } from "./graph-row-svg";
 import { GRAPH_ROW_HEIGHT, laneColorVar, laneInkVar } from "./graph-svg";
@@ -14,6 +15,23 @@ import {
 } from "./ref-labels";
 
 export const selectedRowRef = Html.ref("SelectedGraphRow", "div");
+export const branchContextMenuRowOpenerRef = Html.ref(
+	"BranchContextMenuRowOpener",
+	"div",
+);
+
+function matchesCommitOpener(
+	opener: BranchContextMenuOpener | null,
+	commitHash: string | undefined,
+): boolean {
+	if (opener === null || commitHash === undefined) {
+		return false;
+	}
+	return BranchContextMenuOpener.match(opener, {
+		Commit: (target) => target.commitHash === commitHash,
+		LocalBranch: () => false,
+	});
+}
 
 function assertNeverRowNode(value: never): never {
 	throw new Error(`Unexpected graph row node: ${JSON.stringify(value)}`);
@@ -124,8 +142,15 @@ export function renderGraphRow(
 	openOverflowRowId: string | null,
 	hasAnySelection: boolean,
 	openUpward: boolean,
+	contextMenuOpener: BranchContextMenuOpener | null = null,
 ): View.Content<GraphViewMessage> {
 	const isSelected = row.id === selectedRowId;
+	const isCommitOpener =
+		!isSelected &&
+		matchesCommitOpener(
+			contextMenuOpener,
+			row.node.kind === "commit" ? row.node.commit.hash : undefined,
+		);
 	const isOverflowOpen = row.id === openOverflowRowId;
 	const isMerge = row.parents.length > 1;
 	const isWorkingCopy = row.node.kind === "workingCopy";
@@ -144,7 +169,11 @@ export function renderGraphRow(
 			...(isMerge ? ["graph-row-merge"] : []),
 			...(isWorkingCopy ? ["graph-row-working-copy"] : []),
 		);
-	const rowWithRef = isSelected ? baseRow.ref(selectedRowRef) : baseRow;
+	const rowWithRef = isSelected
+		? baseRow.ref(selectedRowRef)
+		: isCommitOpener
+			? baseRow.ref(branchContextMenuRowOpenerRef)
+			: baseRow;
 	const rowWithAttrs = rowWithRef
 		.style({
 			top: `${row.rowIndex * GRAPH_ROW_HEIGHT}px`,
@@ -184,6 +213,7 @@ export function renderGraphRow(
 			openUpward,
 			isOverflowOpen,
 			commitContext,
+			contextMenuOpener,
 		}),
 		h.div
 			.class("graph-lanes-cell")
@@ -213,4 +243,55 @@ export function renderGraphRow(
 			})
 			.children(timestamp),
 	);
+}
+
+export function toggleOverflowPatch(
+	model: {
+		readonly openOverflowRowId: string | null;
+		readonly hoverOverflowRowId: string | null;
+	},
+	rowId: string,
+) {
+	if (model.openOverflowRowId === rowId) {
+		return {
+			openOverflowRowId: null,
+			hoverOverflowRowId: null,
+			suppressedHoverOverflowRowId:
+				model.hoverOverflowRowId === rowId ? rowId : null,
+		};
+	}
+	return {
+		openOverflowRowId: rowId,
+		hoverOverflowRowId: model.hoverOverflowRowId === rowId ? rowId : null,
+		suppressedHoverOverflowRowId: null,
+	};
+}
+
+export function enterOverflowPatch(
+	model: { readonly openOverflowRowId: string | null },
+	rowId: string,
+) {
+	return {
+		hoverOverflowRowId: rowId,
+		...(model.openOverflowRowId !== null && model.openOverflowRowId !== rowId
+			? { openOverflowRowId: null }
+			: {}),
+	};
+}
+
+export function leaveOverflowPatch(
+	model: {
+		readonly hoverOverflowRowId: string | null;
+		readonly suppressedHoverOverflowRowId: string | null;
+	},
+	rowId: string,
+) {
+	return {
+		hoverOverflowRowId:
+			model.hoverOverflowRowId === rowId ? null : model.hoverOverflowRowId,
+		suppressedHoverOverflowRowId:
+			model.suppressedHoverOverflowRowId === rowId
+				? null
+				: model.suppressedHoverOverflowRowId,
+	};
 }

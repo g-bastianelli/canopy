@@ -1,8 +1,8 @@
 export {
-	branchContextMenuFirstItemRef,
-	branchContextMenuRef,
 	BranchContextMenuState,
 	BranchContextMenuTarget,
+	focusBranchContextMenuCommand,
+	focusBranchContextMenuItemCommand,
 	renderBranchContextMenu,
 } from "./branch-context-menu";
 export { BranchesIpc } from "./branches-ipc";

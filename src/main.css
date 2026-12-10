@@ -1927,23 +1927,6 @@ body {
 	}
 }
 
-@media (prefers-reduced-motion: reduce) {
-	.tab-item,
-	.tab-close,
-	.tab-add,
-	.ref-pill-worktree,
-	.ref-pill-more,
-	.shell-button,
-	.update-button,
-	.commit-detail-close,
-	.commit-parent-chip,
-	.commit-file-button,
-	.context-menu-item,
-	.branch-dialog-input {
-		transition: none;
-	}
-}
-
 /* Branch context menu & dialogs (DESIGN.md § Popovers & Dialogs) */
 .context-menu-layer {
 	position: fixed;
@@ -2182,4 +2165,21 @@ body {
 	justify-content: flex-end;
 	gap: var(--space-2);
 	margin-top: var(--space-1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.tab-item,
+	.tab-close,
+	.tab-add,
+	.ref-pill-worktree,
+	.ref-pill-more,
+	.shell-button,
+	.update-button,
+	.commit-detail-close,
+	.commit-parent-chip,
+	.commit-file-button,
+	.context-menu-item,
+	.branch-dialog-input {
+		transition: none;
+	}
 }

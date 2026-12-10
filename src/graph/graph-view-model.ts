@@ -8,7 +8,12 @@ import {
 import type { CommandError, GraphSnapshot, HistoryPage } from "../ipc/bindings";
 import { CommandErrorSchema } from "../ipc/command-error";
 import { WorktreeActivation } from "../worktrees";
-import { BranchDialogState, BranchErrorSchema } from "./graph-branch-state";
+import {
+	BranchContextMenuFocusTargetSchema,
+	BranchContextMenuOpener,
+	BranchDialogState,
+	BranchErrorSchema,
+} from "./graph-branch-state";
 import {
 	applyNextPageLoaded,
 	buildInitialGraphData,
@@ -49,6 +54,7 @@ export const GraphViewModel = Schema.Struct({
 	nextPageGeneration: Schema.Finite,
 	lastSeenCompletedOperationRevision: Schema.Finite,
 	contextMenu: Schema.NullOr(BranchContextMenuState),
+	lastContextMenuOpener: Schema.NullOr(BranchContextMenuOpener),
 	branchDialog: Schema.NullOr(BranchDialogState),
 	branchDialogRevision: Schema.Finite,
 	branchError: Schema.NullOr(BranchErrorSchema),
@@ -112,6 +118,7 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 		y: Schema.Finite,
 	},
 	ClosedContextMenu: {},
+	NavigatedContextMenu: { target: BranchContextMenuFocusTargetSchema },
 	RequestedCreateBranch: {
 		commitHash: Schema.String,
 		commitSubject: Schema.String,
@@ -171,6 +178,7 @@ export function createInitialGraphModel(
 		nextPageGeneration: 0,
 		lastSeenCompletedOperationRevision,
 		contextMenu: null,
+		lastContextMenuOpener: null,
 		branchDialog: null,
 		branchDialogRevision: 0,
 		branchError: null,

@@ -66,6 +66,7 @@ interface BranchCandidate {
 	readonly key: string;
 	readonly name: string;
 	readonly isHead: boolean;
+	readonly isLossyName: boolean;
 	readonly localBranch: LocalBranchRef | null;
 }
 
@@ -79,22 +80,30 @@ function collectBranchCandidates(
 		refs.head.kind === "branch" && refs.head.commit === commit
 			? refs.head
 			: null;
+	const headLocal =
+		headBranch !== null
+			? (locals.find(
+					(branch) =>
+						branch.refName === headBranch.refName &&
+						branch.isLossyName === headBranch.isLossyName,
+				) ?? null)
+			: null;
 	if (headBranch !== null) {
-		const headLocal =
-			locals.find((branch) => branch.name === headBranch.name) ?? null;
 		candidates.push({
-			key: `head:${headBranch.refName}`,
+			key: `head:${headBranch.refName}${headBranch.isLossyName ? ":lossy" : ""}`,
 			name: headBranch.name,
 			isHead: true,
+			isLossyName: headBranch.isLossyName,
 			localBranch: headLocal,
 		});
 	}
 	for (const local of locals) {
-		if (local.name !== headBranch?.name) {
+		if (local !== headLocal) {
 			candidates.push({
-				key: `local:${local.refName}`,
+				key: `local:${local.refName}${local.isLossyName ? ":lossy" : ""}`,
 				name: local.name,
 				isHead: false,
+				isLossyName: local.isLossyName,
 				localBranch: local,
 			});
 		}
@@ -170,7 +179,7 @@ function buildLabelsForCommit(
 				kind: "headBranch",
 				key: candidate.key,
 				name: candidate.name,
-				isLossyName: candidate.localBranch?.isLossyName ?? false,
+				isLossyName: candidate.isLossyName,
 				localBranch: candidate.localBranch,
 				remoteBranches,
 				hasRemote: remoteBranches.length > 0,
@@ -180,7 +189,7 @@ function buildLabelsForCommit(
 				kind: "localBranch",
 				key: candidate.key,
 				name: candidate.name,
-				isLossyName: candidate.localBranch.isLossyName,
+				isLossyName: candidate.isLossyName,
 				localBranch: candidate.localBranch,
 				remoteBranches,
 				hasRemote: remoteBranches.length > 0,

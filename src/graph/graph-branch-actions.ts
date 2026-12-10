@@ -1,9 +1,8 @@
-import { Command, Subscription } from "effect/ui";
-import { HtmlCommand, HtmlSubscription } from "effect/ui/html";
+import { Subscription } from "effect/ui";
+import { HtmlSubscription } from "effect/ui/html";
 import {
 	BranchContextMenuTarget,
-	branchContextMenuFirstItemRef,
-	branchContextMenuRef,
+	focusBranchContextMenuCommand,
 } from "../branches";
 import {
 	type OperationStateValue,
@@ -16,7 +15,10 @@ import type {
 	DeleteLocalBranchResult,
 } from "../ipc/bindings";
 import { CreateBranch, DeleteLocalBranch } from "./graph-branch-commands";
-import { BranchDialogState } from "./graph-branch-state";
+import {
+	BranchContextMenuOpener,
+	BranchDialogState,
+} from "./graph-branch-state";
 import { repositoryChangesStream } from "./graph-reload-command";
 import { GraphViewMessage, type GraphViewModel } from "./graph-view-model";
 import { transitionRequestedReload } from "./graph-view-transitions";
@@ -27,16 +29,6 @@ function assertNeverCreateResult(value: never): never {
 
 function assertNeverDeleteResult(value: never): never {
 	throw new Error(`Unexpected delete branch result: ${JSON.stringify(value)}`);
-}
-
-export function focusBranchContextMenuCommand(
-	operations: OperationStateValue,
-	repositoryId: string,
-) {
-	const targetRef = readOperationGate(operations, repositoryId).busy
-		? branchContextMenuRef
-		: branchContextMenuFirstItemRef;
-	return HtmlCommand.Focus.make({ ref: targetRef }).pipe(Command.asNoop);
 }
 
 export function reloadOnCompletedOperation(
@@ -50,6 +42,16 @@ export function reloadOnCompletedOperation(
 	);
 	if (completedRevision <= model.lastSeenCompletedOperationRevision) {
 		return null;
+	}
+	if (model.data === null && (model.phase === "loading" || model.reloading)) {
+		return {
+			model: {
+				...model,
+				pendingReload: true,
+				lastSeenCompletedOperationRevision: completedRevision,
+			},
+			action: null,
+		};
 	}
 	const next = transitionRequestedReload(model);
 	return {
@@ -75,49 +77,65 @@ export function reloadOnFailedCreateBranch(
 	};
 }
 
-export function openCommitMenuPatch(args: {
-	readonly commitHash: string;
-	readonly commitSubject: string;
-	readonly x: number;
-	readonly y: number;
-}) {
+export function openCommitMenuTransition(
+	operations: OperationStateValue,
+	repositoryId: string,
+	args: {
+		readonly commitHash: string;
+		readonly commitSubject: string;
+		readonly x: number;
+		readonly y: number;
+	},
+) {
+	const target = BranchContextMenuTarget.Commit({
+		commitHash: args.commitHash,
+		commitSubject: args.commitSubject,
+	});
 	return {
-		openOverflowRowId: null,
-		hoverOverflowRowId: null,
-		suppressedHoverOverflowRowId: null,
-		contextMenu: {
-			target: BranchContextMenuTarget.Commit({
+		patch: {
+			contextMenu: { target, x: args.x, y: args.y },
+			openOverflowRowId: null,
+			hoverOverflowRowId: null,
+			suppressedHoverOverflowRowId: null,
+			lastContextMenuOpener: BranchContextMenuOpener.Commit({
 				commitHash: args.commitHash,
-				commitSubject: args.commitSubject,
 			}),
-			x: args.x,
-			y: args.y,
 		},
+		cmd: focusBranchContextMenuCommand(operations, repositoryId, target),
 	};
 }
 
-export function openBranchMenuPatch(args: {
-	readonly branchName: string;
-	readonly isLossyName: boolean;
-	readonly commitHash: string;
-	readonly commitSubject: string;
-	readonly x: number;
-	readonly y: number;
-}) {
+export function openBranchMenuTransition(
+	operations: OperationStateValue,
+	repositoryId: string,
+	args: {
+		readonly branchName: string;
+		readonly isLossyName: boolean;
+		readonly commitHash: string;
+		readonly commitSubject: string;
+		readonly x: number;
+		readonly y: number;
+	},
+) {
+	const target = BranchContextMenuTarget.LocalBranch({
+		branchName: args.branchName,
+		isLossyName: args.isLossyName,
+		commitHash: args.commitHash,
+		commitSubject: args.commitSubject,
+	});
 	return {
-		openOverflowRowId: null,
-		hoverOverflowRowId: null,
-		suppressedHoverOverflowRowId: null,
-		contextMenu: {
-			target: BranchContextMenuTarget.LocalBranch({
+		patch: {
+			contextMenu: { target, x: args.x, y: args.y },
+			openOverflowRowId: null,
+			hoverOverflowRowId: null,
+			suppressedHoverOverflowRowId: null,
+			lastContextMenuOpener: BranchContextMenuOpener.LocalBranch({
 				branchName: args.branchName,
 				isLossyName: args.isLossyName,
 				commitHash: args.commitHash,
-				commitSubject: args.commitSubject,
 			}),
-			x: args.x,
-			y: args.y,
 		},
+		cmd: focusBranchContextMenuCommand(operations, repositoryId, target),
 	};
 }
 
@@ -277,7 +295,19 @@ export function applyDeleteLocalBranchResult(
 ) {
 	switch (result.kind) {
 		case "deleted": {
-			return transitionRequestedReload(model);
+			const next = transitionRequestedReload(model);
+			return result.configCleanupError === null
+				? next
+				: {
+						model: {
+							...next.model,
+							branchError: {
+								action: "Delete branch",
+								error: result.configCleanupError,
+							},
+						},
+						action: next.action,
+					};
 		}
 		case "confirmationChanged": {
 			return {
@@ -317,40 +347,4 @@ export function applyDeleteLocalBranchResult(
 			return assertNeverDeleteResult(result);
 		}
 	}
-}
-
-export function toggleOverflowPatch(model: GraphViewModel, rowId: string) {
-	if (model.openOverflowRowId === rowId) {
-		return {
-			openOverflowRowId: null,
-			hoverOverflowRowId: null,
-			suppressedHoverOverflowRowId:
-				model.hoverOverflowRowId === rowId ? rowId : null,
-		};
-	}
-	return {
-		openOverflowRowId: rowId,
-		hoverOverflowRowId: model.hoverOverflowRowId === rowId ? rowId : null,
-		suppressedHoverOverflowRowId: null,
-	};
-}
-
-export function enterOverflowPatch(model: GraphViewModel, rowId: string) {
-	return {
-		hoverOverflowRowId: rowId,
-		...(model.openOverflowRowId !== null && model.openOverflowRowId !== rowId
-			? { openOverflowRowId: null }
-			: {}),
-	};
-}
-
-export function leaveOverflowPatch(model: GraphViewModel, rowId: string) {
-	return {
-		hoverOverflowRowId:
-			model.hoverOverflowRowId === rowId ? null : model.hoverOverflowRowId,
-		suppressedHoverOverflowRowId:
-			model.suppressedHoverOverflowRowId === rowId
-				? null
-				: model.suppressedHoverOverflowRowId,
-	};
 }

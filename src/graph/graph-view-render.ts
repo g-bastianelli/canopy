@@ -286,6 +286,7 @@ export function renderGraphView(
 										model.hoverOverflowRowId ?? model.openOverflowRowId,
 										hasAnySelection,
 										openUpward,
+										model.lastContextMenuOpener,
 									);
 								}),
 							),
@@ -336,6 +337,8 @@ export function renderGraphView(
 		model.contextMenu !== null
 			? renderBranchContextMenu(h, model.contextMenu, gate, {
 					onClose: GraphViewMessage.ClosedContextMenu(),
+					onNavigate: (target) =>
+						GraphViewMessage.NavigatedContextMenu({ target }),
 					onCreateBranch: (commitHash, commitSubject) =>
 						GraphViewMessage.RequestedCreateBranch({
 							commitHash,

@@ -418,6 +418,7 @@ exit 0
                 deleted,
                 DeleteLocalBranchResult::Deleted {
                     branch: "to-delete".to_owned(),
+                    config_cleanup_error: None,
                 }
             );
             assert!(!repositories.is_operation_locked(&session.id));

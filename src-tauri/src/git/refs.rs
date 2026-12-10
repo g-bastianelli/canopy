@@ -75,6 +75,7 @@ pub enum HeadState {
         name: String,
         ref_name: String,
         commit: String,
+        is_lossy_name: bool,
     },
     #[serde(rename_all = "camelCase")]
     Detached { commit: String },
@@ -356,6 +357,7 @@ fn read_head_state(
 
     if symref.success {
         let raw_ref_bytes = symref.stdout.strip_suffix(b"\n").unwrap_or(&symref.stdout);
+        let is_lossy_name = std::str::from_utf8(raw_ref_bytes).is_err();
         let ref_name = String::from_utf8_lossy(raw_ref_bytes).into_owned();
         let name = ref_name
             .strip_prefix("refs/heads/")
@@ -367,6 +369,7 @@ fn read_head_state(
                 name,
                 ref_name,
                 commit: branch.target.clone(),
+                is_lossy_name,
             });
         }
 
@@ -382,6 +385,7 @@ fn read_head_state(
                     name,
                     ref_name,
                     commit,
+                    is_lossy_name,
                 });
             }
         } else if resolved.exit_code != Some(1) {

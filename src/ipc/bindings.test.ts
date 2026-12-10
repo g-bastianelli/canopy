@@ -293,6 +293,7 @@ describe("generated IPC bindings", () => {
 					name: "main",
 					refName: "refs/heads/main",
 					commit: "1111111111111111111111111111111111111111",
+					isLossyName: false,
 				},
 				localBranches: [],
 				remoteBranches: [],

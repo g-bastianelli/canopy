@@ -5,7 +5,7 @@ import type {
 	DeleteLocalBranchResult,
 	LocalBranchDeletePlan,
 } from "../ipc/bindings";
-import { isRecord } from "../ipc/command-error";
+import { isCommandError, isRecord } from "../ipc/command-error";
 import { isParadevWorkspace } from "../worktrees";
 
 function isStringOrNull(value: unknown): value is string | null {
@@ -76,7 +76,13 @@ function isDeleteLocalBranchResult(
 	if (!isRecord(value) || typeof value["branch"] !== "string") {
 		return false;
 	}
-	if (value["kind"] === "deleted" || value["kind"] === "refusedCurrentBranch") {
+	if (value["kind"] === "deleted") {
+		return (
+			value["configCleanupError"] === null ||
+			isCommandError(value["configCleanupError"])
+		);
+	}
+	if (value["kind"] === "refusedCurrentBranch") {
 		return true;
 	}
 	if (value["kind"] === "confirmationChanged") {

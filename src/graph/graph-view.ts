@@ -1,28 +1,21 @@
 import { Layer, Schema } from "effect";
 import { Component, Mount, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import {
-	OperationStateKey,
-	type OperationStateValue,
-	readCompletedOperationRevision,
-} from "../components";
+import { focusBranchContextMenuItemCommand } from "../branches";
+import { OperationStateKey } from "../components";
 import { WorktreeActivation } from "../worktrees";
 import {
 	applyCreateBranchResult,
 	applyDeleteLocalBranchResult,
-	enterOverflowPatch,
-	focusBranchContextMenuCommand,
 	graphSubscriptions,
-	leaveOverflowPatch,
-	openBranchMenuPatch,
-	openCommitMenuPatch,
+	openBranchMenuTransition,
+	openCommitMenuTransition,
 	planConfirmedCreateBranch,
 	planConfirmedDeleteBranch,
 	reloadOnCompletedOperation,
 	reloadOnFailedCreateBranch,
 	requestCreateBranchPatch,
 	requestDeleteBranchPatch,
-	toggleOverflowPatch,
 } from "./graph-branch-actions";
 import {
 	CreateBranch,
@@ -31,12 +24,19 @@ import {
 } from "./graph-branch-commands";
 import {
 	buildActionCommand,
+	focusContextMenuOpenerCommand,
 	graphViewIpcLayers,
 	LoadGraphSnapshot,
 	LoadNextHistoryPage,
 	resolveSelectionTransition,
+	withCompletedOperationRevision,
 } from "./graph-commands";
 import { ReloadGraphPages } from "./graph-reload-command";
+import {
+	enterOverflowPatch,
+	leaveOverflowPatch,
+	toggleOverflowPatch,
+} from "./graph-row-view";
 import { resolveCommitHashForRowId } from "./graph-selection";
 import {
 	createInitialGraphModel,
@@ -46,7 +46,6 @@ import {
 } from "./graph-view-model";
 import { renderGraphView } from "./graph-view-render";
 import {
-	type GraphTransitionPlan,
 	planNextPageTransition,
 	transitionFailedLoadSnapshot,
 	transitionFailedNextPage,
@@ -77,20 +76,6 @@ export const GraphViewEvents = UiSchema.TaggedEnum({
 	},
 });
 export type GraphViewEvents = typeof GraphViewEvents.Type;
-
-function withCompletedOperationRevision(
-	plan: GraphTransitionPlan,
-	operations: OperationStateValue,
-	repositoryId: string,
-): GraphTransitionPlan {
-	const completed = readCompletedOperationRevision(operations, repositoryId);
-	return completed > plan.model.lastSeenCompletedOperationRevision
-		? {
-				...plan,
-				model: { ...plan.model, lastSeenCompletedOperationRevision: completed },
-			}
-		: plan;
-}
 
 export const GraphViewNoDeps = Html.component({
 	name: "GraphView",
@@ -242,15 +227,29 @@ export const GraphViewNoDeps = Html.component({
 			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
 		},
 		DismissedNextPageError: ($) => $.evolve({ nextPageError: null }),
-		OpenedCommitMenu: ($, args) =>
-			$.evolve(openCommitMenuPatch(args)).run(
-				focusBranchContextMenuCommand($.reads.operations, $.props.repositoryId),
-			),
-		OpenedBranchMenu: ($, args) =>
-			$.evolve(openBranchMenuPatch(args)).run(
-				focusBranchContextMenuCommand($.reads.operations, $.props.repositoryId),
-			),
-		ClosedContextMenu: ($) => $.evolve({ contextMenu: null }),
+		OpenedCommitMenu: ($, args) => {
+			const next = openCommitMenuTransition(
+				$.reads.operations,
+				$.props.repositoryId,
+				args,
+			);
+			return $.evolve(next.patch).run(next.cmd);
+		},
+		OpenedBranchMenu: ($, args) => {
+			const next = openBranchMenuTransition(
+				$.reads.operations,
+				$.props.repositoryId,
+				args,
+			);
+			return $.evolve(next.patch).run(next.cmd);
+		},
+		ClosedContextMenu: ($) => {
+			const cmd = focusContextMenuOpenerCommand($.model);
+			const next = $.evolve({ contextMenu: null });
+			return cmd !== null ? next.run(cmd) : next;
+		},
+		NavigatedContextMenu: ($, { target }) =>
+			$.set($.model).run(focusBranchContextMenuItemCommand(target)),
 		RequestedCreateBranch: ($, args) =>
 			$.evolve(
 				requestCreateBranchPatch(

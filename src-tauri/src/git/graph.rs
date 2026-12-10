@@ -291,6 +291,7 @@ mod tests {
                 name: "main".to_owned(),
                 ref_name: "refs/heads/main".to_owned(),
                 commit: merge_sha.clone(),
+                is_lossy_name: false,
             }
         );
 
@@ -2122,6 +2123,7 @@ mod tests {
                     name: "main".to_owned(),
                     ref_name: "refs/heads/main".to_owned(),
                     commit: "1111111111111111111111111111111111111111".to_owned(),
+                    is_lossy_name: false,
                 },
                 local_branches: vec![LocalBranchRef {
                     name: "main".to_owned(),

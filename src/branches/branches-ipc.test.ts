@@ -51,6 +51,7 @@ describe("BranchesIpc", () => {
 								return {
 									kind: "deleted",
 									branch: "feat/old",
+									configCleanupError: null,
 								} satisfies DeleteLocalBranchResult;
 							}
 							default: {
@@ -83,7 +84,11 @@ describe("BranchesIpc", () => {
 				expect(validation).toEqual({ kind: "valid", branch: "feat/new" });
 				expect(created.kind).toBe("created");
 				expect(plan.kind).toBe("refusedCheckedOutInWorktree");
-				expect(deleted).toEqual({ kind: "deleted", branch: "feat/old" });
+				expect(deleted).toEqual({
+					kind: "deleted",
+					branch: "feat/old",
+					configCleanupError: null,
+				});
 				expect(calls).toEqual([
 					{
 						command: "validate_new_branch_name",

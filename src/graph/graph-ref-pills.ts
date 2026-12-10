@@ -5,6 +5,12 @@ import {
 	toWorktreeActivation,
 	type WorktreeLabel,
 } from "../worktrees";
+import {
+	type BranchContextMenuOpener,
+	branchContextMenuOverflowOpenerRef,
+	branchContextMenuPillOpenerRef,
+	matchesLocalBranchOpener,
+} from "./graph-branch-state";
 import { cloudIcon, detachedHeadIcon, tagIcon } from "./graph-ref-icons";
 import { GraphViewMessage } from "./graph-view-model";
 import { type GraphRefLabel, splitVisibleRefLabels } from "./ref-labels";
@@ -110,8 +116,9 @@ function renderBranchPillWithMenu(
 		readonly commitHash: string;
 		readonly commitSubject: string;
 	} | null,
+	isOpener = false,
 ): View.Content<GraphViewMessage> {
-	const base = h.span
+	const rawBase = h.span
 		.key(options.key)
 		.class("ref-pill", options.pillClass)
 		.attrs({
@@ -127,6 +134,7 @@ function renderBranchPillWithMenu(
 			options.hasRemote ? cloudIcon(h) : View.text(""),
 			renderPillName(h, options.labelName),
 		);
+	const base = isOpener ? rawBase.ref(branchContextMenuPillOpenerRef) : rawBase;
 	if (commitContext === null) {
 		return base;
 	}
@@ -162,6 +170,7 @@ function renderRefPill(
 		readonly commitHash: string;
 		readonly commitSubject: string;
 	} | null,
+	isOpener = false,
 ): View.Content<GraphViewMessage> {
 	const title = describeLabelTitle(label);
 	switch (label.kind) {
@@ -178,6 +187,7 @@ function renderRefPill(
 					title,
 				},
 				commitContext,
+				isOpener,
 			);
 		}
 		case "detachedHead": {
@@ -200,6 +210,7 @@ function renderRefPill(
 					title,
 				},
 				commitContext,
+				isOpener,
 			);
 		}
 		case "remoteBranch": {
@@ -245,6 +256,7 @@ export function renderRefsCell(
 			readonly commitHash: string;
 			readonly commitSubject: string;
 		} | null;
+		readonly contextMenuOpener?: BranchContextMenuOpener | null;
 	},
 ): View.Content<GraphViewMessage> {
 	if (labels.length === 0 && worktrees.length === 0) {
@@ -256,12 +268,44 @@ export function renderRefsCell(
 	const { primary, overflow } = splitVisibleRefLabels(labels);
 	const [primaryWorktree, ...overflowWorktrees] = worktrees;
 	const overflowCount = overflow.length + overflowWorktrees.length;
+	const commitHash = options.commitContext?.commitHash;
+	const isPrimaryOpener =
+		primary !== null &&
+		(primary.kind === "headBranch" || primary.kind === "localBranch") &&
+		matchesLocalBranchOpener(
+			options.contextMenuOpener,
+			commitHash,
+			primary.name,
+			primary.isLossyName,
+		);
+	const isOverflowOpener =
+		!isPrimaryOpener &&
+		overflow.some(
+			(item) =>
+				(item.kind === "headBranch" || item.kind === "localBranch") &&
+				matchesLocalBranchOpener(
+					options.contextMenuOpener,
+					commitHash,
+					item.name,
+					item.isLossyName,
+				),
+		);
+	const baseMoreButton = h.button
+		.attr("type", "button")
+		.class("ref-pill", "ref-pill-more")
+		.attrs({
+			"aria-label": `${overflowCount} more refs`,
+			"aria-expanded": `${options.isOverflowOpen}`,
+		})
+		.on("click", GraphViewMessage.ToggledOverflow({ rowId: options.rowId }))
+		.on("keydown", () => undefined)
+		.children(`+${overflowCount}`);
 	return h.div
 		.class("graph-refs-cell")
 		.attrs({ role: "gridcell" })
 		.children(
 			primary !== null
-				? renderRefPill(h, primary, options.commitContext)
+				? renderRefPill(h, primary, options.commitContext, isPrimaryOpener)
 				: View.text(""),
 			primaryWorktree !== undefined
 				? renderWorktreeLabelPill(h, primaryWorktree)
@@ -282,19 +326,9 @@ export function renderRefsCell(
 							GraphViewMessage.LeftOverflow({ rowId: options.rowId }),
 						)
 						.children(
-							h.button
-								.attr("type", "button")
-								.class("ref-pill", "ref-pill-more")
-								.attrs({
-									"aria-label": `${overflowCount} more refs`,
-									"aria-expanded": `${options.isOverflowOpen}`,
-								})
-								.on(
-									"click",
-									GraphViewMessage.ToggledOverflow({ rowId: options.rowId }),
-								)
-								.on("keydown", () => undefined)
-								.children(`+${overflowCount}`),
+							isOverflowOpener
+								? baseMoreButton.ref(branchContextMenuOverflowOpenerRef)
+								: baseMoreButton,
 							h.div.class("ref-overflow-popover").children(
 								h.div
 									.class("ref-overflow-list")

@@ -32,6 +32,7 @@ const sampleRefs: RepositoryRefs = {
 		name: "main",
 		refName: "refs/heads/main",
 		commit: "0000000000000000000000000000000000000000",
+		isLossyName: false,
 	},
 	localBranches: [
 		{

@@ -1,7 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::ffi::OsStringExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -63,7 +66,10 @@ pub enum LocalBranchDeletePlan {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum DeleteLocalBranchResult {
     #[serde(rename_all = "camelCase")]
-    Deleted { branch: String },
+    Deleted {
+        branch: String,
+        config_cleanup_error: Option<CommandError>,
+    },
     #[serde(rename_all = "camelCase")]
     ConfirmationChanged {
         branch: String,
@@ -116,6 +122,12 @@ impl DeleteRefusal {
             },
         }
     }
+}
+
+fn bytes_have_path_prefix(candidate: &[u8], prefix: &[u8]) -> bool {
+    candidate
+        .strip_prefix(prefix)
+        .is_some_and(|rest| rest.starts_with(b"/"))
 }
 
 /// Validates a proposed new local branch name against git ref-name rules,
@@ -209,15 +221,20 @@ pub(crate) fn validate_new_local_branch_name(
         GitRunMode::Read,
         ["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"],
     )?;
-    let existing_text = String::from_utf8_lossy(&existing_output.stdout);
-    for existing in existing_text.lines().filter(|line| !line.is_empty()) {
-        if branch_name.starts_with(&format!("{existing}/"))
-            || existing.starts_with(&format!("{branch_name}/"))
+    let branch_bytes = branch_name.as_bytes();
+    for raw_existing in existing_output.stdout.split(|&byte| byte == b'\n') {
+        let existing_bytes = raw_existing.strip_suffix(b"\r").unwrap_or(raw_existing);
+        if existing_bytes.is_empty() {
+            continue;
+        }
+        if bytes_have_path_prefix(branch_bytes, existing_bytes)
+            || bytes_have_path_prefix(existing_bytes, branch_bytes)
         {
+            let existing_display = String::from_utf8_lossy(existing_bytes);
             return Ok(BranchNameValidation::InvalidName {
                 branch: branch_name.to_owned(),
                 reason: format!(
-                    "Branch name '{branch_name}' conflicts with existing branch '{existing}'."
+                    "Branch name '{branch_name}' conflicts with existing branch '{existing_display}'."
                 ),
             });
         }
@@ -268,15 +285,24 @@ pub(crate) fn create_local_branch(
         ));
     }
 
+    let resolved_commit = String::from_utf8_lossy(&verify_commit.stdout)
+        .trim()
+        .to_owned();
+    if !is_valid_commit_oid(&resolved_commit) {
+        return Err(CommandError::internal(format!(
+            "Commit reference '{commit_hash}' resolved to invalid commit hash '{resolved_commit}'."
+        )));
+    }
+
     runner.run_git(
         repo_path,
         GitRunMode::Mutation,
-        ["switch", "--no-track", "-c", branch_name, &commit_spec],
+        ["switch", "--no-track", "-c", branch_name, &resolved_commit],
     )?;
 
     Ok(CreateBranchResult::Created {
         branch: branch_name.to_owned(),
-        commit: commit_hash.to_owned(),
+        commit: resolved_commit,
     })
 }
 
@@ -573,6 +599,70 @@ fn read_raw_worktree_branch_refs(
     Ok(branch_refs)
 }
 
+fn resolve_worktree_git_dir(
+    runner: &ProcessRunner,
+    worktree_path: &Path,
+) -> Result<Option<PathBuf>, CommandError> {
+    if !worktree_path.is_dir() {
+        return Ok(None);
+    }
+    let output =
+        runner.run_git_output(worktree_path, GitRunMode::Read, ["rev-parse", "--git-dir"])?;
+    if !output.success {
+        return Ok(None);
+    }
+    let trimmed = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
+    let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let git_dir = PathBuf::from(OsString::from_vec(trimmed.to_vec()));
+    Ok(Some(if git_dir.is_absolute() {
+        git_dir
+    } else {
+        worktree_path.join(git_dir)
+    }))
+}
+
+fn file_matches_raw_line(path: &Path, expected: &[u8]) -> Result<bool, CommandError> {
+    match fs::read(path) {
+        Ok(bytes) => {
+            let trimmed = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+            let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
+            Ok(trimmed == expected)
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(CommandError::internal(format!(
+            "Failed to inspect git state file '{}': {error}",
+            path.display()
+        ))),
+    }
+}
+
+fn worktree_uses_branch_in_progress(
+    runner: &ProcessRunner,
+    worktree_path: &Path,
+    branch_name: &str,
+    expected_raw_ref: &[u8],
+) -> Result<bool, CommandError> {
+    let Some(git_dir) = resolve_worktree_git_dir(runner, worktree_path)? else {
+        return Ok(false);
+    };
+    if file_matches_raw_line(
+        &git_dir.join("rebase-merge").join("head-name"),
+        expected_raw_ref,
+    )? {
+        return Ok(true);
+    }
+    if file_matches_raw_line(
+        &git_dir.join("rebase-apply").join("head-name"),
+        expected_raw_ref,
+    )? {
+        return Ok(true);
+    }
+    file_matches_raw_line(&git_dir.join("BISECT_START"), branch_name.as_bytes())
+}
+
 fn check_local_branch_delete_refusal(
     runner: &ProcessRunner,
     repo_path: &Path,
@@ -595,17 +685,33 @@ fn check_local_branch_delete_refusal(
         .iter()
         .enumerate()
         .any(|(idx, wt)| wt.is_current && matches_branch(idx));
-    if is_current_head || is_current_worktree {
+    let is_current_in_progress =
+        worktree_uses_branch_in_progress(runner, repo_path, branch_name, &expected_raw_ref)?;
+    if is_current_head || is_current_worktree || is_current_in_progress {
         return Ok(Some(DeleteRefusal::CurrentBranch {
             branch: branch_name.to_owned(),
         }));
     }
 
-    if let Some((_, worktree)) = worktrees
-        .iter()
-        .enumerate()
-        .find(|(idx, wt)| !wt.is_current && matches_branch(*idx))
-    {
+    for (idx, worktree) in worktrees.iter().enumerate() {
+        if worktree.is_current {
+            continue;
+        }
+        let in_progress = if !worktree.is_missing
+            && let Some(wt_path) = worktree.path.as_deref()
+        {
+            worktree_uses_branch_in_progress(
+                runner,
+                Path::new(wt_path),
+                branch_name,
+                &expected_raw_ref,
+            )?
+        } else {
+            false
+        };
+        if !(matches_branch(idx) || in_progress) {
+            continue;
+        }
         let paradev_workspace = if !worktree.is_missing
             && let Some(wt_path) = worktree.path.as_deref()
             && Path::new(wt_path).is_dir()
@@ -641,20 +747,121 @@ pub(crate) fn inspect_local_branch_delete(
     branch_name: &str,
 ) -> Result<LocalBranchDeletePlan, CommandError> {
     ensure_non_empty_branch_name(branch_name)?;
-    if let Some(refusal) = check_local_branch_delete_refusal(runner, repo_path, branch_name)? {
-        return Ok(refusal.into_plan());
+    let full_ref = format!("refs/heads/{branch_name}");
+    for _ in 0..3 {
+        if let Some(refusal) = check_local_branch_delete_refusal(runner, repo_path, branch_name)? {
+            return Ok(refusal.into_plan());
+        }
+
+        let tip_hash = read_local_branch_tip_hash(runner, repo_path, branch_name)?;
+        let unreachable_commit_count =
+            count_commits_only_reachable_from_ref(runner, repo_path, &full_ref)?;
+        let verified_tip = read_local_branch_tip_hash(runner, repo_path, branch_name)?;
+        if verified_tip == tip_hash {
+            return Ok(LocalBranchDeletePlan::Confirm {
+                branch: branch_name.to_owned(),
+                tip_hash,
+                unreachable_commit_count,
+            });
+        }
     }
 
-    let tip_hash = read_local_branch_tip_hash(runner, repo_path, branch_name)?;
-    let full_ref = format!("refs/heads/{branch_name}");
-    let unreachable_commit_count =
-        count_commits_only_reachable_from_ref(runner, repo_path, &full_ref)?;
+    Err(CommandError::internal(format!(
+        "Branch '{branch_name}' changed while inspecting deletion impact; please try again."
+    )))
+}
 
-    Ok(LocalBranchDeletePlan::Confirm {
-        branch: branch_name.to_owned(),
-        tip_hash,
-        unreachable_commit_count,
-    })
+static COMMON_DIR_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
+
+fn acquire_common_dir_lock(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+) -> Result<Arc<Mutex<()>>, CommandError> {
+    let out = runner.run_git(
+        repo_path,
+        GitRunMode::Read,
+        ["rev-parse", "--git-common-dir"],
+    )?;
+    let trimmed = out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout);
+    let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
+    let common_path = PathBuf::from(OsString::from_vec(trimmed.to_vec()));
+    let joined = if common_path.is_absolute() {
+        common_path
+    } else {
+        repo_path.join(common_path)
+    };
+    let key = fs::canonicalize(&joined).unwrap_or(joined);
+    let table = COMMON_DIR_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = table
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.retain(|_, weak| weak.strong_count() > 0);
+    if let Some(existing) = guard.get(&key).and_then(Weak::upgrade) {
+        return Ok(existing);
+    }
+    let lock = Arc::new(Mutex::new(()));
+    guard.insert(key, Arc::downgrade(&lock));
+    Ok(lock)
+}
+
+fn remove_branch_config_section(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    branch: &str,
+) -> Option<CommandError> {
+    let section = format!("branch.{branch}");
+    let cleanup = match runner.run_git_output(
+        repo_path,
+        GitRunMode::Mutation,
+        ["config", "--local", "--remove-section", &section],
+    ) {
+        Ok(output) => output,
+        Err(error) => {
+            return Some(CommandError {
+                message: format!(
+                    "Deleted local branch '{branch}', but failed to remove its git config section: {}",
+                    error.message
+                ),
+                ..error
+            });
+        }
+    };
+    if cleanup.success {
+        return None;
+    }
+
+    if cleanup.exit_code == Some(128)
+        && let Ok(list) = runner.run_git_output(
+            repo_path,
+            GitRunMode::Read,
+            ["config", "--local", "--list", "--null"],
+        )
+        && list.success
+    {
+        let key_prefix = format!("{section}.").into_bytes();
+        let has_branch_keys = list.stdout.split(|&byte| byte == b'\0').any(|record| {
+            record
+                .split(|&byte| byte == b'\n')
+                .next()
+                .is_some_and(|key| key.starts_with(&key_prefix))
+        });
+        if !has_branch_keys {
+            return None;
+        }
+    }
+
+    let mut error = CommandError::from_git_failure(
+        cleanup.command,
+        cleanup.exit_code,
+        &cleanup.stdout,
+        &cleanup.stderr,
+        FailureClass::Other,
+    );
+    error.message = format!(
+        "Deleted local branch '{branch}', but failed to remove its git config section: {}",
+        error.message
+    );
+    Some(error)
 }
 
 fn refusal_result_from_plan(plan: LocalBranchDeletePlan) -> Option<DeleteLocalBranchResult> {
@@ -689,6 +896,11 @@ pub(crate) fn delete_local_branch(
     expected_tip_hash: &str,
     expected_unreachable_commit_count: u32,
 ) -> Result<DeleteLocalBranchResult, CommandError> {
+    let common_lock = acquire_common_dir_lock(runner, repo_path)?;
+    let _common_guard = common_lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
     let plan = inspect_local_branch_delete(runner, repo_path, branch_name)?;
     let (branch, tip_hash, unreachable_commit_count) = match plan {
         LocalBranchDeletePlan::Confirm {
@@ -748,14 +960,36 @@ pub(crate) fn delete_local_branch(
         ));
     }
 
-    // Mirror `git branch -D` cleanup for branch-local config when present.
-    let _ = runner.run_git_output(
-        repo_path,
-        GitRunMode::Mutation,
-        ["config", "--remove-section", &format!("branch.{branch}")],
-    );
+    // If an external process checked out or began rebasing/bisecting this branch between
+    // inspection and `update-ref -d`, restore the deleted ref cleanly (only while still absent)
+    // and return the refusal rather than leaving HEAD dangling on a deleted branch.
+    if let Some(refusal) = check_local_branch_delete_refusal(runner, repo_path, &branch)? {
+        let zero_oid = "0".repeat(tip_hash.len());
+        let restore = runner.run_git_output(
+            repo_path,
+            GitRunMode::Mutation,
+            ["update-ref", "--no-deref", &full_ref, &tip_hash, &zero_oid],
+        )?;
+        if !restore.success {
+            return Err(CommandError::from_git_failure(
+                restore.command,
+                restore.exit_code,
+                &restore.stdout,
+                &restore.stderr,
+                FailureClass::Other,
+            ));
+        }
+        if let Some(refused) = refusal_result_from_plan(refusal.into_plan()) {
+            return Ok(refused);
+        }
+    }
 
-    Ok(DeleteLocalBranchResult::Deleted { branch })
+    let config_cleanup_error = remove_branch_config_section(runner, repo_path, &branch);
+
+    Ok(DeleteLocalBranchResult::Deleted {
+        branch,
+        config_cleanup_error,
+    })
 }
 
 #[cfg(test)]
@@ -902,6 +1136,7 @@ mod tests {
                 name: "feat/from-root".to_owned(),
                 ref_name: "refs/heads/feat/from-root".to_owned(),
                 commit: c1.clone(),
+                is_lossy_name: false,
             }
         );
         let created_branch = refs
@@ -1164,6 +1399,7 @@ mod tests {
             deleted,
             DeleteLocalBranchResult::Deleted {
                 branch: "feat/gone".to_owned(),
+                config_cleanup_error: None,
             }
         );
         assert_eq!(
@@ -1236,6 +1472,7 @@ mod tests {
             confirmed,
             DeleteLocalBranchResult::Deleted {
                 branch: "feat/stale".to_owned(),
+                config_cleanup_error: None,
             }
         );
     }
@@ -1333,14 +1570,14 @@ mod tests {
     }
 
     #[test]
-    fn allows_nbsp_branch_delete_and_preserves_raw_bytes_for_aliases_and_refusals() {
+    fn allows_nbsp_branch_names() {
         let runner = real_git_runner();
         let temp = TempDir::new().expect("temp dir");
         let repo_dir = temp.path().join("repo");
         init_repo(&runner, &repo_dir);
         let c1 = commit_file(&runner, &repo_dir, "a.txt", "1\n", "c1");
 
-        // 1. Unicode non-breaking space branch can be created and deleted cleanly.
+        // Unicode non-breaking space branch can be created and deleted cleanly.
         let nbsp = "\u{00A0}";
         let created = create_local_branch(&runner, &repo_dir, nbsp, &c1).expect("create nbsp");
         assert_eq!(
@@ -1355,24 +1592,36 @@ mod tests {
             delete_local_branch(&runner, &repo_dir, nbsp, &c1, 0).expect("delete nbsp"),
             DeleteLocalBranchResult::Deleted {
                 branch: nbsp.to_owned(),
+                config_cleanup_error: None,
             }
         );
+    }
 
-        // 2. Non-UTF-8 symbolic alias in reftable does not hide unique commits, and non-UTF-8 HEAD
-        //    bytes do not falsely block deleting a colliding UTF-8 U+FFFD branch.
+    #[test]
+    fn handles_non_utf8_reftable_edges_when_supported() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
         let reftable_dir = temp.path().join("reftable-repo");
         fs::create_dir_all(&reftable_dir).expect("create reftable dir");
-        git_run(
-            &runner,
-            &reftable_dir,
-            ["init", "--ref-format=reftable", "-b", "main"],
-        );
-        git_run(
-            &runner,
-            &reftable_dir,
+        let init = runner
+            .run_git_output(
+                &reftable_dir,
+                GitRunMode::Mutation,
+                ["init", "--ref-format=reftable", "-b", "main"],
+            )
+            .expect("probe reftable init");
+        if !init.success {
+            return;
+        }
+        for args in [
             ["config", "core.hooksPath", "/dev/null"],
-        );
-        commit_file(&runner, &reftable_dir, "a.txt", "1\n", "c1");
+            ["config", "user.name", "Canopy Test"],
+            ["config", "user.email", "test@example.com"],
+            ["config", "commit.gpgsign", "false"],
+        ] {
+            git_run(&runner, &reftable_dir, args);
+        }
+        let c1 = commit_file(&runner, &reftable_dir, "a.txt", "1\n", "c1");
 
         let bad_bytes = b"refs/heads/f\xffo";
         let good_name = "f\u{FFFD}o";
@@ -1394,6 +1643,27 @@ mod tests {
                 &reftable_dir,
                 GitRunMode::Mutation,
                 [
+                    OsStr::new("update-ref"),
+                    OsStr::from_bytes(bad_bytes),
+                    OsStr::new(&c1),
+                ],
+            )
+            .expect("create non-UTF-8 ref");
+
+        let (refs, _) = read_refs(&runner, &reftable_dir).expect("read refs");
+        assert!(matches!(
+            refs.head,
+            HeadState::Branch {
+                is_lossy_name: true,
+                ..
+            }
+        ));
+
+        runner
+            .run_git(
+                &reftable_dir,
+                GitRunMode::Mutation,
+                [
                     OsStr::new("symbolic-ref"),
                     OsStr::from_bytes(b"refs/heads/alias-\xff"),
                     OsStr::new("refs/heads/f\u{FFFD}o"),
@@ -1406,12 +1676,172 @@ mod tests {
                 .expect("count excluding non-UTF-8 symbolic alias"),
             1
         );
+        assert!(matches!(
+            validate_new_local_branch_name(&runner, &reftable_dir, "f\u{FFFD}o/sub")
+                .expect("UTF-8 U+FFFD prefix check"),
+            BranchNameValidation::InvalidName { .. }
+        ));
         assert_eq!(
             delete_local_branch(&runner, &reftable_dir, good_name, &good_tip, 1)
                 .expect("non-UTF-8 HEAD does not block valid U+FFFD branch"),
             DeleteLocalBranchResult::Deleted {
                 branch: good_name.to_owned(),
+                config_cleanup_error: None,
             }
         );
+
+        // Non-UTF-8 branch alone (without UTF-8 U+FFFD sibling) does NOT block `f\u{FFFD}o/sub`.
+        assert_eq!(
+            validate_new_local_branch_name(&runner, &reftable_dir, "f\u{FFFD}o/sub")
+                .expect("non-UTF-8 branch should not block UTF-8 sibling prefix"),
+            BranchNameValidation::Valid {
+                branch: "f\u{FFFD}o/sub".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn creates_from_annotated_tag_returning_peeled_commit_and_handles_rebase_and_config_lock() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("repo");
+        init_repo(&runner, &repo_dir);
+
+        let base = commit_file(&runner, &repo_dir, "f.txt", "base\n", "base");
+        git_run(
+            &runner,
+            &repo_dir,
+            ["tag", "-a", "-m", "v1", "v1.0.0", &base],
+        );
+        let tag_oid = String::from_utf8_lossy(
+            &runner
+                .run_git(
+                    &repo_dir,
+                    GitRunMode::Read,
+                    ["rev-parse", "refs/tags/v1.0.0"],
+                )
+                .expect("tag oid")
+                .stdout,
+        )
+        .trim()
+        .to_owned();
+        let created = create_local_branch(&runner, &repo_dir, "from-tag", &tag_oid)
+            .expect("create from tag oid");
+        assert_eq!(
+            created,
+            CreateBranchResult::Created {
+                branch: "from-tag".to_owned(),
+                commit: base.clone(),
+            }
+        );
+        git_run(&runner, &repo_dir, ["switch", "main"]);
+
+        // Paused rebase refuses deleting `topic` while allowing an unused detached branch.
+        git_run(&runner, &repo_dir, ["checkout", "-b", "topic", &base]);
+        commit_file(&runner, &repo_dir, "f.txt", "topic\n", "topic");
+        git_run(&runner, &repo_dir, ["checkout", "main"]);
+        commit_file(&runner, &repo_dir, "f.txt", "main\n", "main");
+        let _ = runner
+            .run_git_output(&repo_dir, GitRunMode::Mutation, ["rebase", "main", "topic"])
+            .expect("start conflicting rebase");
+        let paused_plan =
+            inspect_local_branch_delete(&runner, &repo_dir, "topic").expect("paused rebase plan");
+        assert_eq!(
+            paused_plan,
+            LocalBranchDeletePlan::RefusedCurrentBranch {
+                branch: "topic".to_owned(),
+            }
+        );
+        let from_tag_delete = delete_local_branch(&runner, &repo_dir, "from-tag", &base, 0)
+            .expect("unrelated branch still deletes while detached");
+        assert_eq!(
+            from_tag_delete,
+            DeleteLocalBranchResult::Deleted {
+                branch: "from-tag".to_owned(),
+                config_cleanup_error: None,
+            }
+        );
+        git_run(&runner, &repo_dir, ["rebase", "--abort"]);
+        git_run(&runner, &repo_dir, ["switch", "main"]);
+
+        // Config lock reports cleanup error while ref deletion succeeds.
+        git_run(
+            &runner,
+            &repo_dir,
+            ["config", "--local", "branch.topic.description", "keep me"],
+        );
+        let topic_tip = read_local_branch_tip_hash(&runner, &repo_dir, "topic").expect("topic tip");
+        let config_lock = repo_dir.join(".git").join("config.lock");
+        fs::write(&config_lock, "").expect("create config.lock");
+        let locked_delete = delete_local_branch(&runner, &repo_dir, "topic", &topic_tip, 1)
+            .expect("delete succeeds with config cleanup warning");
+        let _ = fs::remove_file(&config_lock);
+        let DeleteLocalBranchResult::Deleted {
+            branch,
+            config_cleanup_error: Some(err),
+        } = &locked_delete
+        else {
+            unreachable!("expected Deleted with config_cleanup_error, got {locked_delete:?}");
+        };
+        assert_eq!(branch, "topic");
+        assert!(err.message.contains("Deleted local branch 'topic'"));
+    }
+
+    #[test]
+    fn serializes_concurrent_deletions_across_linked_worktrees() {
+        let runner = Arc::new(real_git_runner());
+        let temp = TempDir::new().expect("temp dir");
+        let main_wt = temp.path().join("main-wt");
+        init_repo(&runner, &main_wt);
+        let base = commit_file(&runner, &main_wt, "a.txt", "1\n", "base");
+        git_run(&runner, &main_wt, ["checkout", "-b", "topic-a"]);
+        let shared_tip = commit_file(&runner, &main_wt, "b.txt", "2\n", "shared");
+        git_run(&runner, &main_wt, ["branch", "topic-b", &shared_tip]);
+        git_run(&runner, &main_wt, ["checkout", "main"]);
+
+        let linked_wt = temp.path().join("linked-wt");
+        git_run(
+            &runner,
+            &main_wt,
+            [
+                "worktree",
+                "add",
+                "--detach",
+                linked_wt.to_str().expect("linked path"),
+                &base,
+            ],
+        );
+
+        let r1 = Arc::clone(&runner);
+        let p1 = main_wt.clone();
+        let t1 = shared_tip.clone();
+        let h1 = std::thread::spawn(move || delete_local_branch(&r1, &p1, "topic-a", &t1, 0));
+
+        let r2 = Arc::clone(&runner);
+        let p2 = linked_wt.clone();
+        let t2 = shared_tip.clone();
+        let h2 = std::thread::spawn(move || delete_local_branch(&r2, &p2, "topic-b", &t2, 0));
+
+        let res1 = h1.join().expect("join thread 1").expect("result 1");
+        let res2 = h2.join().expect("join thread 2").expect("result 2");
+
+        let deleted_count = [&res1, &res2]
+            .into_iter()
+            .filter(|res| matches!(res, DeleteLocalBranchResult::Deleted { .. }))
+            .count();
+        let changed_count = [&res1, &res2]
+            .into_iter()
+            .filter(|res| {
+                matches!(
+                    res,
+                    DeleteLocalBranchResult::ConfirmationChanged {
+                        unreachable_commit_count: 1,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(deleted_count, 1, "res1={res1:?} res2={res2:?}");
+        assert_eq!(changed_count, 1, "res1={res1:?} res2={res2:?}");
     }
 }
