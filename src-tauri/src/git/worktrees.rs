@@ -170,22 +170,15 @@ fn read_primary_separate_git_dir(
     runner: &ProcessRunner,
     repo_path: &Path,
 ) -> Result<Option<PathBuf>, CommandError> {
-    let output = runner.run_git(
+    let git_dir_out = runner.run_git(repo_path, GitRunMode::Read, ["rev-parse", "--git-dir"])?;
+    let common_dir_out = runner.run_git(
         repo_path,
         GitRunMode::Read,
-        ["rev-parse", "--git-dir", "--git-common-dir"],
+        ["rev-parse", "--git-common-dir"],
     )?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut lines = stdout.lines();
-    let Some(raw_git_dir) = lines.next() else {
-        return Ok(None);
-    };
-    let Some(raw_common_dir) = lines.next() else {
-        return Ok(None);
-    };
 
-    let git_dir = resolve_canonical_git_path(repo_path, raw_git_dir);
-    let common_dir = resolve_canonical_git_path(repo_path, raw_common_dir);
+    let git_dir = resolve_canonical_git_path(repo_path, &git_dir_out.stdout);
+    let common_dir = resolve_canonical_git_path(repo_path, &common_dir_out.stdout);
     let canonical_repo = fs::canonicalize(repo_path).unwrap_or_else(|_| repo_path.to_path_buf());
 
     if git_dir == common_dir && common_dir != canonical_repo {
@@ -195,8 +188,9 @@ fn read_primary_separate_git_dir(
     }
 }
 
-fn resolve_canonical_git_path(repo_path: &Path, raw: &str) -> PathBuf {
-    let candidate = Path::new(raw);
+fn resolve_canonical_git_path(repo_path: &Path, raw_stdout: &[u8]) -> PathBuf {
+    let trimmed = raw_stdout.strip_suffix(b"\n").unwrap_or(raw_stdout);
+    let candidate = Path::new(OsStr::from_bytes(trimmed));
     let joined = if candidate.is_absolute() {
         candidate.to_path_buf()
     } else {

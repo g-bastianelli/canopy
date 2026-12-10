@@ -309,7 +309,7 @@ pub(crate) fn has_stash_ref(
     let output = runner.run_git_output(
         repo_path,
         GitRunMode::Read,
-        ["rev-parse", "--verify", "--quiet", "refs/stash^{commit}"],
+        ["show-ref", "--verify", "--quiet", "refs/stash"],
     )?;
     if output.success {
         return Ok(true);

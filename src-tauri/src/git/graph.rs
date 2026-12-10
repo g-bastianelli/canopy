@@ -699,12 +699,17 @@ mod tests {
         let repo_dir = temp.path().join("encoded");
         init_empty_repo(&runner, &repo_dir);
 
+        let root_sha = commit_file(&runner, &repo_dir, "root.txt", "root\n", "root");
+        git_run(&runner, &repo_dir, ["checkout", "--detach", &root_sha]);
+
         fs::write(repo_dir.join("a.txt"), "1\n").expect("write file");
         git_run(&runner, &repo_dir, ["add", "a.txt"]);
         git_run(
             &runner,
             &repo_dir,
             [
+                "-c",
+                "i18n.commitEncoding=UTF-8",
                 "-c",
                 "user.name=René Descartes",
                 "-c",
@@ -718,7 +723,7 @@ mod tests {
                 "café α",
             ],
         );
-        let base_sha = git_run(&runner, &repo_dir, ["rev-parse", "HEAD"]);
+        let stash_base_sha = git_run(&runner, &repo_dir, ["rev-parse", "HEAD"]);
         fs::write(repo_dir.join("a.txt"), "2\n").expect("modify file");
         git_run(
             &runner,
@@ -738,6 +743,8 @@ mod tests {
                 "wip",
             ],
         );
+        // Move HEAD back to `main` so `stash_base_sha` is reachable ONLY via the stash base.
+        git_run(&runner, &repo_dir, ["checkout", "main"]);
         git_run(
             &runner,
             &repo_dir,
@@ -745,10 +752,14 @@ mod tests {
         );
 
         let snapshot = read_graph_snapshot(&runner, &repo_dir, None).expect("utf16le snapshot");
-        assert_eq!(snapshot.history.commits.len(), 1);
-        assert_eq!(snapshot.history.commits[0].hash, base_sha);
-        assert_eq!(snapshot.history.commits[0].author_name, "René Descartes");
-        assert_eq!(snapshot.history.commits[0].subject, "café α");
+        let stash_base_commit = snapshot
+            .history
+            .commits
+            .iter()
+            .find(|commit| commit.hash == stash_base_sha)
+            .expect("detached stash base must be resolved despite UTF-16LE output encoding");
+        assert_eq!(stash_base_commit.author_name, "René Descartes");
+        assert_eq!(stash_base_commit.subject, "café α");
     }
 
     #[test]
@@ -756,7 +767,7 @@ mod tests {
         let runner = real_git_runner();
         let temp = TempDir::new().expect("temp dir");
         let checkout_dir = temp.path().join("checkout");
-        let meta_dir = temp.path().join("meta.git");
+        let meta_dir = temp.path().join("cache\ncache");
         fs::create_dir_all(&checkout_dir).expect("create checkout dir");
         git_run(
             &runner,
@@ -771,10 +782,14 @@ mod tests {
         );
         let c1 = commit_file(&runner, &checkout_dir, "a.txt", "1\n", "initial");
 
+        let linked_dir = checkout_dir.join("cache");
+        add_detached_worktree(&runner, &checkout_dir, &linked_dir, &c1);
+
         let canonical_checkout = fs::canonicalize(&checkout_dir).expect("canonical checkout");
+        let canonical_linked = fs::canonicalize(&linked_dir).expect("canonical linked");
         let snapshot = read_graph_snapshot(&runner, &canonical_checkout, None)
             .expect("separate git dir snapshot");
-        assert_eq!(snapshot.worktrees.len(), 1);
+        assert_eq!(snapshot.worktrees.len(), 2);
         assert_eq!(
             snapshot.worktrees[0].path,
             canonical_checkout.to_string_lossy()
@@ -782,6 +797,11 @@ mod tests {
         assert_eq!(snapshot.worktrees[0].name, "checkout");
         assert_eq!(snapshot.worktrees[0].head.as_deref(), Some(c1.as_str()));
         assert!(snapshot.worktrees[0].is_current);
+        assert_eq!(
+            snapshot.worktrees[1].path,
+            canonical_linked.to_string_lossy()
+        );
+        assert!(!snapshot.worktrees[1].is_current);
     }
 
     #[test]
@@ -794,16 +814,18 @@ mod tests {
         let c1 = commit_file(&runner, &repo_dir, "a.txt", "1\n", "c1");
         let c2 = commit_file(&runner, &repo_dir, "a.txt", "2\n", "c2");
         git_run(&runner, &repo_dir, ["update-ref", "refs/stash/other", &c1]);
+        git_run(&runner, &repo_dir, ["update-ref", "refs/refs/stash", &c1]);
 
-        // No `refs/stash` exists yet; `refs/stash/other` must not trigger stash log failure.
+        // No `refs/stash` exists yet; `refs/stash/other` and `refs/refs/stash` must not trigger stash log.
         let page = read_history_page_for_repo(&runner, &repo_dir, 1, Some(1))
-            .expect("page with refs/stash/other only");
+            .expect("page without refs/stash");
         assert_eq!(page.commits.len(), 1);
         assert_eq!(page.commits[0].hash, c1);
 
-        // Now remove `refs/stash/other` so `refs/stash` can be created, and add a
+        // Now remove `refs/stash/other` and `refs/refs/stash`, create a real stash, and add a
         // working-tree file at `refs/stash` to confirm `--` disambiguates rev vs path.
         git_run(&runner, &repo_dir, ["update-ref", "-d", "refs/stash/other"]);
+        git_run(&runner, &repo_dir, ["update-ref", "-d", "refs/refs/stash"]);
         fs::write(repo_dir.join("a.txt"), "dirty\n").expect("dirty file");
         git_run(
             &runner,
