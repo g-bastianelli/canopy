@@ -7,6 +7,8 @@ const config: KnipConfig = {
 	ignoreBinaries: ["moon", "rustc"],
 	// The tsconfig plugin name that @effect/tsgo implements, not a package to install.
 	ignoreDependencies: ["@effect/language-service"],
+	// Generated Rust IPC contract; downstream feature slices import payload types from here.
+	ignore: ["src/ipc/bindings.ts"],
 };
 
 export default config;

@@ -111,5 +111,12 @@ export default defineConfig({
 				"import/no-default-export": "off",
 			},
 		},
+		{
+			// Generated from Rust types; keep type-safety rules active while allowing growth.
+			files: ["src/ipc/bindings.ts"],
+			rules: {
+				"max-lines": "off",
+			},
+		},
 	],
 });
