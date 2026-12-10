@@ -1,6 +1,6 @@
 import { View } from "effect/ui";
 import { Html, HtmlKeyboard } from "effect/ui/html";
-import { renderCommandErrorNotice } from "../components";
+import { renderCloseIcon, renderCommandErrorNotice } from "../components";
 import { GraphView } from "../graph";
 import type { TabEntry } from "../ipc/bindings";
 import { renderWorktreeNotice } from "../worktrees";
@@ -158,7 +158,7 @@ function renderTabItem(
 					RepositoryShellMessage.FocusedTabTrigger({ tabId: tab.id }),
 				)
 				.on("blur", RepositoryShellMessage.BlurredTabTrigger({ tabId: tab.id }))
-				.children("\u00D7"),
+				.children(renderCloseIcon(h, 12)),
 		);
 }
 
@@ -220,14 +220,30 @@ function renderWorkspace(
 												"Open a git working copy to inspect branches, commits, and worktrees.",
 											),
 										h.button
+											.ref(openRepositoryButtonRef)
 											.attr("type", "button")
-											.class("shell-button", "shell-button-primary")
+											.class(
+												"shell-button",
+												"shell-button-primary",
+												"empty-shell-cta",
+											)
 											.disabled(model.openingFolder)
 											.on(
 												"click",
 												RepositoryShellMessage.RequestedOpenRepository(),
 											)
+											.on(
+												"focus",
+												RepositoryShellMessage.FocusedOpenRepository(),
+											)
 											.children("Open Repository\u2026"),
+										h.p
+											.class("empty-shell-shortcut")
+											.children(
+												"Press ",
+												h.kbd.children("\u2318O"),
+												" to open a repository",
+											),
 									)
 							: View.text(""),
 					),
@@ -312,7 +328,7 @@ export function renderRepositoryShell(
 			: { busy: false, operation: null };
 
 	return h.div.class("app-shell").children(
-		model.phase === "ready"
+		model.phase === "ready" && model.tabs.length > 0
 			? renderTabBar(h, model, operations)
 			: View.text(""),
 		model.shellError !== null

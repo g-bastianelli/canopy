@@ -101,6 +101,82 @@ export function changedFileKey(file: ChangedFile): string {
 	return JSON.stringify([file.status, file.oldPathBytes, file.pathBytes]);
 }
 
+function isStructuredBodyLine(line: string): boolean {
+	const trimmed = line.trim();
+	return (
+		trimmed.length === 0 ||
+		/^\s/u.test(line) ||
+		line.startsWith(">") ||
+		/^#{1,6}(\s|$)/u.test(trimmed) ||
+		line.startsWith("|") ||
+		/^([-*=])\1{2,}$/u.test(trimmed) ||
+		/^([-*+]|\d+[.)])\s/u.test(line) ||
+		/^[A-Za-z0-9-]+:\s/u.test(line)
+	);
+}
+
+function matchFenceDelimiter(
+	line: string,
+): { readonly char: "`" | "~"; readonly length: number } | null {
+	const match = /^(`{3,}|~{3,})/u.exec(line.trimStart());
+	if (match?.[1] === undefined) {
+		return null;
+	}
+	const token = match[1];
+	return {
+		char: token[0] === "~" ? "~" : "`",
+		length: token.length,
+	};
+}
+
+/**
+ * Reflows 72-column hard-wrapped git prose paragraphs while preserving blank
+ * lines, short intentional breaks, lists, quotes, headings, indented code,
+ * fenced blocks (``` or ~~~), and commit trailers.
+ */
+export function reflowCommitBody(raw: string): string {
+	const lines = raw.split("\n");
+	const output: Array<string> = [];
+	let activeFence: {
+		readonly char: "`" | "~";
+		readonly length: number;
+	} | null = null;
+	let previousRawLineLength = 0;
+
+	for (const line of lines) {
+		const fence = matchFenceDelimiter(line);
+		if (fence !== null) {
+			if (activeFence === null) {
+				activeFence = fence;
+			} else if (
+				fence.char === activeFence.char &&
+				fence.length >= activeFence.length &&
+				line.trimStart().slice(fence.length).trim().length === 0
+			) {
+				activeFence = null;
+			}
+			output.push(line);
+			previousRawLineLength = 0;
+			continue;
+		}
+		if (activeFence !== null || isStructuredBodyLine(line)) {
+			output.push(line);
+			previousRawLineLength = 0;
+			continue;
+		}
+		const trimmed = line.trim();
+		const lastLine = output.at(-1);
+		if (previousRawLineLength >= 48 && lastLine !== undefined) {
+			output[output.length - 1] = `${lastLine} ${trimmed}`;
+		} else {
+			output.push(trimmed);
+		}
+		previousRawLineLength = trimmed.length;
+	}
+
+	return output.join("\n");
+}
+
 export function splitCommitMessage(message: string): {
 	readonly subject: string;
 	readonly body: string | null;
@@ -117,7 +193,7 @@ export function splitCommitMessage(message: string): {
 	const rest = normalized.slice(newlineIndex + 1).replace(/^\n+/u, "");
 	return {
 		subject: subject.length > 0 ? subject : "(no commit message)",
-		body: rest.length > 0 ? rest : null,
+		body: rest.length > 0 ? reflowCommitBody(rest) : null,
 	};
 }
 

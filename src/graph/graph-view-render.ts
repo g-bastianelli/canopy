@@ -1,25 +1,17 @@
 import { type Mount, View } from "effect/ui";
 import { Html, HtmlKeyboard } from "effect/ui/html";
-import { CommitDetailPanel } from "../commit-detail";
-import { renderCommandErrorNotice } from "../components";
-import type { GraphCommit, HeadState } from "../ipc/bindings";
-import type { WorktreeLabel } from "../worktrees";
-import { renderRefsCell } from "./graph-ref-pills";
-import { renderRowSvg } from "./graph-row-svg";
-import {
-	computeGraphColumnWidth,
-	GRAPH_ROW_HEIGHT,
-	laneColorVar,
-	laneInkVar,
-} from "./graph-svg";
+import { renderCommandErrorNotice, renderLoadingSkeleton } from "../components";
+import type { HeadState } from "../ipc/bindings";
+import { renderGraphRow, selectedRowRef } from "./graph-row-view";
+import { computeGraphColumnWidth, GRAPH_ROW_HEIGHT } from "./graph-svg";
 import { resolveSelectedCommitHash } from "./graph-selection";
 import { GraphViewMessage, type GraphViewModel } from "./graph-view-model";
 import { computeVisibleRange } from "./graph-viewport";
-import type { GraphLayoutRow } from "./lane-layout";
-import { formatCommitTimestamp, type GraphRefLabel } from "./ref-labels";
+import { CommitDetailPanel } from "../commit-detail";
+
+export { selectedRowRef };
 
 const graphViewportRef = Html.ref("GraphViewport", "div");
-export const selectedRowRef = Html.ref("SelectedGraphRow", "div");
 
 const rowNavShortcuts = HtmlKeyboard.shortcuts([
 	{
@@ -40,126 +32,15 @@ const rowNavShortcuts = HtmlKeyboard.shortcuts([
 	},
 ]);
 
-function assertNeverRowNode(value: never): never {
-	throw new Error(`Unexpected graph row node: ${JSON.stringify(value)}`);
-}
-
-function describeRowColumns(row: GraphLayoutRow<GraphCommit>) {
-	switch (row.node.kind) {
-		case "commit": {
-			return {
-				subject: row.node.commit.subject,
-				author: row.node.commit.authorName,
-				timestamp: formatCommitTimestamp(row.node.commit.authorTimestamp),
-				commitHash: row.node.commit.hash,
-			};
-		}
-		case "stash": {
-			return {
-				subject: row.node.stash.message,
-				author: "",
-				timestamp: formatCommitTimestamp(row.node.stash.timestamp),
-				commitHash: undefined,
-			};
-		}
-		case "workingCopy": {
-			return {
-				subject: `${row.node.changedFileCount} changed files`,
-				author: "",
-				timestamp: "",
-				commitHash: undefined,
-			};
-		}
-		default: {
-			return assertNeverRowNode(row.node);
-		}
-	}
-}
-
-function renderGraphRow(
-	h: Html.H<GraphViewMessage>,
-	row: GraphLayoutRow<GraphCommit>,
-	labels: ReadonlyArray<GraphRefLabel>,
-	worktrees: ReadonlyArray<WorktreeLabel>,
-	graphColumnWidth: number,
-	selectedRowId: string | null,
-	openOverflowRowId: string | null,
-	hasAnySelection: boolean,
-	openUpward: boolean,
-): View.Content<GraphViewMessage> {
-	const isSelected = row.id === selectedRowId;
-	const isOverflowOpen = row.id === openOverflowRowId;
-	const isMerge = row.parents.length > 1;
-	const isWorkingCopy = row.node.kind === "workingCopy";
-	const { subject, author, timestamp, commitHash } = describeRowColumns(row);
-	const focusable = isSelected || (!hasAnySelection && row.rowIndex === 0);
-
-	const baseRow = h.div
-		.key(row.id)
-		.class(
-			"graph-row",
-			...(isSelected ? ["graph-row-selected"] : []),
-			...(isMerge ? ["graph-row-merge"] : []),
-			...(isWorkingCopy ? ["graph-row-working-copy"] : []),
-		);
-	const rowWithRef = isSelected ? baseRow.ref(selectedRowRef) : baseRow;
-
-	return rowWithRef
-		.style({
-			top: `${row.rowIndex * GRAPH_ROW_HEIGHT}px`,
-			"--lane-color": laneColorVar(row.col),
-			"--lane-ink": laneInkVar(row.col),
-		})
-		.attrs({
-			role: "row",
-			"aria-rowindex": String(row.rowIndex + 2),
-			"aria-selected": `${isSelected}`,
-			tabindex: focusable ? "0" : "-1",
-			...(commitHash !== undefined ? { "data-commit-hash": commitHash } : {}),
-		})
-		.on("click", GraphViewMessage.ClickedRow({ rowId: row.id }))
-		.on("keydown", rowNavShortcuts, { preventDefault: true })
-		.children(
-			renderRefsCell(h, labels, worktrees, {
-				rowId: row.id,
-				openUpward,
-				isOverflowOpen,
-			}),
-			h.div
-				.class("graph-lanes-cell")
-				.style({ width: `${graphColumnWidth}px` })
-				.attrs({ role: "gridcell" })
-				.children(
-					renderRowSvg(
-						h,
-						row,
-						labels.length > 0 || worktrees.length > 0,
-						graphColumnWidth,
-					),
-				),
-			h.div
-				.class("graph-message-cell")
-				.attrs({ role: "gridcell", title: subject })
-				.children(subject),
-			h.div
-				.class("graph-author-cell")
-				.attrs({ role: "gridcell", title: author })
-				.children(author),
-			h.div
-				.class("graph-date-cell")
-				.attrs({ role: "gridcell" })
-				.children(timestamp),
-		);
-}
-
 function renderEmptyRepository(
 	h: Html.H<GraphViewMessage>,
 	repositoryName: string,
 	head: HeadState,
+	isLoading: boolean,
 ): View.Content<GraphViewMessage> {
 	const branchHint =
 		head.kind === "unborn"
-			? `Unborn branch ${head.name}. Create an initial commit to start the branch graph.`
+			? `Branch ${head.name} has no commits yet. Create an initial commit in your terminal, then refresh.`
 			: "This repository does not have any commits yet.";
 	return h.div
 		.class("graph-empty-state")
@@ -167,6 +48,13 @@ function renderEmptyRepository(
 		.children(
 			h.h2.class("graph-empty-title").children("No commits yet"),
 			h.p.class("graph-empty-copy").children(branchHint),
+			h.button
+				.attr("type", "button")
+				.class("shell-button", "shell-button-secondary")
+				.disabled(isLoading)
+				.attrs(isLoading ? { "aria-busy": "true" } : {})
+				.on("click", GraphViewMessage.RequestedReload())
+				.children(isLoading ? "Refreshing\u2026" : "Refresh"),
 		);
 }
 
@@ -178,10 +66,12 @@ export function renderGraphView(
 	viewportMount: Mount.Issued<GraphViewMessage, never, HTMLElement, number>,
 ): View.Content<GraphViewMessage> {
 	if (model.phase === "loading" && model.data === null) {
-		return h.div
-			.class("graph-loading")
-			.attrs({ role: "status", "aria-live": "polite" })
-			.children(`Loading graph for ${repositoryName}\u2026`);
+		return renderLoadingSkeleton(h, {
+			className: "graph-loading",
+			labelClassName: "graph-loading-label",
+			statusText: `Loading graph for ${repositoryName}\u2026`,
+			barWidths: [64, 52, 74, 48, 68, 58],
+		});
 	}
 
 	if (model.phase === "error" && model.snapshotError !== null) {
@@ -203,7 +93,12 @@ export function renderGraphView(
 	}
 
 	if (data.rows.length === 0) {
-		return renderEmptyRepository(h, repositoryName, data.head);
+		return renderEmptyRepository(
+			h,
+			repositoryName,
+			data.head,
+			model.phase === "loading",
+		);
 	}
 
 	const graphColumnWidth = computeGraphColumnWidth(data.maxLanes);
@@ -237,8 +132,10 @@ export function renderGraphView(
 					.ref(graphViewportRef)
 					.class("graph-scroll")
 					.attrs({
+						role: "presentation",
 						tabindex: renderedHasTabStop ? undefined : "0",
 					})
+					.on("click", GraphViewMessage.ClosedOverflow())
 					.on("scroll", ({ top }) => GraphViewMessage.Scrolled({ top }))
 					.on("keydown", rowNavShortcuts, { preventDefault: true })
 					.onMount(viewportMount)
@@ -271,6 +168,7 @@ export function renderGraphView(
 							),
 						h.div
 							.class("graph-canvas")
+							.attrs({ role: "rowgroup" })
 							.style({ height: `${range.totalHeight}px` })
 							.children(
 								visibleRows.map((row) => {
@@ -296,7 +194,7 @@ export function renderGraphView(
 										worktrees,
 										graphColumnWidth,
 										model.selectedRowId,
-										model.openOverflowRowId,
+										model.hoverOverflowRowId ?? model.openOverflowRowId,
 										hasAnySelection,
 										openUpward,
 									);

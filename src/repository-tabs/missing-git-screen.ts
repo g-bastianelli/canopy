@@ -67,7 +67,11 @@ export function renderMissingGitScreen<Msg>(h: Html.H<Msg>): View.Content<Msg> {
 						h.p
 							.class("missing-git-copy")
 							.children(
-								"Canopy runs git through your installed git CLI, and no working git executable answered `git --version` at startup.",
+								"Canopy runs git through your installed git CLI, and no working git executable answered ",
+								h.code
+									.class("missing-git-inline-code")
+									.children("git --version"),
+								" at startup.",
 							),
 						h.div
 							.class("missing-git-steps")

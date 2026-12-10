@@ -1,7 +1,8 @@
-import { Effect, Layer, Schema } from "effect";
+import { Layer, Schema } from "effect";
 import { Command, Component, Mount, UiSchema } from "effect/ui";
-import { Html, HtmlCommand } from "effect/ui/html";
+import { Html, HtmlCommand, HtmlSubscription } from "effect/ui/html";
 import { WorktreeActivation } from "../worktrees";
+import { LoadGraphSnapshot, LoadNextHistoryPage } from "./graph-commands";
 import { GraphIpc } from "./graph-ipc";
 import {
 	resolveCommitHashSelection,
@@ -15,83 +16,12 @@ import {
 	GraphViewMessage,
 	GraphViewModel,
 	needsNextPage,
+	pruneVisibleOverflow,
 } from "./graph-view-model";
 import { renderGraphView, selectedRowRef } from "./graph-view-render";
 import { ObserveViewportHeight } from "./graph-viewport-mount";
 
-export { ObserveViewportHeight };
-
-export class LoadGraphSnapshot extends Command.Service<LoadGraphSnapshot>()(
-	"graph/LoadGraphSnapshot",
-	{
-		args: {
-			repositoryId: Schema.String,
-			generation: Schema.Finite,
-		},
-		success: GraphViewMessage,
-	},
-) {
-	static readonly layer = this.toLayer(
-		Effect.gen(function* () {
-			const ipc = yield* GraphIpc;
-			return (args: {
-				readonly repositoryId: string;
-				readonly generation: number;
-			}) =>
-				ipc.getGraphSnapshot(args.repositoryId).pipe(
-					Effect.match({
-						onSuccess: (snapshot) =>
-							GraphViewMessage.SucceededLoadSnapshot({
-								snapshot,
-								generation: args.generation,
-							}),
-						onFailure: (error) =>
-							GraphViewMessage.FailedLoadSnapshot({
-								error,
-								generation: args.generation,
-							}),
-					}),
-				);
-		}),
-	);
-}
-
-export class LoadNextHistoryPage extends Command.Service<LoadNextHistoryPage>()(
-	"graph/LoadNextHistoryPage",
-	{
-		args: {
-			repositoryId: Schema.String,
-			offset: Schema.Finite,
-			generation: Schema.Finite,
-		},
-		success: GraphViewMessage,
-	},
-) {
-	static readonly layer = this.toLayer(
-		Effect.gen(function* () {
-			const ipc = yield* GraphIpc;
-			return (args: {
-				readonly repositoryId: string;
-				readonly offset: number;
-				readonly generation: number;
-			}) =>
-				ipc.getGraphHistoryPage(args.repositoryId, args.offset).pipe(
-					Effect.match({
-						onSuccess: (page) =>
-							GraphViewMessage.SucceededLoadNextPage({
-								page,
-								generation: args.generation,
-							}),
-						onFailure: (error) =>
-							GraphViewMessage.FailedLoadNextPage({
-								error,
-								generation: args.generation,
-							}),
-					}),
-				);
-		}),
-	);
-}
+export { LoadGraphSnapshot, LoadNextHistoryPage, ObserveViewportHeight };
 
 function planNextPage(repositoryId: string, nextModel: GraphViewModel) {
 	const offset = needsNextPage(nextModel);
@@ -124,6 +54,8 @@ function applyRowSelection(
 		...model,
 		selectedRowId: selection.rowId,
 		openOverflowRowId: null,
+		hoverOverflowRowId: null,
+		suppressedHoverOverflowRowId: null,
 		scrollTop: selection.scrollTop,
 		keyboardScrollRevision: scrollChanged
 			? model.keyboardScrollRevision + 1
@@ -170,6 +102,9 @@ export const GraphViewNoDeps = Html.component({
 	},
 	update: {
 		RequestedReload: ($) => {
+			if ($.model.phase === "loading") {
+				return $.model;
+			}
 			const generation = $.model.requestGeneration + 1;
 			return $.evolve({
 				phase: "loading",
@@ -178,6 +113,8 @@ export const GraphViewNoDeps = Html.component({
 				nextPageError: null,
 				blockedNextPageOffset: null,
 				openOverflowRowId: null,
+				hoverOverflowRowId: null,
+				suppressedHoverOverflowRowId: null,
 				requestGeneration: generation,
 			}).run(
 				LoadGraphSnapshot.make({
@@ -201,28 +138,31 @@ export const GraphViewNoDeps = Html.component({
 		FailedLoadSnapshot: ($, { error, generation }) =>
 			applySnapshotFailure($.model, error, generation),
 		Scrolled: ($, { top }) => {
-			const planned = planNextPage($.props.repositoryId, {
-				...$.model,
-				scrollTop: Math.max(0, top),
-			});
+			const planned = planNextPage(
+				$.props.repositoryId,
+				pruneVisibleOverflow({ ...$.model, scrollTop: Math.max(0, top) }),
+			);
 			return planned.command !== null
 				? $.set(planned.model).run(planned.command)
 				: planned.model;
 		},
 		ResizedViewport: ($, { height }) => {
-			if (height <= 0 || height === $.model.viewportHeight) {
-				return $.model;
-			}
-			const planned = planNextPage($.props.repositoryId, {
-				...$.model,
-				viewportHeight: height,
-			});
+			if (height <= 0 || height === $.model.viewportHeight) return $.model;
+			const planned = planNextPage(
+				$.props.repositoryId,
+				pruneVisibleOverflow({ ...$.model, viewportHeight: height }),
+			);
 			return planned.command !== null
 				? $.set(planned.model).run(planned.command)
 				: planned.model;
 		},
 		ClickedRow: ($, { rowId }) =>
-			$.evolve({ selectedRowId: rowId, openOverflowRowId: null }),
+			$.evolve({
+				selectedRowId: rowId,
+				openOverflowRowId: null,
+				hoverOverflowRowId: null,
+				suppressedHoverOverflowRowId: null,
+			}),
 		ClearedSelection: ($) => $.evolve({ selectedRowId: null }),
 		SelectedParentCommit: ($, { hash }) => {
 			if ($.model.data === null) {
@@ -247,17 +187,58 @@ export const GraphViewNoDeps = Html.component({
 				: $.set(applied.model).run(applied.focusCmd);
 		},
 		ClickedWorktree: ($, { worktree }) =>
-			$.evolve({ openOverflowRowId: null }).emit(
+			$.evolve({
+				openOverflowRowId: null,
+				hoverOverflowRowId: null,
+				suppressedHoverOverflowRowId: null,
+			}).emit(
 				GraphViewEvents.WorktreeActivated({
 					repositoryId: $.props.repositoryId,
 					worktree,
 				}),
 			),
-		ToggledOverflow: ($, { rowId }) =>
+		ToggledOverflow: ($, { rowId }) => {
+			if ($.model.openOverflowRowId === rowId) {
+				return $.evolve({
+					openOverflowRowId: null,
+					hoverOverflowRowId: null,
+					suppressedHoverOverflowRowId:
+						$.model.hoverOverflowRowId === rowId ? rowId : null,
+				});
+			}
+			return $.evolve({
+				openOverflowRowId: rowId,
+				hoverOverflowRowId: $.model.hoverOverflowRowId === rowId ? rowId : null,
+				suppressedHoverOverflowRowId: null,
+			});
+		},
+		EnteredOverflow: ($, { rowId }) =>
+			$.model.suppressedHoverOverflowRowId === rowId
+				? $.model
+				: $.evolve({
+						hoverOverflowRowId: rowId,
+						...($.model.openOverflowRowId !== null &&
+						$.model.openOverflowRowId !== rowId
+							? { openOverflowRowId: null }
+							: {}),
+					}),
+		LeftOverflow: ($, { rowId }) =>
 			$.evolve({
-				openOverflowRowId: $.model.openOverflowRowId === rowId ? null : rowId,
+				hoverOverflowRowId:
+					$.model.hoverOverflowRowId === rowId
+						? null
+						: $.model.hoverOverflowRowId,
+				suppressedHoverOverflowRowId:
+					$.model.suppressedHoverOverflowRowId === rowId
+						? null
+						: $.model.suppressedHoverOverflowRowId,
 			}),
-		ClosedOverflow: ($) => $.evolve({ openOverflowRowId: null }),
+		ClosedOverflow: ($) =>
+			$.evolve({
+				openOverflowRowId: null,
+				hoverOverflowRowId: null,
+				suppressedHoverOverflowRowId: $.model.hoverOverflowRowId,
+			}),
 		PressedRowNav: ($, { direction }) => {
 			if ($.model.data === null) {
 				return $.model;
@@ -327,6 +308,21 @@ export const GraphViewNoDeps = Html.component({
 			);
 		},
 		DismissedNextPageError: ($) => $.evolve({ nextPageError: null }),
+	},
+	subscriptions: ({ model }) => {
+		const hasVisibleOverflow =
+			model.openOverflowRowId !== null || model.hoverOverflowRowId !== null;
+		return [
+			(hasVisibleOverflow || model.selectedRowId !== null) &&
+				HtmlSubscription.shortcuts([
+					{
+						key: "Escape",
+						message: hasVisibleOverflow
+							? GraphViewMessage.ClosedOverflow()
+							: GraphViewMessage.ClearedSelection(),
+					},
+				]),
+		];
 	},
 	view: (h, model) =>
 		renderGraphView(

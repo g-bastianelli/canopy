@@ -274,3 +274,20 @@ export function formatCommitTimestamp(timestampSeconds: number): string {
 	const minutes = padTwoDigits(date.getMinutes());
 	return `${day}/${month}/${year} ${hours}:${minutes}`;
 }
+
+export function formatCommitTimestampFull(timestampSeconds: number): string {
+	if (!Number.isFinite(timestampSeconds)) {
+		return "";
+	}
+	const date = new Date(timestampSeconds * 1000);
+	if (Number.isNaN(date.getTime())) {
+		return "";
+	}
+	const year = date.getFullYear();
+	const month = padTwoDigits(date.getMonth() + 1);
+	const day = padTwoDigits(date.getDate());
+	const hours = padTwoDigits(date.getHours());
+	const minutes = padTwoDigits(date.getMinutes());
+	const seconds = padTwoDigits(date.getSeconds());
+	return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
+}

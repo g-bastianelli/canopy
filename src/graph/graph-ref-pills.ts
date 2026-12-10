@@ -104,6 +104,19 @@ function describeLabelTitle(label: GraphRefLabel): string {
 	}
 }
 
+function renderPillName<Msg>(h: Html.H<Msg>, name: string) {
+	const slashIndex = name.lastIndexOf("/");
+	if (slashIndex <= 0 || slashIndex >= name.length - 1) {
+		return h.span.class("ref-pill-text").children(name);
+	}
+	return h.span
+		.class("ref-pill-text")
+		.children(
+			h.span.class("ref-pill-prefix").children(name.slice(0, slashIndex)),
+			h.span.class("ref-pill-leaf").children(name.slice(slashIndex)),
+		);
+}
+
 function renderRefPill(
 	h: Html.H<GraphViewMessage>,
 	label: GraphRefLabel,
@@ -121,7 +134,7 @@ function renderRefPill(
 				})
 				.children(
 					label.hasRemote ? cloudIcon(h) : View.text(""),
-					h.span.class("ref-pill-text").children(label.name),
+					renderPillName(h, label.name),
 				);
 		}
 		case "detachedHead": {
@@ -129,10 +142,7 @@ function renderRefPill(
 				.key(label.key)
 				.class("ref-pill", "ref-pill-detached")
 				.attrs({ title, "data-ref-kind": "detached-head" })
-				.children(
-					detachedHeadIcon(h),
-					h.span.class("ref-pill-text").children(label.name),
-				);
+				.children(detachedHeadIcon(h), renderPillName(h, label.name));
 		}
 		case "localBranch": {
 			return h.span
@@ -145,7 +155,7 @@ function renderRefPill(
 				})
 				.children(
 					label.hasRemote ? cloudIcon(h) : View.text(""),
-					h.span.class("ref-pill-text").children(label.name),
+					renderPillName(h, label.name),
 				);
 		}
 		case "remoteBranch": {
@@ -153,20 +163,14 @@ function renderRefPill(
 				.key(label.key)
 				.class("ref-pill", "ref-pill-remote")
 				.attrs({ title, "data-ref-kind": "remote" })
-				.children(
-					cloudIcon(h),
-					h.span.class("ref-pill-text").children(label.name),
-				);
+				.children(cloudIcon(h), renderPillName(h, label.name));
 		}
 		case "tag": {
 			return h.span
 				.key(label.key)
 				.class("ref-pill", "ref-pill-tag")
 				.attrs({ title, "data-ref-kind": "tag" })
-				.children(
-					tagIcon(h),
-					h.span.class("ref-pill-text").children(label.name),
-				);
+				.children(tagIcon(h), renderPillName(h, label.name));
 		}
 		default: {
 			return assertNeverLabel(label);
@@ -219,8 +223,13 @@ export function renderRefsCell(
 							...(options.openUpward ? ["ref-overflow-up"] : []),
 							...(options.isOverflowOpen ? ["ref-overflow-open"] : []),
 						)
-						.on("keydown", ({ key }) =>
-							key === "Escape" ? GraphViewMessage.ClosedOverflow() : undefined,
+						.on(
+							"pointerenter",
+							GraphViewMessage.EnteredOverflow({ rowId: options.rowId }),
+						)
+						.on(
+							"pointerleave",
+							GraphViewMessage.LeftOverflow({ rowId: options.rowId }),
 						)
 						.children(
 							h.button
@@ -234,11 +243,12 @@ export function renderRefsCell(
 									"click",
 									GraphViewMessage.ToggledOverflow({ rowId: options.rowId }),
 								)
+								.on("keydown", () => undefined)
 								.children(`+${overflowCount}`),
 							h.div.class("ref-overflow-popover").children(
 								h.div
 									.class("ref-overflow-list")
-									.attrs({ role: "tooltip" })
+									.attrs({ role: "group", "aria-label": "Additional refs" })
 									.children(
 										overflow.map((item) => renderRefPill(h, item)),
 										overflowWorktrees.map((item) =>
