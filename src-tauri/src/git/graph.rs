@@ -1391,6 +1391,7 @@ mod tests {
                 ("GIT_CONFIG_GLOBAL", &global_cfg),
                 ("GIT_CONFIG_NOSYSTEM", Path::new("1")),
                 ("GIT_TEST_ASSUME_DIFFERENT_OWNER", Path::new("1")),
+                ("LC_ALL", Path::new("fr_FR.UTF-8")),
             ],
         );
 
@@ -1675,6 +1676,37 @@ mod tests {
             err.output.contains("trusted-broken.cfg"),
             "unexpected error: {err:?}"
         );
+    }
+
+    #[test]
+    fn missing_primary_head_keeps_linked_graph_readable() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let checkout_dir = temp.path().join("checkout");
+        let meta_dir = temp.path().join("meta.git");
+        fs::create_dir_all(&checkout_dir).expect("create checkout dir");
+        git_run(
+            &runner,
+            &checkout_dir,
+            [
+                "init",
+                "-b",
+                "main",
+                "--separate-git-dir",
+                &meta_dir.to_string_lossy(),
+            ],
+        );
+        let c1 = commit_file(&runner, &checkout_dir, "a.txt", "1\n", "c1");
+        let linked_dir = temp.path().join("linked");
+        add_detached_worktree(&runner, &checkout_dir, &linked_dir, &c1);
+
+        fs::rename(meta_dir.join("HEAD"), meta_dir.join("HEAD.saved"))
+            .expect("remove primary HEAD");
+
+        let snapshot = read_graph_snapshot(&runner, &linked_dir, None)
+            .expect("missing primary HEAD must keep linked graph readable");
+        assert_eq!(snapshot.history.commits.len(), 1);
+        assert_eq!(snapshot.worktrees[0].path, None);
     }
 
     #[test]

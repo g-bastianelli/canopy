@@ -235,18 +235,20 @@ fn read_configured_primary_worktree(
     }
 
     // Fallback when `common_dir` discovery is skipped (for example under
-    // checkout-scoped `safe.directory`) or when `GIT_CONFIG` hides `local`
-    // scope: query shared config files in `common_dir`'s primary context
-    // (`--git-dir` + `--work-tree`), reading `extensions.worktreeConfig` with
-    // `--no-includes` just as Git does. Preserve config errors when Git trusts
-    // `common_dir`, while leaving the primary path unresolved if `common_dir`
-    // itself is rejected by ownership checks so a linked checkout stays usable.
+    // checkout-scoped `safe.directory` or missing primary `HEAD`) or when
+    // `GIT_CONFIG` hides `local` scope: query shared config files in
+    // `common_dir`'s primary context (`--git-dir` + `--work-tree`), reading
+    // `extensions.worktreeConfig` with `--no-includes` just as Git does.
+    // If `GIT_CONFIG` is not hiding `local` scope, Stage 1 already checked
+    // discoverable `common_dir` configs, so any failure here came from an
+    // undiscoverable `common_dir` and must leave the linked checkout usable.
     let shared_config = common_dir.join("config");
     if !shared_config.is_file() {
         return Ok(None);
     }
 
-    let common_dir_trusted = is_common_dir_trusted(runner, repo_path, common_dir)?;
+    let strict_config_errors =
+        !has_local_repo_scope(runner, repo_path)? && common_dir.join("HEAD").is_file();
     let worktree_config_enabled = match probe_config_value_with_trust(
         runner,
         repo_path,
@@ -264,7 +266,7 @@ fn read_configured_primary_worktree(
             OsStr::new("--get"),
             OsStr::new("extensions.worktreeConfig"),
         ],
-        common_dir_trusted,
+        strict_config_errors,
     )? {
         TrustedConfigProbe::Value(value) => value == b"true",
         TrustedConfigProbe::Missing => false,
@@ -290,7 +292,7 @@ fn read_configured_primary_worktree(
                     OsStr::new("--get"),
                     OsStr::new("core.worktree"),
                 ],
-                common_dir_trusted,
+                strict_config_errors,
             )? {
                 TrustedConfigProbe::Value(value) => return Ok(Some(value)),
                 TrustedConfigProbe::Missing => {}
@@ -315,7 +317,7 @@ fn read_configured_primary_worktree(
             OsStr::new("--get"),
             OsStr::new("core.worktree"),
         ],
-        common_dir_trusted,
+        strict_config_errors,
     )? {
         TrustedConfigProbe::Value(value) => Ok(Some(value)),
         TrustedConfigProbe::Missing | TrustedConfigProbe::UntrustedFailure => Ok(None),
@@ -332,7 +334,7 @@ fn probe_config_value_with_trust<I, S>(
     runner: &ProcessRunner,
     repo_path: &Path,
     args: I,
-    common_dir_trusted: bool,
+    strict_config_errors: bool,
 ) -> Result<TrustedConfigProbe, CommandError>
 where
     I: IntoIterator<Item = S>,
@@ -342,7 +344,7 @@ where
         ConfigProbe::Value(value) => Ok(TrustedConfigProbe::Value(value)),
         ConfigProbe::Missing => Ok(TrustedConfigProbe::Missing),
         ConfigProbe::Failed(err) => {
-            if common_dir_trusted {
+            if strict_config_errors {
                 Err(err)
             } else {
                 Ok(TrustedConfigProbe::UntrustedFailure)
@@ -357,35 +359,24 @@ enum ConfigProbe {
     Failed(CommandError),
 }
 
-fn is_common_dir_trusted(
-    runner: &ProcessRunner,
-    repo_path: &Path,
-    common_dir: &Path,
-) -> Result<bool, CommandError> {
+fn has_local_repo_scope(runner: &ProcessRunner, repo_path: &Path) -> Result<bool, CommandError> {
+    // `repo_path` already passed discovery in `worktree list`; if `git config`
+    // omits `local` here, `GIT_CONFIG` is overriding repository config lookup.
     let output = runner.run_git_output(
         repo_path,
         GitRunMode::Read,
         [
-            OsStr::new("-C"),
-            common_dir.as_os_str(),
-            OsStr::new("--work-tree"),
-            common_dir.as_os_str(),
-            OsStr::new("-c"),
-            OsStr::new("safe.bareRepository=all"),
-            OsStr::new("rev-parse"),
-            OsStr::new("--git-dir"),
+            OsStr::new("config"),
+            OsStr::new("--show-scope"),
+            OsStr::new("--null"),
+            OsStr::new("--get-all"),
+            OsStr::new("core.repositoryformatversion"),
         ],
     )?;
     if output.success {
-        let trimmed = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
-        let resolved = join_and_canonicalize(common_dir, Path::new(OsStr::from_bytes(trimmed)));
-        return Ok(resolved == common_dir);
+        return Ok(parse_scoped_config_last_value(&output.stdout).is_some());
     }
-    if output
-        .stderr
-        .windows(b"dubious ownership".len())
-        .any(|window| window.eq_ignore_ascii_case(b"dubious ownership"))
-    {
+    if output.exit_code == Some(1) {
         return Ok(false);
     }
     Err(CommandError::from_git_failure(
