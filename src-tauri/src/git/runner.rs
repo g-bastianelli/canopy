@@ -225,13 +225,6 @@ impl ProcessRunner {
     }
 
     /// Runs `paradev` non-interactively with an argument array in `cwd`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "foundation runner used by slice 1 worktree integration (NOT-989)"
-        )
-    )]
     pub(crate) fn run_paradev<I, S>(
         &self,
         cwd: &Path,

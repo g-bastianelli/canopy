@@ -14,7 +14,7 @@ function isFailureClass(value: unknown): value is FailureClass {
 	);
 }
 
-function isCommandError(value: unknown): value is CommandError {
+export function isCommandError(value: unknown): value is CommandError {
 	return (
 		isRecord(value) &&
 		typeof value["message"] === "string" &&

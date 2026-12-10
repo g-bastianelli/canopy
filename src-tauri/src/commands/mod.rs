@@ -2,6 +2,7 @@ pub mod environment;
 pub mod graph;
 pub mod repositories;
 pub mod tabs;
+pub mod worktrees;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};

@@ -3,6 +3,7 @@ import { Html, HtmlKeyboard } from "effect/ui/html";
 import { renderCommandErrorNotice } from "../components";
 import { GraphView } from "../graph";
 import type { TabEntry } from "../ipc/bindings";
+import { renderWorktreeNotice } from "../worktrees";
 import {
 	brandLockup,
 	renderMissingGitScreen,
@@ -283,6 +284,13 @@ function renderWorkspace(
 						repositoryId: activeTab.repository.id,
 						repositoryName: activeTab.repository.name,
 					},
+					onEmit: {
+						WorktreeActivated: ({ repositoryId, worktree }) =>
+							RepositoryShellMessage.ActivatedWorktree({
+								repositoryId,
+								worktree,
+							}),
+					},
 				}),
 			),
 	);
@@ -313,6 +321,13 @@ export function renderRepositoryShell(
 					error: model.shellError.error,
 					onDismiss: RepositoryShellMessage.ClickedDismissError(),
 				})
+			: View.text(""),
+		model.worktreeNotice !== null
+			? renderWorktreeNotice(
+					h,
+					model.worktreeNotice,
+					RepositoryShellMessage.ClickedDismissWorktreeNotice(),
+				)
 			: View.text(""),
 		activeGate.busy
 			? h.div

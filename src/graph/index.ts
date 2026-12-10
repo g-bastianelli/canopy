@@ -3,4 +3,4 @@ export {
 	markOpenRepositoryStart,
 	pairOpenedRepository,
 } from "./graph-timing";
-export { GraphView } from "./graph-view";
+export { GraphView, GraphViewEvents } from "./graph-view";

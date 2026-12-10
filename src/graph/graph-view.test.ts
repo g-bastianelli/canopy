@@ -8,8 +8,10 @@ import type {
 	GraphCommit,
 	GraphSnapshot,
 	HistoryPage,
+	WorktreeInfo,
 } from "../ipc/bindings";
 import {
+	GraphViewEvents,
 	GraphViewNoDeps,
 	LoadGraphSnapshot,
 	LoadNextHistoryPage,
@@ -51,6 +53,7 @@ function makeSnapshot(
 	options: {
 		readonly hasMore?: boolean;
 		readonly nextOffset?: number | null;
+		readonly worktrees?: ReadonlyArray<WorktreeInfo>;
 	} = {},
 ): GraphSnapshot {
 	const headHash = commits[0]?.hash ?? "";
@@ -88,7 +91,7 @@ function makeSnapshot(
 			remoteBranches: [],
 			tags: [],
 		},
-		worktrees: [],
+		worktrees: [...(options.worktrees ?? [])],
 		history: {
 			commits: [...commits],
 			offset: 0,
@@ -611,6 +614,177 @@ describe("GraphView HtmlScene", () => {
 					)
 					.expect(HtmlLocator.role("heading", { name: "No commits yet" }))
 					.toExist();
+			}),
+	);
+
+	it.effect(
+		"renders branch, detached, missing, and overflow worktree labels and emits WorktreeActivated on click (AC-051, AC-054)",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(3, 0);
+				const snapshot = makeSnapshot(commits, {
+					worktrees: [
+						{
+							path: "/repos/canopy",
+							name: "canopy",
+							head: commits[0]!.hash,
+							branch: "main",
+							branchRef: "refs/heads/main",
+							isDetached: false,
+							isBare: false,
+							isLocked: false,
+							lockReason: null,
+							isMissing: false,
+							missingReason: null,
+							isCurrent: true,
+						},
+						{
+							path: "/repos/wt-feature",
+							name: "wt-feature",
+							head: commits[0]!.hash,
+							branch: "feat/ui",
+							branchRef: "refs/heads/feat/ui",
+							isDetached: false,
+							isBare: false,
+							isLocked: false,
+							lockReason: null,
+							isMissing: false,
+							missingReason: null,
+							isCurrent: false,
+						},
+						{
+							path: "/repos/wt-second",
+							name: "wt-second",
+							head: commits[0]!.hash,
+							branch: "feat/second",
+							branchRef: "refs/heads/feat/second",
+							isDetached: false,
+							isBare: false,
+							isLocked: false,
+							lockReason: null,
+							isMissing: false,
+							missingReason: null,
+							isCurrent: false,
+						},
+						{
+							path: "/repos/wt-detached",
+							name: "wt-detached",
+							head: commits[1]!.hash,
+							branch: null,
+							branchRef: null,
+							isDetached: true,
+							isBare: false,
+							isLocked: false,
+							lockReason: null,
+							isMissing: false,
+							missingReason: null,
+							isCurrent: false,
+						},
+						{
+							path: "/repos/wt-gone",
+							name: "wt-gone",
+							head: commits[2]!.hash,
+							branch: "feat/gone",
+							branchRef: "refs/heads/feat/gone",
+							isDetached: false,
+							isBare: false,
+							isLocked: false,
+							lockReason: null,
+							isMissing: true,
+							missingReason: "gitdir file points to non-existent location",
+							isCurrent: false,
+						},
+					],
+				});
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-wt",
+					repositoryName: "canopy",
+				});
+
+				scene
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-wt",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot,
+							generation: 1,
+						}),
+					)
+					.expectNone()
+					.mounted(ObserveViewportHeight, 600)
+					.expect(
+						HtmlLocator.role("button", {
+							name: "Worktree: wt-feature on feat/ui (/repos/wt-feature)",
+						}),
+					)
+					.toExist()
+					.expect(
+						HtmlLocator.role("button", {
+							name: "Detached worktree: wt-detached (/repos/wt-detached)",
+						}),
+					)
+					.toExist()
+					.expect(
+						HtmlLocator.role("button", {
+							name: "Missing worktree: wt-gone (/repos/wt-gone)",
+						}),
+					)
+					.toHaveAttribute("data-worktree-missing", "true")
+					.expect(Locator.attr("aria-label", "1 more refs"))
+					.toHaveAttribute("aria-expanded", "false")
+					.click(HtmlLocator.role("button", { name: "1 more refs" }))
+					.expectNone()
+					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
+					.toHaveAttribute("aria-expanded", "true")
+					.keydown(
+						HtmlLocator.role("button", { name: "1 more refs" }),
+						"Escape",
+					)
+					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
+					.toHaveAttribute("aria-expanded", "false")
+					.click(HtmlLocator.role("button", { name: "1 more refs" }))
+					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
+					.toHaveAttribute("aria-expanded", "true")
+					.click(
+						HtmlLocator.role("button", {
+							name: "Worktree: wt-second on feat/second (/repos/wt-second)",
+						}),
+					)
+					.emitted(
+						GraphViewEvents.WorktreeActivated({
+							repositoryId: "repo-wt",
+							worktree: {
+								name: "wt-second",
+								path: "/repos/wt-second",
+								isMissing: false,
+								missingReason: null,
+							},
+						}),
+					)
+					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
+					.toHaveAttribute("aria-expanded", "false")
+					.click(
+						HtmlLocator.role("button", {
+							name: "Detached worktree: wt-detached (/repos/wt-detached)",
+						}),
+					)
+					.emitted(
+						GraphViewEvents.WorktreeActivated({
+							repositoryId: "repo-wt",
+							worktree: {
+								name: "wt-detached",
+								path: "/repos/wt-detached",
+								isMissing: false,
+								missingReason: null,
+							},
+						}),
+					);
 			}),
 	);
 });

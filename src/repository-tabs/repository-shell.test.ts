@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import { HtmlCommand } from "effect/ui/html";
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Locator, Story } from "effect/ui/testing";
+import { GraphView, GraphViewEvents } from "../graph";
 import type {
 	CommandError,
 	ExecutablesInfo,
@@ -14,6 +15,7 @@ import {
 	CloseRepositoryTab,
 	LoadEnvironment,
 	OpenRepositoryTab,
+	OpenWorktree,
 	PickRepositoryFolder,
 	RepositoryShellNoDeps,
 	RestoreTabs,
@@ -1692,6 +1694,353 @@ describe("RepositoryShell Scene", () => {
 				expect(JSON.stringify(scene.view)).toContain(
 					'"key":"repo-2","props":{"repositoryId":"repo-2","repositoryName":"notom-platform"}',
 				);
+			}),
+	);
+
+	it.effect(
+		"opens matching worktree in Paradev without altering tabs (AC-052)",
+		() =>
+			Effect.gen(function* () {
+				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: twoTabsSnapshot,
+						}),
+					)
+					.childEmit(
+						GraphView,
+						"repo-1",
+						GraphViewEvents.WorktreeActivated({
+							repositoryId: "repo-1",
+							worktree: {
+								name: "wt-paradev",
+								path: "/repos/wt-paradev",
+								isMissing: false,
+								missingReason: null,
+							},
+						}),
+					)
+					.expectExact(
+						OpenWorktree.make({
+							repositoryId: "repo-1",
+							worktreePath: "/repos/wt-paradev",
+							activationRevision: 1,
+						}),
+					)
+					.resolve(
+						OpenWorktree,
+						RepositoryShellMessage.SucceededOpenWorktree({
+							worktreePath: "/repos/wt-paradev",
+							activationRevision: 1,
+							result: {
+								kind: "openedInParadev",
+								workspace: {
+									id: "ws-paradev",
+									worktreePath: "/repos/wt-paradev",
+									branch: "feat/wt",
+									url: "paradev://v2-workspace/ws-paradev",
+								},
+							},
+						}),
+					)
+					.expectNone()
+					.expect(HtmlLocator.role("tab", { name: "canopy" }))
+					.toHaveAttribute("aria-selected", "true")
+					.expect(HtmlLocator.role("alert"))
+					.toBeAbsent();
+			}),
+	);
+
+	it.effect(
+		"opens or focuses a Canopy tab and shows Paradev errors on fallback (AC-053)",
+		() =>
+			Effect.gen(function* () {
+				const paradevError: CommandError = {
+					message: "paradev workspace daemon offline",
+					output: "paradev workspace daemon offline",
+					command: "paradev ws list --local --json",
+					exitCode: 1,
+					failureClass: { kind: "Other" },
+				};
+				const worktreeTab: TabEntry = {
+					status: "open",
+					id: "tab-wt",
+					repository: { id: "repo-wt", name: "wt-fallback" },
+				};
+				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: twoTabsSnapshot,
+						}),
+					)
+					.childEmit(
+						GraphView,
+						"repo-1",
+						GraphViewEvents.WorktreeActivated({
+							repositoryId: "repo-1",
+							worktree: {
+								name: "wt-fallback",
+								path: "/repos/wt-fallback",
+								isMissing: false,
+								missingReason: null,
+							},
+						}),
+					)
+					.expectExact(
+						OpenWorktree.make({
+							repositoryId: "repo-1",
+							worktreePath: "/repos/wt-fallback",
+							activationRevision: 1,
+						}),
+					)
+					.resolve(
+						OpenWorktree,
+						RepositoryShellMessage.SucceededOpenWorktree({
+							worktreePath: "/repos/wt-fallback",
+							activationRevision: 1,
+							result: {
+								kind: "openedInCanopyTab",
+								snapshot: {
+									tabs: [tabOne, tabTwo, worktreeTab],
+									activeTabId: "tab-wt",
+									revision: 3,
+								},
+								paradevError,
+							},
+						}),
+					)
+					.expectNone()
+					.expect(HtmlLocator.role("tab", { name: "wt-fallback" }))
+					.toHaveAttribute("aria-selected", "true")
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/paradev workspace daemon offline/u)
+					.click(HtmlLocator.role("button", { name: "Dismiss" }))
+					.expect(HtmlLocator.role("alert"))
+					.toBeAbsent();
+			}),
+	);
+
+	it.effect(
+		"handles backend missing worktree result without changing tabs (AC-054)",
+		() =>
+			Effect.gen(function* () {
+				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: twoTabsSnapshot,
+						}),
+					)
+					.childEmit(
+						GraphView,
+						"repo-1",
+						GraphViewEvents.WorktreeActivated({
+							repositoryId: "repo-1",
+							worktree: {
+								name: "wt-deleted-late",
+								path: "/repos/wt-deleted-late",
+								isMissing: false,
+								missingReason: null,
+							},
+						}),
+					)
+					.expectExact(
+						OpenWorktree.make({
+							repositoryId: "repo-1",
+							worktreePath: "/repos/wt-deleted-late",
+							activationRevision: 1,
+						}),
+					)
+					.resolve(
+						OpenWorktree,
+						RepositoryShellMessage.SucceededOpenWorktree({
+							worktreePath: "/repos/wt-deleted-late",
+							activationRevision: 1,
+							result: {
+								kind: "missing",
+								name: "wt-deleted-late",
+								path: "/repos/wt-deleted-late",
+								reason: "Worktree folder no longer exists on disk.",
+							},
+						}),
+					)
+					.expectNone()
+					.expect(HtmlLocator.role("status"))
+					.toHaveText(/The worktree folder "wt-deleted-late" no longer exists/u)
+					.expect(HtmlLocator.role("tab", { name: "canopy" }))
+					.toHaveAttribute("aria-selected", "true");
+			}),
+	);
+
+	it.effect(
+		"explains missing worktrees without calling backend or opening a tab (AC-054)",
+		() =>
+			Effect.gen(function* () {
+				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: twoTabsSnapshot,
+						}),
+					)
+					.childEmit(
+						GraphView,
+						"repo-1",
+						GraphViewEvents.WorktreeActivated({
+							repositoryId: "repo-1",
+							worktree: {
+								name: "wt-gone",
+								path: "/repos/wt-gone",
+								isMissing: true,
+								missingReason: "gitdir file points to non-existent location",
+							},
+						}),
+					)
+					.expectNone()
+					.expect(HtmlLocator.role("status"))
+					.toHaveText(/The worktree folder "wt-gone" no longer exists/u)
+					.expect(HtmlLocator.role("tab", { name: "canopy" }))
+					.toHaveAttribute("aria-selected", "true")
+					.click(HtmlLocator.role("button", { name: "Dismiss" }))
+					.expect(HtmlLocator.role("status"))
+					.toBeAbsent();
+			}),
+	);
+
+	it.effect(
+		"preserves a newer missing-worktree notice when an earlier worktree open completes",
+		() =>
+			Effect.gen(function* () {
+				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: twoTabsSnapshot,
+						}),
+					)
+					.childEmit(
+						GraphView,
+						"repo-1",
+						GraphViewEvents.WorktreeActivated({
+							repositoryId: "repo-1",
+							worktree: {
+								name: "wt-slow",
+								path: "/repos/wt-slow",
+								isMissing: false,
+								missingReason: null,
+							},
+						}),
+					)
+					.expectExact(
+						OpenWorktree.make({
+							repositoryId: "repo-1",
+							worktreePath: "/repos/wt-slow",
+							activationRevision: 1,
+						}),
+					)
+					.keepPending(OpenWorktree)
+					.childEmit(
+						GraphView,
+						"repo-1",
+						GraphViewEvents.WorktreeActivated({
+							repositoryId: "repo-1",
+							worktree: {
+								name: "wt-gone-newer",
+								path: "/repos/wt-gone-newer",
+								isMissing: true,
+								missingReason: "gitdir missing",
+							},
+						}),
+					)
+					.expect(HtmlLocator.role("status"))
+					.toHaveText(/The worktree folder "wt-gone-newer" no longer exists/u)
+					.resolve(
+						OpenWorktree,
+						RepositoryShellMessage.SucceededOpenWorktree({
+							worktreePath: "/repos/wt-slow",
+							activationRevision: 1,
+							result: {
+								kind: "openedInCanopyTab",
+								snapshot: {
+									tabs: [
+										tabOne,
+										tabTwo,
+										{
+											status: "open",
+											id: "tab-slow",
+											repository: { id: "repo-slow", name: "wt-slow" },
+										},
+									],
+									activeTabId: "tab-slow",
+									revision: 3,
+								},
+								paradevError: {
+									message: "paradev fallback reason",
+									output: "paradev fallback reason",
+									command: "paradev ws open ws-slow --local",
+									exitCode: 1,
+									failureClass: { kind: "Other" },
+								},
+							},
+						}),
+					)
+					.expectNone()
+					.expect(HtmlLocator.role("status"))
+					.toHaveText(/The worktree folder "wt-gone-newer" no longer exists/u)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/paradev fallback reason/u);
 			}),
 	);
 });

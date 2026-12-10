@@ -8,6 +8,11 @@ import type {
 	HistoryPage,
 } from "../ipc/bindings";
 import { CommandErrorSchema } from "../ipc/command-error";
+import {
+	buildWorktreeLabelsByCommit,
+	WorktreeActivation,
+	type WorktreeLabel,
+} from "../worktrees";
 import { GraphSnapshotSchema, HistoryPageSchema } from "./graph-ipc-schemas";
 import { DEFAULT_VIEWPORT_HEIGHT, shouldLoadNextPage } from "./graph-viewport";
 import {
@@ -24,6 +29,10 @@ export interface GraphData {
 	readonly endLanes: ReadonlyArray<string | null>;
 	readonly maxLanes: number;
 	readonly refLabelsByCommit: ReadonlyMap<string, ReadonlyArray<GraphRefLabel>>;
+	readonly worktreeLabelsByCommit: ReadonlyMap<
+		string,
+		ReadonlyArray<WorktreeLabel>
+	>;
 	readonly head: HeadState;
 	readonly hasMore: boolean;
 	readonly nextOffset: number | null;
@@ -37,6 +46,7 @@ function isGraphData(value: unknown): value is GraphData {
 		"commits" in value &&
 		"rows" in value &&
 		"refLabelsByCommit" in value &&
+		"worktreeLabelsByCommit" in value &&
 		"head" in value
 	);
 }
@@ -61,6 +71,7 @@ export const GraphViewModel = Schema.Struct({
 	blockedNextPageOffset: Schema.NullOr(Schema.Finite),
 	loadingNextPage: Schema.Boolean,
 	selectedRowId: Schema.NullOr(Schema.String),
+	openOverflowRowId: Schema.NullOr(Schema.String),
 	scrollTop: Schema.Finite,
 	keyboardScrollRevision: Schema.Finite,
 	viewportHeight: Schema.Finite,
@@ -82,6 +93,9 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 	Scrolled: { top: Schema.Finite },
 	ResizedViewport: { height: Schema.Finite },
 	ClickedRow: { rowId: Schema.String },
+	ClickedWorktree: { worktree: WorktreeActivation },
+	ToggledOverflow: { rowId: Schema.String },
+	ClosedOverflow: {},
 	PressedRowNav: { direction: RowNavDirection },
 	SucceededLoadNextPage: {
 		page: HistoryPageSchema,
@@ -105,6 +119,7 @@ export function createInitialGraphModel(): GraphViewModel {
 		blockedNextPageOffset: null,
 		loadingNextPage: false,
 		selectedRowId: null,
+		openOverflowRowId: null,
 		scrollTop: 0,
 		keyboardScrollRevision: 0,
 		viewportHeight: DEFAULT_VIEWPORT_HEIGHT,
@@ -120,6 +135,10 @@ export function applySnapshotLoaded(
 	const layout = computeGraphLayout(snapshot.history.commits);
 	const commitHashes = new Set(snapshot.history.commits.map((c) => c.hash));
 	const refLabelsByCommit = buildRefLabelsByCommit(snapshot.refs);
+	const worktreeLabelsByCommit = buildWorktreeLabelsByCommit(
+		snapshot.worktrees,
+		snapshot.refs,
+	);
 	const selectionStillExists =
 		model.selectedRowId !== null &&
 		layout.rows.some((row) => row.id === model.selectedRowId);
@@ -134,6 +153,7 @@ export function applySnapshotLoaded(
 			endLanes: layout.endLanes,
 			maxLanes: layout.maxLanes,
 			refLabelsByCommit,
+			worktreeLabelsByCommit,
 			head: snapshot.refs.head,
 			hasMore: snapshot.history.hasMore,
 			nextOffset: snapshot.history.nextOffset,
@@ -144,6 +164,11 @@ export function applySnapshotLoaded(
 		blockedNextPageOffset: null,
 		loadingNextPage: false,
 		selectedRowId: selectionStillExists ? model.selectedRowId : null,
+		openOverflowRowId:
+			model.openOverflowRowId !== null &&
+			layout.rows.some((row) => row.id === model.openOverflowRowId)
+				? model.openOverflowRowId
+				: null,
 	};
 }
 

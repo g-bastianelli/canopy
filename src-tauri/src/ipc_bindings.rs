@@ -2,6 +2,7 @@ use std::fmt::Write;
 
 use ts_rs::TS;
 
+use crate::commands::worktrees::OpenWorktreeResult;
 use crate::git::error::{CommandError, FailureClass};
 use crate::git::graph::GraphSnapshot;
 use crate::git::history::{DEFAULT_HISTORY_PAGE_SIZE, GraphCommit, HistoryPage};
@@ -10,6 +11,7 @@ use crate::git::refs::{
 };
 use crate::git::worktrees::WorktreeInfo;
 use crate::menu::{MENU_CLOSE_TAB_EVENT, MENU_OPEN_REPOSITORY_EVENT};
+use crate::paradev::ParadevWorkspace;
 use crate::repositories::events::{
     OPERATION_FINISHED_EVENT, OPERATION_STARTED_EVENT, OperationFinishedEvent,
     OperationStartedEvent, REPOSITORY_CHANGED_EVENT, RepositoryChangedEvent,
@@ -76,6 +78,8 @@ pub fn render_typescript_bindings() -> String {
         RepositoryRefs::decl(&cfg),
         WorktreeInfo::decl(&cfg),
         GraphSnapshot::decl(&cfg),
+        ParadevWorkspace::decl(&cfg),
+        OpenWorktreeResult::decl(&cfg),
     ];
 
     for declaration in declarations {
@@ -127,6 +131,8 @@ mod tests {
             "export type RepositoryRefs =",
             "export type WorktreeInfo =",
             "export type GraphSnapshot =",
+            "export type ParadevWorkspace =",
+            "export type OpenWorktreeResult =",
         ] {
             assert!(first.contains(expected), "missing `{expected}` in bindings");
         }
