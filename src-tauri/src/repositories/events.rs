@@ -21,6 +21,8 @@ pub struct RepositoryChangedEvent {
 pub struct OperationStartedEvent {
     pub repository_id: RepositoryId,
     pub operation: String,
+    #[ts(type = "number")]
+    pub revision: u64,
 }
 
 /// Emitted when a serialized mutating operation ends for a repository.
@@ -30,6 +32,8 @@ pub struct OperationFinishedEvent {
     pub repository_id: RepositoryId,
     pub operation: String,
     pub succeeded: bool,
+    #[ts(type = "number")]
+    pub revision: u64,
 }
 
 /// Event sink used by repository operations so tests can capture events
