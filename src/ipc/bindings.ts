@@ -43,7 +43,7 @@ export type HeadState = { "kind": "branch", name: string, refName: string, commi
 
 export type RepositoryRefs = { head: HeadState, localBranches: Array<LocalBranchRef>, remoteBranches: Array<RemoteBranchRef>, tags: Array<TagRef>, };
 
-export type WorktreeInfo = { path: string, name: string, head: string | null, branch: string | null, branchRef: string | null, isDetached: boolean, isBare: boolean, isLocked: boolean, lockReason: string | null, isMissing: boolean, missingReason: string | null, isCurrent: boolean, };
+export type WorktreeInfo = { path: string | null, name: string, head: string | null, branch: string | null, branchRef: string | null, isDetached: boolean, isBare: boolean, isLocked: boolean, lockReason: string | null, isMissing: boolean, missingReason: string | null, isCurrent: boolean, };
 
 export type GraphSnapshot = { refs: RepositoryRefs, worktrees: Array<WorktreeInfo>, history: HistoryPage, };
 

@@ -27,6 +27,10 @@ pub struct GraphCommit {
 }
 
 /// One page of repository history in topological order.
+///
+/// Pagination offsets (`offset`, `next_offset`) are evaluated against the live
+/// ref, worktree, and stash tip set; callers must reload from `offset = 0` when
+/// `repository-changed` fires (AC-015).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryPage {
@@ -125,9 +129,9 @@ pub(crate) fn read_stash_base_commits(
         return Ok(Vec::new());
     }
 
-    let reflog_output = runner.run_git(
+    let Some(reflog_stdout) = run_stash_log_allowing_missing(
+        runner,
         repo_path,
-        GitRunMode::Read,
         [
             "log",
             "-g",
@@ -137,16 +141,19 @@ pub(crate) fn read_stash_base_commits(
             "refs/stash",
             "--",
         ],
-    )?;
-    let bases = parse_stash_base_commits(&reflog_output.stdout);
+    )?
+    else {
+        return Ok(Vec::new());
+    };
+    let bases = parse_stash_base_commits(&reflog_stdout);
     if !bases.is_empty() {
         return Ok(bases);
     }
 
     // Fallback when `refs/stash` exists without an accompanying reflog file.
-    let tip_output = runner.run_git(
+    let Some(tip_stdout) = run_stash_log_allowing_missing(
+        runner,
         repo_path,
-        GitRunMode::Read,
         [
             "log",
             "-n",
@@ -157,8 +164,31 @@ pub(crate) fn read_stash_base_commits(
             "refs/stash",
             "--",
         ],
-    )?;
-    Ok(parse_stash_base_commits(&tip_output.stdout))
+    )?
+    else {
+        return Ok(Vec::new());
+    };
+    Ok(parse_stash_base_commits(&tip_stdout))
+}
+
+fn run_stash_log_allowing_missing<const N: usize>(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    args: [&str; N],
+) -> Result<Option<Vec<u8>>, CommandError> {
+    match runner.run_git(repo_path, GitRunMode::Read, args) {
+        Ok(output) => Ok(Some(output.stdout)),
+        Err(err) => {
+            if matches!(
+                crate::git::refs::has_stash_ref(runner, repo_path),
+                Ok(false)
+            ) {
+                Ok(None)
+            } else {
+                Err(err)
+            }
+        }
+    }
 }
 
 pub(crate) fn read_history_page(
@@ -171,6 +201,12 @@ pub(crate) fn read_history_page(
     if page_size == 0 || page_size > DEFAULT_HISTORY_PAGE_SIZE {
         return Err(CommandError::internal(format!(
             "History page size must be between 1 and {DEFAULT_HISTORY_PAGE_SIZE}."
+        )));
+    }
+    if i32::try_from(offset).is_err() {
+        return Err(CommandError::internal(format!(
+            "History offset must be between 0 and {}.",
+            i32::MAX
         )));
     }
 
@@ -317,5 +353,95 @@ bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb fffffffffffffffffffffffffffffffffffffff
                 "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn rejects_out_of_range_offset_before_spawning_git() {
+        use crate::shell_env::{PathSource, ResolvedExecutables, ShellEnv};
+        use std::ffi::OsString;
+        use std::sync::Arc;
+
+        let runner = ProcessRunner::new(Arc::new(ShellEnv::with_executables(
+            OsString::new(),
+            PathSource::LoginShell,
+            ResolvedExecutables::default(),
+        )));
+        let err = read_history_page(&runner, Path::new("."), &[], (i32::MAX as u32) + 1, 10)
+            .expect_err("offset > i32::MAX must fail before spawning git");
+        assert!(err.message.contains("History offset"));
+    }
+
+    #[test]
+    fn handles_concurrent_stash_drop_while_preserving_other_stash_errors() {
+        use crate::shell_env::{PathSource, ResolvedExecutables, ShellEnv};
+        use std::fs::{self, File};
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+        use tempfile::TempDir;
+
+        let temp = TempDir::new().expect("temp dir");
+        let missing_stash_git = temp.path().join("git-missing");
+        let mut f1 = File::create(&missing_stash_git).expect("create script");
+        f1.write_all(
+            b"#!/bin/sh
+if [ \"$1\" = \"log\" ]; then
+  printf \"fatal: bad revision 'refs/stash'\\n\" >&2
+  exit 128
+fi
+exit 0
+",
+        )
+        .expect("write script");
+        let mut p1 = fs::metadata(&missing_stash_git)
+            .expect("stat")
+            .permissions();
+        p1.set_mode(0o755);
+        fs::set_permissions(&missing_stash_git, p1).expect("chmod");
+
+        let runner_missing = ProcessRunner::new(Arc::new(ShellEnv::with_executables(
+            temp.path().as_os_str().to_os_string(),
+            PathSource::LoginShell,
+            ResolvedExecutables {
+                git: Some(missing_stash_git),
+                gh: None,
+                paradev: None,
+            },
+        )));
+        let bases =
+            read_stash_base_commits(&runner_missing, temp.path(), true).expect("dropped stash");
+        assert_eq!(bases, Vec::<String>::new());
+
+        let failing_stash_git = temp.path().join("git-present");
+        let mut f2 = File::create(&failing_stash_git).expect("create script");
+        f2.write_all(
+            b"#!/bin/sh
+if [ \"$1\" = \"log\" ]; then
+  printf 'fatal: corrupted stash object\\n' >&2
+  exit 128
+fi
+printf 'refs/stash\\n'
+exit 0
+",
+        )
+        .expect("write script");
+        let mut p2 = fs::metadata(&failing_stash_git)
+            .expect("stat")
+            .permissions();
+        p2.set_mode(0o755);
+        fs::set_permissions(&failing_stash_git, p2).expect("chmod");
+
+        let runner_present = ProcessRunner::new(Arc::new(ShellEnv::with_executables(
+            temp.path().as_os_str().to_os_string(),
+            PathSource::LoginShell,
+            ResolvedExecutables {
+                git: Some(failing_stash_git),
+                gh: None,
+                paradev: None,
+            },
+        )));
+        let err = read_stash_base_commits(&runner_present, temp.path(), true)
+            .expect_err("error when refs/stash still exists must propagate");
+        assert!(err.output.contains("corrupted stash object"));
     }
 }

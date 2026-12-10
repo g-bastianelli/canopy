@@ -25,6 +25,10 @@ pub(crate) async fn get_graph_snapshot(
 
 /// Returns a subsequent page of topological commit history for an open
 /// repository session.
+///
+/// Offsets are evaluated against the repository's live ref, worktree, and stash
+/// state; callers must reload from `offset = 0` after any `repository-changed`
+/// event (AC-015).
 #[tauri::command]
 pub(crate) async fn get_graph_history_page(
     repository_id: RepositoryId,

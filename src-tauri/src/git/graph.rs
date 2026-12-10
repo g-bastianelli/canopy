@@ -46,6 +46,11 @@ pub(crate) fn read_graph_snapshot(
     })
 }
 
+/// Reads a subsequent history page starting at `offset`.
+///
+/// Offsets are evaluated against the repository's live ref, worktree, and stash
+/// state; callers must reload from `offset = 0` when `repository-changed` fires
+/// (AC-015).
 pub(crate) fn read_history_page_for_repo(
     runner: &ProcessRunner,
     repo_path: &Path,
@@ -386,21 +391,13 @@ mod tests {
         init_empty_repo(&runner, &repo_dir);
         let c1 = commit_file(&runner, &repo_dir, "a.txt", "1\n", "initial");
 
-        git_run(
-            &runner,
-            &repo_dir,
-            ["remote", "add", "origin", &bare_dir.to_string_lossy()],
-        );
-        git_run(
-            &runner,
-            &repo_dir,
-            [
-                "remote",
-                "add",
-                "team/upstream",
-                &bare_dir.to_string_lossy(),
-            ],
-        );
+        for (name, url) in [("origin", &bare_dir), ("team/upstream", &bare_dir)] {
+            git_run(
+                &runner,
+                &repo_dir,
+                ["remote", "add", name, &url.to_string_lossy()],
+            );
+        }
         git_run(&runner, &repo_dir, ["push", "-u", "origin", "main"]);
         git_run(&runner, &repo_dir, ["checkout", "-b", "topic/nested"]);
         let c2 = commit_file(&runner, &repo_dir, "b.txt", "2\n", "topic commit");
@@ -409,7 +406,9 @@ mod tests {
         git_run(&runner, &repo_dir, ["branch", "-D", "topic/nested"]);
 
         git_run(&runner, &repo_dir, ["fetch", "team/upstream"]);
-        git_run(&runner, &repo_dir, ["remote", "set-head", "origin", "main"]);
+        for remote in ["origin", "team/upstream"] {
+            git_run(&runner, &repo_dir, ["remote", "set-head", remote, "main"]);
+        }
 
         // Unusual ref names.
         for unusual in ["feature/nested/branch", "fix/café-α", "user@org/topic"] {
@@ -802,21 +801,55 @@ mod tests {
 
         let canonical_checkout = fs::canonicalize(&checkout_dir).expect("canonical checkout");
         let canonical_linked = fs::canonicalize(&linked_dir).expect("canonical linked");
-        let snapshot = read_graph_snapshot(&runner, &canonical_checkout, None)
-            .expect("separate git dir snapshot");
-        assert_eq!(snapshot.worktrees.len(), 2);
+        let primary_snapshot = read_graph_snapshot(&runner, &canonical_checkout, None)
+            .expect("separate git dir snapshot from primary checkout");
+        assert_eq!(primary_snapshot.worktrees.len(), 2);
         assert_eq!(
-            snapshot.worktrees[0].path,
-            canonical_checkout.to_string_lossy()
+            primary_snapshot.worktrees[0].path.as_deref(),
+            Some(canonical_checkout.to_string_lossy().as_ref())
         );
-        assert_eq!(snapshot.worktrees[0].name, "checkout");
-        assert_eq!(snapshot.worktrees[0].head.as_deref(), Some(c1.as_str()));
-        assert!(snapshot.worktrees[0].is_current);
+        assert_eq!(primary_snapshot.worktrees[0].name, "checkout");
         assert_eq!(
-            snapshot.worktrees[1].path,
-            canonical_linked.to_string_lossy()
+            primary_snapshot.worktrees[0].head.as_deref(),
+            Some(c1.as_str())
         );
-        assert!(!snapshot.worktrees[1].is_current);
+        assert!(primary_snapshot.worktrees[0].is_current);
+        assert_eq!(
+            primary_snapshot.worktrees[1].path.as_deref(),
+            Some(canonical_linked.to_string_lossy().as_ref())
+        );
+        assert!(!primary_snapshot.worktrees[1].is_current);
+
+        // From a linked checkout without `core.worktree`, never return `meta_dir` as openable.
+        let linked_snapshot = read_graph_snapshot(&runner, &canonical_linked, None)
+            .expect("separate git dir snapshot from linked checkout");
+        assert_eq!(linked_snapshot.worktrees.len(), 2);
+        assert_eq!(linked_snapshot.worktrees[0].path, None);
+        assert!(!linked_snapshot.worktrees[0].is_current);
+        assert_eq!(
+            linked_snapshot.worktrees[1].path.as_deref(),
+            Some(canonical_linked.to_string_lossy().as_ref())
+        );
+        assert!(linked_snapshot.worktrees[1].is_current);
+
+        // When `core.worktree` is configured (e.g. submodules), linked checkouts resolve primary too.
+        git_run(
+            &runner,
+            &canonical_linked,
+            [
+                "config",
+                "core.worktree",
+                &canonical_checkout.to_string_lossy(),
+            ],
+        );
+        let configured_snapshot = read_graph_snapshot(&runner, &canonical_linked, None)
+            .expect("separate git dir snapshot with core.worktree");
+        assert_eq!(
+            configured_snapshot.worktrees[0].path.as_deref(),
+            Some(canonical_checkout.to_string_lossy().as_ref())
+        );
+        assert!(!configured_snapshot.worktrees[0].is_current);
+        assert!(configured_snapshot.worktrees[1].is_current);
     }
 
     #[test]
@@ -923,7 +956,7 @@ mod tests {
                 }],
             },
             worktrees: vec![WorktreeInfo {
-                path: "/tmp/repo".to_owned(),
+                path: Some("/tmp/repo".to_owned()),
                 name: "repo".to_owned(),
                 head: Some("1111111111111111111111111111111111111111".to_owned()),
                 branch: Some("main".to_owned()),

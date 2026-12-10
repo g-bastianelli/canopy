@@ -91,9 +91,15 @@ pub struct RepositoryRefs {
     pub tags: Vec<TagRef>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ParsedLocalBranch {
+    pub(crate) branch: LocalBranchRef,
+    pub(crate) raw_ref_name: Vec<u8>,
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ParsedForEachRef {
-    pub(crate) local_branches: Vec<LocalBranchRef>,
+    pub(crate) local_branches: Vec<ParsedLocalBranch>,
     pub(crate) remote_branches: Vec<RemoteBranchRef>,
     pub(crate) tags: Vec<TagRef>,
     pub(crate) has_stash_ref: bool,
@@ -172,11 +178,14 @@ pub(crate) fn parse_for_each_ref(
                 decode_field(fields[8]),
                 decode_field(fields[9]),
             );
-            parsed.local_branches.push(LocalBranchRef {
-                name: branch_name.to_owned(),
-                ref_name,
-                target,
-                upstream,
+            parsed.local_branches.push(ParsedLocalBranch {
+                branch: LocalBranchRef {
+                    name: branch_name.to_owned(),
+                    ref_name,
+                    target,
+                    upstream,
+                },
+                raw_ref_name: fields[0].to_vec(),
             });
             continue;
         }
@@ -290,11 +299,16 @@ pub(crate) fn read_refs(
 
     let parsed = parse_for_each_ref(&refs_output.stdout, &configured_remotes)?;
     let head = read_head_state(runner, repo_path, &parsed.local_branches)?;
+    let local_branches = parsed
+        .local_branches
+        .into_iter()
+        .map(|entry| entry.branch)
+        .collect();
 
     Ok((
         RepositoryRefs {
             head,
-            local_branches: parsed.local_branches,
+            local_branches,
             remote_branches: parsed.remote_branches,
             tags: parsed.tags,
         },
@@ -317,10 +331,20 @@ pub(crate) fn has_stash_ref(
         .any(|line| line == b"refs/stash"))
 }
 
+fn find_local_branch_by_raw_ref<'a>(
+    local_branches: &'a [ParsedLocalBranch],
+    raw_ref_bytes: &[u8],
+) -> Option<&'a LocalBranchRef> {
+    local_branches
+        .iter()
+        .find(|entry| entry.raw_ref_name.as_slice() == raw_ref_bytes)
+        .map(|entry| &entry.branch)
+}
+
 fn read_head_state(
     runner: &ProcessRunner,
     repo_path: &Path,
-    local_branches: &[LocalBranchRef],
+    local_branches: &[ParsedLocalBranch],
 ) -> Result<HeadState, CommandError> {
     let symref = runner.run_git_output(
         repo_path,
@@ -329,16 +353,14 @@ fn read_head_state(
     )?;
 
     if symref.success {
-        let ref_name = decode_trimmed_line(&symref.stdout);
+        let raw_ref_bytes = symref.stdout.strip_suffix(b"\n").unwrap_or(&symref.stdout);
+        let ref_name = String::from_utf8_lossy(raw_ref_bytes).into_owned();
         let name = ref_name
             .strip_prefix("refs/heads/")
             .unwrap_or(&ref_name)
             .to_owned();
 
-        if let Some(branch) = local_branches
-            .iter()
-            .find(|branch| branch.ref_name == ref_name)
-        {
+        if let Some(branch) = find_local_branch_by_raw_ref(local_branches, raw_ref_bytes) {
             return Ok(HeadState::Branch {
                 name,
                 ref_name,
@@ -485,8 +507,13 @@ mod tests {
             .expect("parse recorded for-each-ref");
 
         assert!(parsed.has_stash_ref);
+        let local_branches: Vec<LocalBranchRef> = parsed
+            .local_branches
+            .into_iter()
+            .map(|entry| entry.branch)
+            .collect();
         assert_eq!(
-            parsed.local_branches,
+            local_branches,
             vec![
                 LocalBranchRef {
                     name: "feature/café".to_owned(),
@@ -545,6 +572,19 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn matches_non_utf8_head_branch_by_raw_ref_bytes() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"refs/heads/topic-\xfe\0commit\x001111111111111111111111111111111111111111\0\0\0\0\0\0\0\n");
+        raw.extend_from_slice(b"refs/heads/topic-\xff\0commit\x002222222222222222222222222222222222222222\0\0\0\0\0\0\0\n");
+
+        let parsed = parse_for_each_ref(&raw, &[]).expect("parse non-utf8 branch refs");
+        let matched =
+            find_local_branch_by_raw_ref(&parsed.local_branches, b"refs/heads/topic-\xff")
+                .expect("must match exact 0xff branch");
+        assert_eq!(matched.target, "2222222222222222222222222222222222222222");
     }
 
     #[test]

@@ -6,11 +6,16 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::git::error::CommandError;
+use crate::git::error::{CommandError, FailureClass};
 use crate::git::history::is_valid_commit_oid;
 use crate::git::runner::{GitRunMode, ProcessRunner};
 
 /// Worktree entry parsed from `git worktree list --porcelain -z`.
+///
+/// `path` is `None` only when Git reports the shared metadata directory as a
+/// non-bare primary entry (for example in a `--separate-git-dir` checkout read
+/// from a linked worktree without `core.worktree`) and the checkout path
+/// cannot be resolved from Git metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[expect(
@@ -18,7 +23,7 @@ use crate::git::runner::{GitRunMode, ProcessRunner};
     reason = "IPC DTO mirrors git worktree porcelain boolean attributes"
 )]
 pub struct WorktreeInfo {
-    pub path: String,
+    pub path: Option<String>,
     pub name: String,
     pub head: Option<String>,
     pub branch: Option<String>,
@@ -30,6 +35,12 @@ pub struct WorktreeInfo {
     pub is_missing: bool,
     pub missing_reason: Option<String>,
     pub is_current: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParsedWorktree {
+    pub(crate) raw_path: Vec<u8>,
+    pub(crate) info: WorktreeInfo,
 }
 
 #[derive(Default)]
@@ -51,14 +62,10 @@ struct RawWorktreeStanza {
 
 pub(crate) fn parse_worktree_list_porcelain_z(
     bytes: &[u8],
-    current_repo_path: &Path,
-) -> Result<Vec<WorktreeInfo>, CommandError> {
+) -> Result<Vec<ParsedWorktree>, CommandError> {
     if bytes.is_empty() {
         return Ok(Vec::new());
     }
-
-    let current_canonical =
-        fs::canonicalize(current_repo_path).unwrap_or_else(|_| current_repo_path.to_path_buf());
 
     let mut worktrees = Vec::new();
     let mut current: Option<RawWorktreeStanza> = None;
@@ -66,22 +73,14 @@ pub(crate) fn parse_worktree_list_porcelain_z(
     for token in bytes.split(|&byte| byte == b'\0') {
         if token.is_empty() {
             if let Some(stanza) = current.take() {
-                worktrees.push(finalize_stanza(
-                    stanza,
-                    current_repo_path,
-                    &current_canonical,
-                )?);
+                worktrees.push(finalize_stanza(stanza)?);
             }
             continue;
         }
 
         if let Some(path_bytes) = token.strip_prefix(b"worktree ") {
             if let Some(previous) = current.take() {
-                worktrees.push(finalize_stanza(
-                    previous,
-                    current_repo_path,
-                    &current_canonical,
-                )?);
+                worktrees.push(finalize_stanza(previous)?);
             }
             current = Some(RawWorktreeStanza {
                 path_bytes: Some(path_bytes.to_vec()),
@@ -120,11 +119,7 @@ pub(crate) fn parse_worktree_list_porcelain_z(
     }
 
     if let Some(stanza) = current.take() {
-        worktrees.push(finalize_stanza(
-            stanza,
-            current_repo_path,
-            &current_canonical,
-        )?);
+        worktrees.push(finalize_stanza(stanza)?);
     }
 
     Ok(worktrees)
@@ -139,81 +134,148 @@ pub(crate) fn read_worktrees(
         GitRunMode::Read,
         ["worktree", "list", "--porcelain", "-z"],
     )?;
-    let mut worktrees = parse_worktree_list_porcelain_z(&output.stdout, repo_path)?;
+    let parsed = parse_worktree_list_porcelain_z(&output.stdout)?;
 
-    if let Some(separate_git_dir) = read_primary_separate_git_dir(runner, repo_path)? {
-        let canonical_repo =
-            fs::canonicalize(repo_path).unwrap_or_else(|_| repo_path.to_path_buf());
-        let repo_path_str = canonical_repo.to_string_lossy().into_owned();
-        let repo_name = canonical_repo.file_name().map_or_else(
-            || repo_path_str.clone(),
-            |entry| entry.to_string_lossy().into_owned(),
-        );
-
-        for wt in &mut worktrees {
-            if wt.is_bare || wt.is_missing {
-                continue;
-            }
-            if fs::canonicalize(&wt.path).is_ok_and(|canonical_wt| canonical_wt == separate_git_dir)
-            {
-                wt.path.clone_from(&repo_path_str);
-                wt.name.clone_from(&repo_name);
-                wt.is_current = true;
-            }
-        }
-    }
-
-    Ok(worktrees)
-}
-
-fn read_primary_separate_git_dir(
-    runner: &ProcessRunner,
-    repo_path: &Path,
-) -> Result<Option<PathBuf>, CommandError> {
-    let git_dir_out = runner.run_git(repo_path, GitRunMode::Read, ["rev-parse", "--git-dir"])?;
-    let common_dir_out = runner.run_git(
+    let git_dir = read_canonical_git_rev_parse_path(runner, repo_path, "--git-dir")?;
+    let common_dir = read_canonical_git_rev_parse_path(runner, repo_path, "--git-common-dir")?;
+    let canonical_repo = fs::canonicalize(repo_path).unwrap_or_else(|_| repo_path.to_path_buf());
+    let primary_checkout_override = resolve_primary_checkout_override(
+        runner,
         repo_path,
-        GitRunMode::Read,
-        ["rev-parse", "--git-common-dir"],
+        &git_dir,
+        &common_dir,
+        &canonical_repo,
     )?;
 
-    let git_dir = resolve_canonical_git_path(repo_path, &git_dir_out.stdout);
-    let common_dir = resolve_canonical_git_path(repo_path, &common_dir_out.stdout);
-    let canonical_repo = fs::canonicalize(repo_path).unwrap_or_else(|_| repo_path.to_path_buf());
-
-    if git_dir == common_dir && common_dir != canonical_repo {
-        Ok(Some(common_dir))
-    } else {
-        Ok(None)
-    }
+    Ok(parsed
+        .into_iter()
+        .map(|entry| {
+            resolve_worktree_entry(
+                entry,
+                repo_path,
+                &canonical_repo,
+                &common_dir,
+                primary_checkout_override.as_deref(),
+            )
+        })
+        .collect())
 }
 
-fn resolve_canonical_git_path(repo_path: &Path, raw_stdout: &[u8]) -> PathBuf {
-    let trimmed = raw_stdout.strip_suffix(b"\n").unwrap_or(raw_stdout);
+fn read_canonical_git_rev_parse_path(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    flag: &str,
+) -> Result<PathBuf, CommandError> {
+    let output = runner.run_git(repo_path, GitRunMode::Read, ["rev-parse", flag])?;
+    let trimmed = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
     let candidate = Path::new(OsStr::from_bytes(trimmed));
+    Ok(join_and_canonicalize(repo_path, candidate))
+}
+
+fn resolve_primary_checkout_override(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    git_dir: &Path,
+    common_dir: &Path,
+    canonical_repo: &Path,
+) -> Result<Option<PathBuf>, CommandError> {
+    if git_dir == common_dir {
+        return Ok((common_dir != canonical_repo).then(|| canonical_repo.to_path_buf()));
+    }
+
+    let config_path = common_dir.join("config");
+    let config_arg = config_path.as_os_str();
+    let output = runner.run_git_output(
+        repo_path,
+        GitRunMode::Read,
+        [
+            OsStr::new("config"),
+            OsStr::new("--null"),
+            OsStr::new("--file"),
+            config_arg,
+            OsStr::new("--get"),
+            OsStr::new("core.worktree"),
+        ],
+    )?;
+
+    if output.success {
+        let trimmed = output.stdout.strip_suffix(b"\0").unwrap_or(&output.stdout);
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let configured = Path::new(OsStr::from_bytes(trimmed));
+        return Ok(Some(join_and_canonicalize(common_dir, configured)));
+    }
+
+    if output.exit_code == Some(1) {
+        return Ok(None);
+    }
+
+    Err(CommandError::from_git_failure(
+        output.command,
+        output.exit_code,
+        &output.stdout,
+        &output.stderr,
+        FailureClass::Other,
+    ))
+}
+
+fn resolve_worktree_entry(
+    mut entry: ParsedWorktree,
+    repo_path: &Path,
+    canonical_repo: &Path,
+    common_dir: &Path,
+    primary_checkout_override: Option<&Path>,
+) -> WorktreeInfo {
+    let raw_path = Path::new(OsStr::from_bytes(&entry.raw_path));
+    if entry.info.is_missing {
+        entry.info.is_current = raw_path == repo_path;
+        return entry.info;
+    }
+
+    let canonical_entry = fs::canonicalize(raw_path).ok();
+    if !entry.info.is_bare && canonical_entry.as_deref() == Some(common_dir) {
+        if let Some(primary) = primary_checkout_override {
+            let primary_str = primary.to_string_lossy().into_owned();
+            entry.info.name = display_name_for_path(primary, &primary_str);
+            entry.info.path = Some(primary_str);
+            entry.info.is_current = primary == canonical_repo;
+        } else {
+            entry.info.path = None;
+            entry.info.is_current = false;
+        }
+        return entry.info;
+    }
+
+    entry.info.is_current =
+        raw_path == repo_path || canonical_entry.as_deref() == Some(canonical_repo);
+    entry.info
+}
+
+fn join_and_canonicalize(base: &Path, candidate: &Path) -> PathBuf {
     let joined = if candidate.is_absolute() {
         candidate.to_path_buf()
     } else {
-        repo_path.join(candidate)
+        base.join(candidate)
     };
     fs::canonicalize(&joined).unwrap_or(joined)
 }
 
-fn finalize_stanza(
-    stanza: RawWorktreeStanza,
-    current_repo_path: &Path,
-    current_canonical: &PathBuf,
-) -> Result<WorktreeInfo, CommandError> {
+fn display_name_for_path(path: &Path, fallback: &str) -> String {
+    path.file_name().map_or_else(
+        || fallback.to_owned(),
+        |entry| entry.to_string_lossy().into_owned(),
+    )
+}
+
+fn finalize_stanza(stanza: RawWorktreeStanza) -> Result<ParsedWorktree, CommandError> {
     let path_bytes = stanza
         .path_bytes
         .ok_or_else(|| CommandError::internal("Worktree stanza missing path."))?;
     let path_os = OsStr::from_bytes(&path_bytes);
     let path_ref = Path::new(path_os);
     let path = path_ref.to_string_lossy().into_owned();
-    let name = path_ref.file_name().map_or_else(
-        || path.clone(),
-        |entry| entry.to_string_lossy().into_owned(),
-    );
+    let name = display_name_for_path(path_ref, &path);
 
     let branch = stanza.branch_ref.as_deref().map(|ref_name| {
         ref_name
@@ -222,27 +284,22 @@ fn finalize_stanza(
             .to_owned()
     });
 
-    let is_current = if path_ref == current_repo_path {
-        true
-    } else if !stanza.is_missing {
-        fs::canonicalize(path_ref).is_ok_and(|canonical| &canonical == current_canonical)
-    } else {
-        false
-    };
-
-    Ok(WorktreeInfo {
-        path,
-        name,
-        head: stanza.head,
-        branch,
-        branch_ref: stanza.branch_ref,
-        is_detached: stanza.is_detached,
-        is_bare: stanza.is_bare,
-        is_locked: stanza.is_locked,
-        lock_reason: stanza.lock_reason,
-        is_missing: stanza.is_missing,
-        missing_reason: stanza.missing_reason,
-        is_current,
+    Ok(ParsedWorktree {
+        raw_path: path_bytes,
+        info: WorktreeInfo {
+            path: Some(path),
+            name,
+            head: stanza.head,
+            branch,
+            branch_ref: stanza.branch_ref,
+            is_detached: stanza.is_detached,
+            is_bare: stanza.is_bare,
+            is_locked: stanza.is_locked,
+            lock_reason: stanza.lock_reason,
+            is_missing: stanza.is_missing,
+            missing_reason: stanza.missing_reason,
+            is_current: false,
+        },
     })
 }
 
@@ -256,7 +313,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_recorded_worktree_porcelain_z_variants() {
+    fn parses_recorded_worktree_porcelain_z_variants_and_preserves_raw_bytes() {
         let mut raw = Vec::new();
         raw.extend_from_slice(
             b"worktree /repos/canopy\0\
@@ -270,21 +327,22 @@ detached\0\
 locked manually locked\0\0",
         );
         raw.extend_from_slice(
-            b"worktree /repos/wt missing caf\xc3\xa9\0\
+            b"worktree /repos/wt missing caf\xc3\xa9-\xff\0\
 HEAD 0000000000000000000000000000000000000000\0\
 detached\0\
 prunable gitdir file points to non-existent location\0\
 future-flag value\0\0",
         );
 
-        let parsed = parse_worktree_list_porcelain_z(&raw, Path::new("/repos/wt-detached"))
-            .expect("parse porcelain-z");
+        let parsed = parse_worktree_list_porcelain_z(&raw).expect("parse porcelain-z");
+        assert_eq!(parsed[2].raw_path, b"/repos/wt missing caf\xc3\xa9-\xff");
 
+        let infos: Vec<WorktreeInfo> = parsed.into_iter().map(|entry| entry.info).collect();
         assert_eq!(
-            parsed,
+            infos,
             vec![
                 WorktreeInfo {
-                    path: "/repos/canopy".to_owned(),
+                    path: Some("/repos/canopy".to_owned()),
                     name: "canopy".to_owned(),
                     head: Some("1111111111111111111111111111111111111111".to_owned()),
                     branch: Some("main".to_owned()),
@@ -298,7 +356,7 @@ future-flag value\0\0",
                     is_current: false,
                 },
                 WorktreeInfo {
-                    path: "/repos/wt-detached".to_owned(),
+                    path: Some("/repos/wt-detached".to_owned()),
                     name: "wt-detached".to_owned(),
                     head: Some("2222222222222222222222222222222222222222".to_owned()),
                     branch: None,
@@ -309,11 +367,11 @@ future-flag value\0\0",
                     lock_reason: Some("manually locked".to_owned()),
                     is_missing: false,
                     missing_reason: None,
-                    is_current: true,
+                    is_current: false,
                 },
                 WorktreeInfo {
-                    path: "/repos/wt missing café".to_owned(),
-                    name: "wt missing café".to_owned(),
+                    path: Some("/repos/wt missing café-\u{FFFD}".to_owned()),
+                    name: "wt missing café-\u{FFFD}".to_owned(),
                     head: None,
                     branch: None,
                     branch_ref: None,
@@ -322,7 +380,7 @@ future-flag value\0\0",
                     is_locked: false,
                     lock_reason: None,
                     is_missing: true,
-                    missing_reason: Some("gitdir file points to non-existent location".to_owned(),),
+                    missing_reason: Some("gitdir file points to non-existent location".to_owned()),
                     is_current: false,
                 },
             ]
@@ -332,15 +390,15 @@ future-flag value\0\0",
     #[test]
     fn parses_bare_and_reasonless_flags_and_rejects_missing_header() {
         let raw = b"worktree /repos/bare.git\0bare\0locked\0prunable\0";
-        let parsed = parse_worktree_list_porcelain_z(raw, Path::new("/other")).expect("parse bare");
+        let parsed = parse_worktree_list_porcelain_z(raw).expect("parse bare");
         assert_eq!(parsed.len(), 1);
-        assert!(parsed[0].is_bare);
-        assert!(parsed[0].is_locked);
-        assert_eq!(parsed[0].lock_reason, None);
-        assert!(parsed[0].is_missing);
-        assert_eq!(parsed[0].missing_reason, None);
+        assert!(parsed[0].info.is_bare);
+        assert!(parsed[0].info.is_locked);
+        assert_eq!(parsed[0].info.lock_reason, None);
+        assert!(parsed[0].info.is_missing);
+        assert_eq!(parsed[0].info.missing_reason, None);
 
         let malformed = b"HEAD 1111111111111111111111111111111111111111\0\0";
-        assert!(parse_worktree_list_porcelain_z(malformed, Path::new("/other")).is_err());
+        assert!(parse_worktree_list_porcelain_z(malformed).is_err());
     }
 }
