@@ -1,0 +1,212 @@
+import { describe, expect, it } from "vitest";
+import type { RepositoryRefs } from "../ipc/bindings";
+import {
+	buildRefLabelsByCommit,
+	formatAuthorInitials,
+	formatCommitTimestamp,
+	splitVisibleRefLabels,
+} from "./ref-labels";
+
+describe("buildRefLabelsByCommit", () => {
+	it("groups a local branch and matching remote counterpart on the same commit (AC-009)", () => {
+		const refs: RepositoryRefs = {
+			head: {
+				kind: "branch",
+				name: "main",
+				refName: "refs/heads/main",
+				commit: "c1",
+			},
+			localBranches: [
+				{
+					name: "main",
+					refName: "refs/heads/main",
+					target: "c1",
+					upstream: {
+						refName: "refs/remotes/origin/main",
+						shortName: "origin/main",
+						remoteName: "origin",
+						remoteRef: "refs/heads/main",
+					},
+				},
+				{
+					name: "feature/ui",
+					refName: "refs/heads/feature/ui",
+					target: "c2",
+					upstream: null,
+				},
+			],
+			remoteBranches: [
+				{
+					name: "origin/main",
+					refName: "refs/remotes/origin/main",
+					remote: "origin",
+					branch: "main",
+					target: "c1",
+					isDefault: true,
+				},
+				{
+					name: "upstream/main",
+					refName: "refs/remotes/upstream/main",
+					remote: "upstream",
+					branch: "main",
+					target: "c1",
+					isDefault: false,
+				},
+				{
+					name: "origin/renovate",
+					refName: "refs/remotes/origin/renovate",
+					remote: "origin",
+					branch: "renovate",
+					target: "c3",
+					isDefault: false,
+				},
+			],
+			tags: [
+				{
+					name: "v1.0.0",
+					refName: "refs/tags/v1.0.0",
+					target: "c1",
+					isAnnotated: true,
+				},
+			],
+		};
+
+		const grouped = buildRefLabelsByCommit(refs);
+
+		const c1Labels = grouped.get("c1") ?? [];
+		expect(c1Labels.map((label) => [label.kind, label.name])).toEqual([
+			["headBranch", "main"],
+			["tag", "v1.0.0"],
+		]);
+		expect(c1Labels[0]?.kind === "headBranch" && c1Labels[0].hasRemote).toBe(
+			true,
+		);
+		expect(
+			c1Labels[0]?.kind === "headBranch"
+				? c1Labels[0].remoteBranches.map((r) => r.name)
+				: [],
+		).toEqual(["origin/main", "upstream/main"]);
+
+		const c2Labels = grouped.get("c2") ?? [];
+		expect(c2Labels.map((label) => [label.kind, label.name])).toEqual([
+			["localBranch", "feature/ui"],
+		]);
+		expect(c2Labels[0]?.kind === "localBranch" && c2Labels[0].hasRemote).toBe(
+			false,
+		);
+
+		const c3Labels = grouped.get("c3") ?? [];
+		expect(c3Labels.map((label) => [label.kind, label.name])).toEqual([
+			["remoteBranch", "origin/renovate"],
+		]);
+	});
+
+	it("keeps detached HEAD distinct while grouping co-located local and remote branches", () => {
+		const refs: RepositoryRefs = {
+			head: { kind: "detached", commit: "c1" },
+			localBranches: [
+				{
+					name: "release",
+					refName: "refs/heads/release",
+					target: "c1",
+					upstream: {
+						refName: "refs/remotes/origin/release-v1",
+						shortName: "origin/release-v1",
+						remoteName: "origin",
+						remoteRef: "refs/heads/release-v1",
+					},
+				},
+			],
+			remoteBranches: [
+				{
+					name: "origin/release-v1",
+					refName: "refs/remotes/origin/release-v1",
+					remote: "origin",
+					branch: "release-v1",
+					target: "c1",
+					isDefault: false,
+				},
+			],
+			tags: [],
+		};
+
+		const c1Labels = buildRefLabelsByCommit(refs).get("c1") ?? [];
+		expect(c1Labels.map((label) => [label.kind, label.name])).toEqual([
+			["detachedHead", "HEAD"],
+			["localBranch", "release"],
+		]);
+		expect(c1Labels[1]?.kind === "localBranch" && c1Labels[1].hasRemote).toBe(
+			true,
+		);
+	});
+
+	it("handles unborn HEAD without creating orphan labels", () => {
+		const refs: RepositoryRefs = {
+			head: { kind: "unborn", name: "main", refName: "refs/heads/main" },
+			localBranches: [],
+			remoteBranches: [],
+			tags: [],
+		};
+
+		expect(buildRefLabelsByCommit(refs).size).toBe(0);
+	});
+
+	it("splits primary label and +N overflow list", () => {
+		const refs: RepositoryRefs = {
+			head: {
+				kind: "branch",
+				name: "main",
+				refName: "refs/heads/main",
+				commit: "c1",
+			},
+			localBranches: [
+				{
+					name: "main",
+					refName: "refs/heads/main",
+					target: "c1",
+					upstream: null,
+				},
+				{
+					name: "develop",
+					refName: "refs/heads/develop",
+					target: "c1",
+					upstream: null,
+				},
+			],
+			remoteBranches: [],
+			tags: [
+				{
+					name: "v1.0.0",
+					refName: "refs/tags/v1.0.0",
+					target: "c1",
+					isAnnotated: false,
+				},
+			],
+		};
+
+		const labels = buildRefLabelsByCommit(refs).get("c1") ?? [];
+		const split = splitVisibleRefLabels(labels);
+		expect(split.primary?.name).toBe("main");
+		expect(split.overflow.map((label) => label.name)).toEqual([
+			"develop",
+			"v1.0.0",
+		]);
+	});
+});
+
+describe("formatAuthorInitials", () => {
+	it("matches prototype initials formatting", () => {
+		expect(formatAuthorInitials("Ada Lovelace")).toBe("AL");
+		expect(formatAuthorInitials("g-bastianelli")).toBe("GB");
+		expect(formatAuthorInitials("renovate[bot]")).toBe("R");
+		expect(formatAuthorInitials("")).toBe("?");
+		expect(formatAuthorInitials("   ")).toBe("?");
+	});
+});
+
+describe("formatCommitTimestamp", () => {
+	it("formats unix timestamps in DD/MM/YY HH:MM tabular format", () => {
+		const formatted = formatCommitTimestamp(1_733_600_000);
+		expect(formatted).toMatch(/^\d{2}\/\d{2}\/\d{2} \d{2}:\d{2}$/u);
+	});
+});

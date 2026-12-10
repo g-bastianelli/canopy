@@ -1,0 +1,270 @@
+import { Schema } from "effect";
+import { UiSchema } from "effect/ui";
+import type {
+	CommandError,
+	GraphCommit,
+	GraphSnapshot,
+	HeadState,
+	HistoryPage,
+} from "../ipc/bindings";
+import { CommandErrorSchema } from "../ipc/command-error";
+import { GraphSnapshotSchema, HistoryPageSchema } from "./graph-ipc-schemas";
+import { DEFAULT_VIEWPORT_HEIGHT, shouldLoadNextPage } from "./graph-viewport";
+import {
+	appendGraphLayoutPage,
+	computeGraphLayout,
+	type GraphLayoutRow,
+} from "./lane-layout";
+import { buildRefLabelsByCommit, type GraphRefLabel } from "./ref-labels";
+
+export interface GraphData {
+	readonly commits: ReadonlyArray<GraphCommit>;
+	readonly commitHashes: ReadonlySet<string>;
+	readonly rows: ReadonlyArray<GraphLayoutRow<GraphCommit>>;
+	readonly endLanes: ReadonlyArray<string | null>;
+	readonly maxLanes: number;
+	readonly refLabelsByCommit: ReadonlyMap<string, ReadonlyArray<GraphRefLabel>>;
+	readonly head: HeadState;
+	readonly hasMore: boolean;
+	readonly nextOffset: number | null;
+	readonly pageSize: number;
+}
+
+function isGraphData(value: unknown): value is GraphData {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		"commits" in value &&
+		"rows" in value &&
+		"refLabelsByCommit" in value &&
+		"head" in value
+	);
+}
+
+const GraphDataSchema = Schema.declare<GraphData>(isGraphData);
+
+const GraphPhase = Schema.Literals(["loading", "ready", "error"]);
+
+export const RowNavDirection = Schema.Literals([
+	"prev",
+	"next",
+	"first",
+	"last",
+]);
+export type RowNavDirection = typeof RowNavDirection.Type;
+
+export const GraphViewModel = Schema.Struct({
+	phase: GraphPhase,
+	data: Schema.NullOr(GraphDataSchema),
+	snapshotError: Schema.NullOr(CommandErrorSchema),
+	nextPageError: Schema.NullOr(CommandErrorSchema),
+	loadingNextPage: Schema.Boolean,
+	selectedRowId: Schema.NullOr(Schema.String),
+	scrollTop: Schema.Finite,
+	viewportHeight: Schema.Finite,
+	requestGeneration: Schema.Finite,
+	nextPageGeneration: Schema.Finite,
+});
+export type GraphViewModel = typeof GraphViewModel.Type;
+
+export const GraphViewMessage = UiSchema.TaggedEnum({
+	RequestedReload: {},
+	SucceededLoadSnapshot: {
+		snapshot: GraphSnapshotSchema,
+		generation: Schema.Finite,
+	},
+	FailedLoadSnapshot: {
+		error: CommandErrorSchema,
+		generation: Schema.Finite,
+	},
+	Scrolled: { top: Schema.Finite },
+	ResizedViewport: { height: Schema.Finite },
+	ClickedRow: { rowId: Schema.String },
+	PressedRowNav: { direction: RowNavDirection },
+	SucceededLoadNextPage: {
+		page: HistoryPageSchema,
+		generation: Schema.Finite,
+	},
+	FailedLoadNextPage: {
+		error: CommandErrorSchema,
+		generation: Schema.Finite,
+	},
+	RetriedNextPage: {},
+	DismissedNextPageError: {},
+});
+export type GraphViewMessage = typeof GraphViewMessage.Type;
+
+export function createInitialGraphModel(): GraphViewModel {
+	return {
+		phase: "loading",
+		data: null,
+		snapshotError: null,
+		nextPageError: null,
+		loadingNextPage: false,
+		selectedRowId: null,
+		scrollTop: 0,
+		viewportHeight: DEFAULT_VIEWPORT_HEIGHT,
+		requestGeneration: 1,
+		nextPageGeneration: 0,
+	};
+}
+
+export function applySnapshotLoaded(
+	model: GraphViewModel,
+	snapshot: GraphSnapshot,
+): GraphViewModel {
+	const layout = computeGraphLayout(snapshot.history.commits);
+	const commitHashes = new Set(snapshot.history.commits.map((c) => c.hash));
+	const refLabelsByCommit = buildRefLabelsByCommit(snapshot.refs);
+	const selectionStillExists =
+		model.selectedRowId !== null &&
+		layout.rows.some((row) => row.id === model.selectedRowId);
+
+	return {
+		...model,
+		phase: "ready",
+		data: {
+			commits: snapshot.history.commits,
+			commitHashes,
+			rows: layout.rows,
+			endLanes: layout.endLanes,
+			maxLanes: layout.maxLanes,
+			refLabelsByCommit,
+			head: snapshot.refs.head,
+			hasMore: snapshot.history.hasMore,
+			nextOffset: snapshot.history.nextOffset,
+			pageSize: snapshot.history.pageSize,
+		},
+		snapshotError: null,
+		nextPageError: null,
+		loadingNextPage: false,
+		selectedRowId: selectionStillExists ? model.selectedRowId : null,
+	};
+}
+
+export function applyNextPageLoaded(
+	data: GraphData,
+	page: HistoryPage,
+): GraphData {
+	const freshCommits = page.commits.filter(
+		(commit) => !data.commitHashes.has(commit.hash),
+	);
+	const combinedCommits =
+		freshCommits.length === 0
+			? data.commits
+			: [...data.commits, ...freshCommits];
+	const commitHashes = new Set(data.commitHashes);
+	for (const commit of freshCommits) {
+		commitHashes.add(commit.hash);
+	}
+	const layout =
+		freshCommits.length === 0
+			? {
+					rows: data.rows,
+					endLanes: data.endLanes,
+					maxLanes: data.maxLanes,
+				}
+			: appendGraphLayoutPage(
+					{
+						rows: data.rows,
+						endLanes: data.endLanes,
+						maxLanes: data.maxLanes,
+					},
+					freshCommits,
+				);
+
+	return {
+		...data,
+		commits: combinedCommits,
+		commitHashes,
+		rows: layout.rows,
+		endLanes: layout.endLanes,
+		maxLanes: layout.maxLanes,
+		hasMore: page.hasMore,
+		nextOffset: page.nextOffset,
+		pageSize: page.pageSize,
+	};
+}
+
+export function needsNextPage(model: GraphViewModel): number | null {
+	if (model.phase !== "ready" || model.data === null) {
+		return null;
+	}
+	const nextOffset = model.data.nextOffset;
+	if (
+		nextOffset === null ||
+		!shouldLoadNextPage({
+			totalRows: model.data.rows.length,
+			scrollTop: model.scrollTop,
+			viewportHeight: model.viewportHeight,
+			hasMore: model.data.hasMore,
+			nextOffset,
+			loadingNextPage: model.loadingNextPage,
+			hasNextPageError: model.nextPageError !== null,
+		})
+	) {
+		return null;
+	}
+	return nextOffset;
+}
+
+function assertNeverDirection(value: never): never {
+	throw new Error(
+		`Unexpected row navigation direction: ${JSON.stringify(value)}`,
+	);
+}
+
+export function resolveRowNavTarget(
+	rows: ReadonlyArray<GraphLayoutRow<GraphCommit>>,
+	selectedRowId: string | null,
+	direction: RowNavDirection,
+): string | null {
+	const firstRow = rows[0];
+	const lastRow = rows.at(-1);
+	if (firstRow === undefined || lastRow === undefined) {
+		return null;
+	}
+	const currentIndex =
+		selectedRowId === null
+			? -1
+			: rows.findIndex((row) => row.id === selectedRowId);
+
+	switch (direction) {
+		case "first": {
+			return firstRow.id;
+		}
+		case "last": {
+			return lastRow.id;
+		}
+		case "prev": {
+			const target = currentIndex <= 0 ? firstRow : rows[currentIndex - 1];
+			return target !== undefined ? target.id : firstRow.id;
+		}
+		case "next": {
+			if (currentIndex === -1) {
+				return firstRow.id;
+			}
+			const nextRow = rows[Math.min(rows.length - 1, currentIndex + 1)];
+			return nextRow !== undefined ? nextRow.id : lastRow.id;
+		}
+		default: {
+			return assertNeverDirection(direction);
+		}
+	}
+}
+
+export function applySnapshotFailure(
+	model: GraphViewModel,
+	error: CommandError,
+	generation: number,
+): GraphViewModel {
+	if (generation !== model.requestGeneration) {
+		return model;
+	}
+	return {
+		...model,
+		phase: "error",
+		snapshotError: error,
+		loadingNextPage: false,
+	};
+}

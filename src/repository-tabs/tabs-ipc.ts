@@ -2,6 +2,7 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { open as tauriOpenDialog } from "@tauri-apps/plugin-dialog";
 import { Context, Effect, Layer, Option, Queue, Schema, Stream } from "effect";
+import { markOpenRepositoryStart } from "../graph";
 import {
 	type CommandError,
 	type ExecutablesInfo,
@@ -223,9 +224,12 @@ export function makeRepositoryTabsService(
 				toCommandError(cause, "Could not open the folder picker."),
 		}),
 		openTab: (path) =>
-			ensureSelectionSession.pipe(
+			Effect.sync(() => {
+				markOpenRepositoryStart();
+			}).pipe(
+				Effect.andThen(ensureSelectionSession),
 				Effect.ignore,
-				Effect.flatMap(() =>
+				Effect.andThen(
 					invokeAndDecode(
 						"open_tab",
 						TabsSnapshotSchema,

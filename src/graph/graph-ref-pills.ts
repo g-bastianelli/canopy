@@ -1,0 +1,198 @@
+import { View } from "effect/ui";
+import type { Html } from "effect/ui/html";
+import type { GraphViewMessage } from "./graph-view-model";
+import { type GraphRefLabel, splitVisibleRefLabels } from "./ref-labels";
+
+function assertNeverLabel(value: never): never {
+	throw new Error(`Unexpected graph ref label: ${JSON.stringify(value)}`);
+}
+
+function cloudIcon<Msg>(h: Html.H<Msg>) {
+	return h.svg
+		.class("ref-pill-icon")
+		.attrs({
+			viewBox: "0 0 16 16",
+			width: "12",
+			height: "12",
+			fill: "currentColor",
+			"aria-hidden": "true",
+		})
+		.children(
+			h.path.attr(
+				"d",
+				"M4.5 13a3.5 3.5 0 0 1-.4-7A4.5 4.5 0 0 1 12.8 6.5a3.25 3.25 0 0 1-.55 6.5z",
+			),
+		);
+}
+
+function tagIcon<Msg>(h: Html.H<Msg>) {
+	return h.svg
+		.class("ref-pill-icon")
+		.attrs({
+			viewBox: "0 0 16 16",
+			width: "11",
+			height: "11",
+			fill: "none",
+			"aria-hidden": "true",
+		})
+		.children(
+			h.path.attrs({
+				d: "M2.5 2.5h4.7l5.8 5.8-4.7 4.7-5.8-5.8V2.5Z",
+				stroke: "currentColor",
+				"stroke-width": "1.3",
+				"stroke-linejoin": "round",
+			}),
+			h.circle.attrs({ cx: "5.5", cy: "5.5", r: "1", fill: "currentColor" }),
+		);
+}
+
+function detachedHeadIcon<Msg>(h: Html.H<Msg>) {
+	return h.svg
+		.class("ref-pill-icon")
+		.attrs({
+			viewBox: "0 0 16 16",
+			width: "11",
+			height: "11",
+			fill: "none",
+			"aria-hidden": "true",
+		})
+		.children(
+			h.circle.attrs({
+				cx: "8",
+				cy: "8",
+				r: "4.5",
+				stroke: "currentColor",
+				"stroke-width": "1.5",
+				"stroke-dasharray": "2.4 1.8",
+			}),
+		);
+}
+
+function describeLabelTitle(label: GraphRefLabel): string {
+	switch (label.kind) {
+		case "headBranch": {
+			if (!label.hasRemote) {
+				return `Current branch: ${label.name}`;
+			}
+			const remotes = label.remoteBranches.map((r) => r.name).join(", ");
+			return `Current branch: ${label.name} (also on ${remotes})`;
+		}
+		case "detachedHead": {
+			return `Detached HEAD at ${label.commit.slice(0, 7)}`;
+		}
+		case "localBranch": {
+			if (!label.hasRemote) {
+				return `Local branch: ${label.name}`;
+			}
+			const remotes = label.remoteBranches.map((r) => r.name).join(", ");
+			return `Local branch: ${label.name} (also on ${remotes})`;
+		}
+		case "remoteBranch": {
+			return `Remote branch: ${label.name}`;
+		}
+		case "tag": {
+			return `Tag: ${label.name}`;
+		}
+		default: {
+			return assertNeverLabel(label);
+		}
+	}
+}
+
+function renderRefPill(
+	h: Html.H<GraphViewMessage>,
+	label: GraphRefLabel,
+): View.Content<GraphViewMessage> {
+	const title = describeLabelTitle(label);
+	switch (label.kind) {
+		case "headBranch": {
+			return h.span
+				.key(label.key)
+				.class("ref-pill", "ref-pill-head")
+				.attrs({
+					title,
+					"data-ref-kind": "head",
+					...(label.hasRemote ? { "data-has-remote": "true" } : {}),
+				})
+				.children(
+					label.hasRemote ? cloudIcon(h) : View.text(""),
+					h.span.class("ref-pill-text").children(label.name),
+				);
+		}
+		case "detachedHead": {
+			return h.span
+				.key(label.key)
+				.class("ref-pill", "ref-pill-detached")
+				.attrs({ title, "data-ref-kind": "detached-head" })
+				.children(
+					detachedHeadIcon(h),
+					h.span.class("ref-pill-text").children(label.name),
+				);
+		}
+		case "localBranch": {
+			return h.span
+				.key(label.key)
+				.class("ref-pill", "ref-pill-local")
+				.attrs({
+					title,
+					"data-ref-kind": "local",
+					...(label.hasRemote ? { "data-has-remote": "true" } : {}),
+				})
+				.children(
+					label.hasRemote ? cloudIcon(h) : View.text(""),
+					h.span.class("ref-pill-text").children(label.name),
+				);
+		}
+		case "remoteBranch": {
+			return h.span
+				.key(label.key)
+				.class("ref-pill", "ref-pill-remote")
+				.attrs({ title, "data-ref-kind": "remote" })
+				.children(
+					cloudIcon(h),
+					h.span.class("ref-pill-text").children(label.name),
+				);
+		}
+		case "tag": {
+			return h.span
+				.key(label.key)
+				.class("ref-pill", "ref-pill-tag")
+				.attrs({ title, "data-ref-kind": "tag" })
+				.children(
+					tagIcon(h),
+					h.span.class("ref-pill-text").children(label.name),
+				);
+		}
+		default: {
+			return assertNeverLabel(label);
+		}
+	}
+}
+
+export function renderRefsCell(
+	h: Html.H<GraphViewMessage>,
+	labels: ReadonlyArray<GraphRefLabel>,
+): View.Content<GraphViewMessage> {
+	if (labels.length === 0) {
+		return h.div.class("graph-refs-cell").children("");
+	}
+	const { primary, overflow } = splitVisibleRefLabels(labels);
+	return h.div.class("graph-refs-cell").children(
+		primary !== null ? renderRefPill(h, primary) : View.text(""),
+		overflow.length > 0
+			? h.span
+					.class("ref-overflow")
+					.attrs({ tabindex: "0" })
+					.children(
+						h.span
+							.class("ref-pill", "ref-pill-more")
+							.attrs({ "aria-label": `${overflow.length} more refs` })
+							.children(`+${overflow.length}`),
+						h.div
+							.class("ref-overflow-popover")
+							.attrs({ role: "tooltip" })
+							.children(overflow.map((item) => renderRefPill(h, item))),
+					)
+			: View.text(""),
+	);
+}

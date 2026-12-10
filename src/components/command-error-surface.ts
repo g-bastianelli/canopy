@@ -96,7 +96,8 @@ export function renderCommandErrorNotice<Msg>(
 	options: {
 		readonly action: string;
 		readonly error: CommandError;
-		readonly onDismiss: Msg;
+		readonly onDismiss?: Msg;
+		readonly retry?: { readonly label: string; readonly onRetry: Msg };
 	},
 ): View.Content<Msg> {
 	const described = describeCommandError(options.action, options.error);
@@ -144,11 +145,20 @@ export function renderCommandErrorNotice<Msg>(
 			h.div
 				.class("command-error-actions")
 				.children(
-					h.button
-						.attr("type", "button")
-						.class("shell-button", "shell-button-ghost")
-						.on("click", options.onDismiss)
-						.children("Dismiss"),
+					options.retry !== undefined
+						? h.button
+								.attr("type", "button")
+								.class("shell-button", "shell-button-secondary")
+								.on("click", options.retry.onRetry)
+								.children(options.retry.label)
+						: View.text(""),
+					options.onDismiss !== undefined
+						? h.button
+								.attr("type", "button")
+								.class("shell-button", "shell-button-ghost")
+								.on("click", options.onDismiss)
+								.children("Dismiss")
+						: View.text(""),
 				),
 		);
 }

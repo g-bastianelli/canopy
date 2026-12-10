@@ -1637,4 +1637,61 @@ describe("RepositoryShell Scene", () => {
 					.expectNone();
 			}),
 	);
+
+	it.effect(
+		"mounts GraphView inside the active open repository tab panel and switches it across tabs (AC-001, AC-016)",
+		() =>
+			Effect.gen(function* () {
+				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				scene
+					.shared(OperationStateKey, {
+						runningByRepository: { "repo-1": "fetch" },
+					})
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: twoTabsSnapshot,
+						}),
+					);
+
+				const panelOne = scene.get(
+					HtmlLocator.role("tabpanel", { name: "canopy" }),
+				);
+				expect(panelOne.attrs?.["data-repository-id"]).toBe("repo-1");
+				expect(JSON.stringify(scene.view)).toContain(
+					'"key":"repo-1","props":{"repositoryId":"repo-1","repositoryName":"canopy"}',
+				);
+
+				scene
+					.click(HtmlLocator.role("tab", { name: "notom-platform" }))
+					.expectExact(SetActiveTab.make({ tabId: "tab-2", revision: 2 }))
+					.resolve(
+						SetActiveTab,
+						RepositoryShellMessage.SucceededSetActiveTab({
+							snapshot: {
+								...twoTabsSnapshot,
+								activeTabId: "tab-2",
+								revision: 3,
+							},
+							revision: 2,
+						}),
+					);
+
+				const panelTwo = scene.get(
+					HtmlLocator.role("tabpanel", { name: "notom-platform" }),
+				);
+				expect(panelTwo.attrs?.["data-repository-id"]).toBe("repo-2");
+				expect(JSON.stringify(scene.view)).toContain(
+					'"key":"repo-2","props":{"repositoryId":"repo-2","repositoryName":"notom-platform"}',
+				);
+			}),
+	);
 });
