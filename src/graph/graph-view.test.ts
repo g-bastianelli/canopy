@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import { HtmlCommand } from "effect/ui/html";
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Locator, Story } from "effect/ui/testing";
+import { CommitDetailEvents, CommitDetailPanel } from "../commit-detail";
 import type {
 	CommandError,
 	GraphCommit,
@@ -614,6 +615,61 @@ describe("GraphView HtmlScene", () => {
 					)
 					.expect(HtmlLocator.role("heading", { name: "No commits yet" }))
 					.toExist();
+			}),
+	);
+
+	it.effect(
+		"mounts CommitDetailPanel when a commit is selected and handles parent/close events",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(4, 0);
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-detail",
+					repositoryName: "canopy",
+				});
+
+				scene
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-detail",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits),
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.click(Locator.text("Commit message 0"))
+					.expectNone()
+					.expect(Locator.attr("data-commit-hash", commits[0]!.hash))
+					.toHaveAttribute("aria-selected", "true");
+
+				expect(JSON.stringify(scene.view)).toContain(
+					`"key":"repo-detail:${commits[0]!.hash}"`,
+				);
+
+				scene
+					.childEmit(
+						CommitDetailPanel,
+						`repo-detail:${commits[0]!.hash}`,
+						CommitDetailEvents.SelectedParent({ hash: commits[1]!.hash }),
+					)
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(Locator.attr("data-commit-hash", commits[1]!.hash))
+					.toHaveAttribute("aria-selected", "true")
+					.childEmit(
+						CommitDetailPanel,
+						`repo-detail:${commits[1]!.hash}`,
+						CommitDetailEvents.RequestedClose(),
+					)
+					.expectNone()
+					.expect(Locator.attr("data-commit-hash", commits[1]!.hash))
+					.toHaveAttribute("aria-selected", "false");
 			}),
 	);
 

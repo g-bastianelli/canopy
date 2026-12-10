@@ -60,6 +60,20 @@ export type WorktreeInfo = { path: string | null, name: string, head: string | n
 
 export type GraphSnapshot = { refs: RepositoryRefs, worktrees: Array<WorktreeInfo>, history: HistoryPage, };
 
+export type FileChangeStatus = "added" | "modified" | "deleted" | "renamed";
+
+export type ChangedFile = { path: string, oldPath: string | null, pathBytes: Array<number>, oldPathBytes: Array<number> | null, status: FileChangeStatus, isBinary: boolean, additions: number | null, deletions: number | null, };
+
+export type CommitDetail = { hash: string, parents: Array<string>, authorName: string, authorEmail: string, authorTimestamp: number, message: string, files: Array<ChangedFile>, };
+
+export type DiffLineKind = "context" | "addition" | "deletion" | "noNewline";
+
+export type DiffLine = { kind: DiffLineKind, oldLine: number | null, newLine: number | null, text: string, };
+
+export type DiffHunk = { header: string, oldStart: number, oldCount: number, newStart: number, newCount: number, lines: Array<DiffLine>, };
+
+export type FileDiff = { path: string, oldPath: string | null, status: FileChangeStatus, isBinary: boolean, additions: number | null, deletions: number | null, oldMode: string | null, newMode: string | null, isTruncated: boolean, hunks: Array<DiffHunk>, };
+
 export type ParadevWorkspace = { id: string, worktreePath: string, branch: string | null, url: string | null, };
 
 export type OpenWorktreeResult = { "kind": "openedInParadev", workspace: ParadevWorkspace, } | { "kind": "openedInCanopyTab", snapshot: TabsSnapshot, paradevError: CommandError | null, } | { "kind": "missing", name: string, path: string, reason: string | null, };

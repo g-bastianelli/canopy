@@ -3,7 +3,11 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_HISTORY_PAGE_SIZE, REPOSITORY_EVENTS } from "./bindings";
 import type {
 	CommandError,
+	CommitDetail,
+	DiffLineKind,
 	FailureClass,
+	FileChangeStatus,
+	FileDiff,
 	GraphSnapshot,
 	HeadState,
 	HistoryPage,
@@ -97,6 +101,64 @@ function isGraphSnapshot(value: unknown): value is GraphSnapshot {
 		"refs" in value &&
 		"worktrees" in value &&
 		"history" in value
+	);
+}
+
+function formatFileChangeStatus(status: FileChangeStatus): string {
+	switch (status) {
+		case "added": {
+			return "A";
+		}
+		case "modified": {
+			return "M";
+		}
+		case "deleted": {
+			return "D";
+		}
+		case "renamed": {
+			return "R";
+		}
+		default: {
+			return assertNever(status);
+		}
+	}
+}
+
+function formatDiffLineKind(kind: DiffLineKind): string {
+	switch (kind) {
+		case "context": {
+			return " ";
+		}
+		case "addition": {
+			return "+";
+		}
+		case "deletion": {
+			return "-";
+		}
+		case "noNewline": {
+			return "\\";
+		}
+		default: {
+			return assertNever(kind);
+		}
+	}
+}
+
+function isCommitDetail(value: unknown): value is CommitDetail {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		"hash" in value &&
+		"files" in value
+	);
+}
+
+function isFileDiff(value: unknown): value is FileDiff {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		"path" in value &&
+		"hunks" in value
 	);
 }
 
@@ -205,6 +267,72 @@ describe("generated IPC bindings", () => {
 		expect(Schema.decodeUnknownSync(GraphSnapshotSchema)(rawSnapshot)).toEqual(
 			snapshot,
 		);
+	});
+
+	it("exposes CommitDetail and FileDiff contract types", () => {
+		expect(formatFileChangeStatus("added")).toBe("A");
+		expect(formatFileChangeStatus("renamed")).toBe("R");
+		expect(formatDiffLineKind("addition")).toBe("+");
+		expect(formatDiffLineKind("noNewline")).toBe("\\");
+
+		const CommitDetailSchema = Schema.declare<CommitDetail>(isCommitDetail);
+		const FileDiffSchema = Schema.declare<FileDiff>(isFileDiff);
+
+		const detail: CommitDetail = {
+			hash: "1111111111111111111111111111111111111111",
+			parents: [],
+			authorName: "Ada",
+			authorEmail: "ada@example.com",
+			authorTimestamp: 1_733_600_000,
+			message: "init",
+			files: [
+				{
+					path: "README.md",
+					oldPath: null,
+					pathBytes: Array.from(new TextEncoder().encode("README.md")),
+					oldPathBytes: null,
+					status: "added",
+					isBinary: false,
+					additions: 1,
+					deletions: 0,
+				},
+			],
+		};
+		const diff: FileDiff = {
+			path: "README.md",
+			oldPath: null,
+			status: "added",
+			isBinary: false,
+			additions: 1,
+			deletions: 0,
+			oldMode: null,
+			newMode: "100644",
+			isTruncated: false,
+			hunks: [
+				{
+					header: "@@ -0,0 +1,1 @@",
+					oldStart: 0,
+					oldCount: 0,
+					newStart: 1,
+					newCount: 1,
+					lines: [
+						{
+							kind: "addition",
+							oldLine: null,
+							newLine: 1,
+							text: "# Canopy",
+						},
+					],
+				},
+			],
+		};
+
+		const rawDetail: unknown = detail;
+		const rawDiff: unknown = diff;
+		expect(Schema.decodeUnknownSync(CommitDetailSchema)(rawDetail)).toEqual(
+			detail,
+		);
+		expect(Schema.decodeUnknownSync(FileDiffSchema)(rawDiff)).toEqual(diff);
 	});
 
 	it("supports exhaustive matching on OpenWorktreeResult", () => {

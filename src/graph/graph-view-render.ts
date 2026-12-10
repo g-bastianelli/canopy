@@ -1,5 +1,6 @@
 import { type Mount, View } from "effect/ui";
 import { Html, HtmlKeyboard } from "effect/ui/html";
+import { CommitDetailPanel } from "../commit-detail";
 import { renderCommandErrorNotice } from "../components";
 import type { GraphCommit, HeadState } from "../ipc/bindings";
 import type { WorktreeLabel } from "../worktrees";
@@ -11,6 +12,7 @@ import {
 	laneColorVar,
 	laneInkVar,
 } from "./graph-svg";
+import { resolveSelectedCommitHash } from "./graph-selection";
 import { GraphViewMessage, type GraphViewModel } from "./graph-view-model";
 import { computeVisibleRange } from "./graph-viewport";
 import type { GraphLayoutRow } from "./lane-layout";
@@ -219,111 +221,130 @@ export function renderGraphView(
 			row.id === model.selectedRowId ||
 			(!hasAnySelection && row.rowIndex === 0),
 	);
+	const selectedCommitHash = resolveSelectedCommitHash(model);
 
-	return h.div
-		.class("graph-surface")
-		.attrs({
-			role: "grid",
-			"aria-label": `${repositoryName} commit graph`,
-			"aria-rowcount": String(data.rows.length + 1),
-			"data-repository-id": repositoryId,
-		})
-		.children(
-			h.div
-				.ref(graphViewportRef)
-				.class("graph-scroll")
-				.attrs({
-					tabindex: renderedHasTabStop ? undefined : "0",
+	return h.div.class("graph-workbench").children(
+		h.div
+			.class("graph-surface")
+			.attrs({
+				role: "grid",
+				"aria-label": `${repositoryName} commit graph`,
+				"aria-rowcount": String(data.rows.length + 1),
+				"data-repository-id": repositoryId,
+			})
+			.children(
+				h.div
+					.ref(graphViewportRef)
+					.class("graph-scroll")
+					.attrs({
+						tabindex: renderedHasTabStop ? undefined : "0",
+					})
+					.on("scroll", ({ top }) => GraphViewMessage.Scrolled({ top }))
+					.on("keydown", rowNavShortcuts, { preventDefault: true })
+					.onMount(viewportMount)
+					.children(
+						h.div
+							.class("graph-header")
+							.attrs({ role: "row", "aria-rowindex": "1" })
+							.children(
+								h.div
+									.class("graph-header-cell", "graph-refs-cell")
+									.attrs({ role: "columnheader" })
+									.children("Branch / Tag"),
+								h.div
+									.class("graph-header-cell", "graph-lanes-cell")
+									.style({ width: `${graphColumnWidth}px` })
+									.attrs({ role: "columnheader" })
+									.children("Graph"),
+								h.div
+									.class("graph-header-cell", "graph-message-cell")
+									.attrs({ role: "columnheader" })
+									.children("Message"),
+								h.div
+									.class("graph-header-cell", "graph-author-cell")
+									.attrs({ role: "columnheader" })
+									.children("Author"),
+								h.div
+									.class("graph-header-cell", "graph-date-cell")
+									.attrs({ role: "columnheader" })
+									.children("Date"),
+							),
+						h.div
+							.class("graph-canvas")
+							.style({ height: `${range.totalHeight}px` })
+							.children(
+								visibleRows.map((row) => {
+									const labels =
+										row.node.kind === "commit"
+											? (data.refLabelsByCommit.get(row.node.commit.hash) ?? [])
+											: [];
+									const worktrees =
+										row.node.kind === "commit"
+											? (data.worktreeLabelsByCommit.get(
+													row.node.commit.hash,
+												) ?? [])
+											: [];
+									const offsetInViewport =
+										row.rowIndex * GRAPH_ROW_HEIGHT - model.scrollTop;
+									const openUpward =
+										offsetInViewport > model.viewportHeight - 160 &&
+										offsetInViewport > 120;
+									return renderGraphRow(
+										h,
+										row,
+										labels,
+										worktrees,
+										graphColumnWidth,
+										model.selectedRowId,
+										model.openOverflowRowId,
+										hasAnySelection,
+										openUpward,
+									);
+								}),
+							),
+						model.loadingNextPage
+							? h.div
+									.class("graph-page-status")
+									.attrs({ role: "status", "aria-live": "polite" })
+									.children("Loading older commits\u2026")
+							: model.nextPageError !== null
+								? renderCommandErrorNotice(h, {
+										action: "Load older commits",
+										error: model.nextPageError,
+										onDismiss: GraphViewMessage.DismissedNextPageError(),
+										retry: {
+											label: "Retry",
+											onRetry: GraphViewMessage.RetriedNextPage(),
+										},
+									})
+								: model.blockedNextPageOffset !== null
+									? h.div
+											.class("graph-page-status")
+											.children(
+												h.span.children("Older history failed to load."),
+												h.button
+													.attr("type", "button")
+													.class("shell-button", "shell-button-secondary")
+													.on("click", GraphViewMessage.RetriedNextPage())
+													.children("Retry loading older commits"),
+											)
+									: View.text(""),
+					),
+			),
+		selectedCommitHash !== null
+			? CommitDetailPanel(h, {
+					key: `${repositoryId}:${selectedCommitHash}`,
+					props: {
+						repositoryId,
+						commitHash: selectedCommitHash,
+						loadedCommitHashes: data.commitHashes,
+					},
+					onEmit: {
+						SelectedParent: ({ hash }) =>
+							GraphViewMessage.SelectedParentCommit({ hash }),
+						RequestedClose: () => GraphViewMessage.ClearedSelection(),
+					},
 				})
-				.on("scroll", ({ top }) => GraphViewMessage.Scrolled({ top }))
-				.on("keydown", rowNavShortcuts, { preventDefault: true })
-				.onMount(viewportMount)
-				.children(
-					h.div
-						.class("graph-header")
-						.attrs({ role: "row", "aria-rowindex": "1" })
-						.children(
-							h.div
-								.class("graph-header-cell", "graph-refs-cell")
-								.attrs({ role: "columnheader" })
-								.children("Branch / Tag"),
-							h.div
-								.class("graph-header-cell", "graph-lanes-cell")
-								.style({ width: `${graphColumnWidth}px` })
-								.attrs({ role: "columnheader" })
-								.children("Graph"),
-							h.div
-								.class("graph-header-cell", "graph-message-cell")
-								.attrs({ role: "columnheader" })
-								.children("Message"),
-							h.div
-								.class("graph-header-cell", "graph-author-cell")
-								.attrs({ role: "columnheader" })
-								.children("Author"),
-							h.div
-								.class("graph-header-cell", "graph-date-cell")
-								.attrs({ role: "columnheader" })
-								.children("Date"),
-						),
-					h.div
-						.class("graph-canvas")
-						.style({ height: `${range.totalHeight}px` })
-						.children(
-							visibleRows.map((row) => {
-								const labels =
-									row.node.kind === "commit"
-										? (data.refLabelsByCommit.get(row.node.commit.hash) ?? [])
-										: [];
-								const worktrees =
-									row.node.kind === "commit"
-										? (data.worktreeLabelsByCommit.get(row.node.commit.hash) ??
-											[])
-										: [];
-								const offsetInViewport =
-									row.rowIndex * GRAPH_ROW_HEIGHT - model.scrollTop;
-								const openUpward =
-									offsetInViewport > model.viewportHeight - 160 &&
-									offsetInViewport > 120;
-								return renderGraphRow(
-									h,
-									row,
-									labels,
-									worktrees,
-									graphColumnWidth,
-									model.selectedRowId,
-									model.openOverflowRowId,
-									hasAnySelection,
-									openUpward,
-								);
-							}),
-						),
-					model.loadingNextPage
-						? h.div
-								.class("graph-page-status")
-								.attrs({ role: "status", "aria-live": "polite" })
-								.children("Loading older commits\u2026")
-						: model.nextPageError !== null
-							? renderCommandErrorNotice(h, {
-									action: "Load older commits",
-									error: model.nextPageError,
-									onDismiss: GraphViewMessage.DismissedNextPageError(),
-									retry: {
-										label: "Retry",
-										onRetry: GraphViewMessage.RetriedNextPage(),
-									},
-								})
-							: model.blockedNextPageOffset !== null
-								? h.div
-										.class("graph-page-status")
-										.children(
-											h.span.children("Older history failed to load."),
-											h.button
-												.attr("type", "button")
-												.class("shell-button", "shell-button-secondary")
-												.on("click", GraphViewMessage.RetriedNextPage())
-												.children("Retry loading older commits"),
-										)
-								: View.text(""),
-				),
-		);
+			: View.text(""),
+	);
 }
