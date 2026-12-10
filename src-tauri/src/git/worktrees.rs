@@ -236,8 +236,10 @@ fn read_configured_primary_worktree(
 
     // Fallback when `common_dir` discovery is skipped (for example under
     // checkout-scoped `safe.directory`) or when `GIT_CONFIG` hides `local`
-    // scope: query shared config files directly so neither `GIT_CONFIG` nor a
-    // linked checkout's `config.worktree` overrides primary `core.worktree`.
+    // scope: query shared config files in `common_dir`'s primary context
+    // (`--git-dir` + `--work-tree`), reading `extensions.worktreeConfig` with
+    // `--no-includes` just as Git does, while the caller still validates the
+    // resolved checkout with Git's own ownership check.
     let shared_config = common_dir.join("config");
     if !shared_config.is_file() {
         return Ok(None);
@@ -247,8 +249,12 @@ fn read_configured_primary_worktree(
         runner,
         repo_path,
         [
+            OsStr::new("--git-dir"),
+            common_dir.as_os_str(),
+            OsStr::new("--work-tree"),
+            common_dir.as_os_str(),
             OsStr::new("config"),
-            OsStr::new("--includes"),
+            OsStr::new("--no-includes"),
             OsStr::new("--null"),
             OsStr::new("--file"),
             shared_config.as_os_str(),
@@ -267,6 +273,10 @@ fn read_configured_primary_worktree(
                 runner,
                 repo_path,
                 [
+                    OsStr::new("--git-dir"),
+                    common_dir.as_os_str(),
+                    OsStr::new("--work-tree"),
+                    common_dir.as_os_str(),
                     OsStr::new("config"),
                     OsStr::new("--includes"),
                     OsStr::new("--null"),
@@ -285,6 +295,10 @@ fn read_configured_primary_worktree(
         runner,
         repo_path,
         [
+            OsStr::new("--git-dir"),
+            common_dir.as_os_str(),
+            OsStr::new("--work-tree"),
+            common_dir.as_os_str(),
             OsStr::new("config"),
             OsStr::new("--includes"),
             OsStr::new("--null"),
