@@ -1,7 +1,8 @@
 import { View } from "effect/ui";
 import { Html, HtmlKeyboard } from "effect/ui/html";
+import { renderCommandErrorNotice } from "../components";
+import { GraphView } from "../graph";
 import type { TabEntry } from "../ipc/bindings";
-import { renderCommandErrorNotice } from "./command-error-surface";
 import {
 	brandLockup,
 	renderMissingGitScreen,
@@ -276,13 +277,13 @@ function renderWorkspace(
 				"data-repository-id": activeTab.repository.id,
 			})
 			.children(
-				h.div
-					.class("repository-body-placeholder")
-					.children(
-						h.h2
-							.class("repository-body-title")
-							.children(activeTab.repository.name),
-					),
+				GraphView(h, {
+					key: activeTab.repository.id,
+					props: {
+						repositoryId: activeTab.repository.id,
+						repositoryName: activeTab.repository.name,
+					},
+				}),
 			),
 	);
 }

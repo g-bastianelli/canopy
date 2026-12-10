@@ -5,6 +5,7 @@ import { Html } from "effect/ui/html";
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 import type { CommandError } from "../ipc/bindings";
+import { CommandErrorSchema } from "../ipc/command-error";
 import {
 	describeCommandError,
 	renderCommandErrorNotice,
@@ -12,38 +13,43 @@ import {
 
 const TestHarnessMessage = UiSchema.TaggedEnum({
 	Dismissed: {},
+	Retried: {},
 });
-
-const CommandErrorSchema = Schema.declare<CommandError>(
-	(value): value is CommandError =>
-		typeof value === "object" &&
-		value !== null &&
-		"message" in value &&
-		"output" in value &&
-		"failureClass" in value,
-);
 
 const ErrorSurfaceHarness = Html.component({
 	name: "ErrorSurfaceHarness",
 	props: Schema.Struct({
 		action: Schema.String,
 		error: CommandErrorSchema,
+		showRetry: Schema.Boolean,
 	}),
-	model: Schema.Struct({ dismissed: Schema.Boolean }),
+	model: Schema.Struct({ dismissed: Schema.Boolean, retries: Schema.Finite }),
 	message: TestHarnessMessage,
 }).make({
-	init: () => ({ dismissed: false }),
+	init: () => ({ dismissed: false, retries: 0 }),
 	update: {
-		Dismissed: () => ({ dismissed: true }),
+		Dismissed: ($) => $.evolve({ dismissed: true }),
+		Retried: ($) => $.evolve({ retries: (n) => n + 1 }),
 	},
 	view: (h, model) =>
 		model.dismissed
 			? h.p("Dismissed")
-			: renderCommandErrorNotice(h, {
-					action: h.props.action,
-					error: h.props.error,
-					onDismiss: TestHarnessMessage.Dismissed(),
-				}),
+			: h.div(
+					renderCommandErrorNotice(h, {
+						action: h.props.action,
+						error: h.props.error,
+						onDismiss: TestHarnessMessage.Dismissed(),
+						...(h.props.showRetry
+							? {
+									retry: {
+										label: "Retry",
+										onRetry: TestHarnessMessage.Retried(),
+									},
+								}
+							: {}),
+					}),
+					h.p.attr("data-retries", String(model.retries)).children(""),
+				),
 });
 
 describe("describeCommandError", () => {
@@ -107,6 +113,7 @@ describe("renderCommandErrorNotice", () => {
 				const scene = yield* HtmlScene.make(ErrorSurfaceHarness, {
 					action: "Commit",
 					error,
+					showRetry: false,
 				});
 
 				scene
@@ -123,5 +130,30 @@ describe("renderCommandErrorNotice", () => {
 					.expect(Locator.text("Dismissed"))
 					.toExist();
 			}),
+	);
+
+	it.effect("renders an explicit Retry action when requested", () =>
+		Effect.gen(function* () {
+			const error: CommandError = {
+				message: "git log failed",
+				output: "fatal: bad object",
+				command: "git log --topo-order",
+				exitCode: 128,
+				failureClass: { kind: "Other" },
+			};
+			const scene = yield* HtmlScene.make(ErrorSurfaceHarness, {
+				action: "Load graph",
+				error,
+				showRetry: true,
+			});
+
+			scene
+				.expect(HtmlLocator.role("button", { name: "Retry" }))
+				.toExist()
+				.click(HtmlLocator.role("button", { name: "Retry" }))
+				.expectNone()
+				.expect(Locator.attr("data-retries", "1"))
+				.toExist();
+		}),
 	);
 });
