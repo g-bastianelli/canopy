@@ -332,15 +332,26 @@ enum ConfigProbe {
     Failed(CommandError),
 }
 
+fn usable_ceiling_dir(common_dir: &Path) -> Option<&Path> {
+    // Git splits `GIT_CEILING_DIRECTORIES` on `:`, so skip bounded discovery if
+    // the parent directory contains `:` and cannot be represented safely.
+    common_dir
+        .parent()
+        .filter(|parent| !parent.as_os_str().as_bytes().contains(&b':'))
+}
+
 fn resolve_fallback_probe_failure(
     runner: &ProcessRunner,
     repo_path: &Path,
     common_dir: &Path,
     err: CommandError,
 ) -> Result<Option<Vec<u8>>, CommandError> {
+    let Some(ceiling) = usable_ceiling_dir(common_dir) else {
+        return Ok(None);
+    };
     let output = runner.run_git_config_probe(
         repo_path,
-        common_dir.parent(),
+        Some(ceiling),
         [
             OsStr::new("-C"),
             common_dir.as_os_str(),
@@ -348,7 +359,9 @@ fn resolve_fallback_probe_failure(
             common_dir.as_os_str(),
             OsStr::new("-c"),
             OsStr::new("safe.bareRepository=all"),
-            OsStr::new("patch-id"),
+            OsStr::new("hash-object"),
+            OsStr::new("--no-filters"),
+            OsStr::new("--stdin"),
         ],
     )?;
     if output.success {
@@ -392,9 +405,12 @@ fn read_primary_scoped_worktree(
     // `config.worktree` and `includeIf.gitdir` match primary Git behavior, while
     // `--work-tree <common_dir>` avoids chdir failures on stale `core.worktree`
     // and `-C <common_dir>` preserves Git's ownership checks.
+    let Some(ceiling) = usable_ceiling_dir(common_dir) else {
+        return Ok(None);
+    };
     let output = runner.run_git_config_probe(
         repo_path,
-        common_dir.parent(),
+        Some(ceiling),
         [
             OsStr::new("-C"),
             common_dir.as_os_str(),
