@@ -9,7 +9,7 @@ use crate::repositories::events::{OPERATION_STARTED_EVENT, OperationStartedEvent
 use crate::repositories::registry::RepositoryId;
 use crate::repositories::tabs::{SelectionSessionId, TabEntry, TabId, TabsSnapshot};
 
-fn emit_active_operations_for_snapshot(
+pub(crate) fn emit_active_operations_for_snapshot(
     app_handle: &AppHandle,
     state: &BackendState,
     snapshot: &TabsSnapshot,

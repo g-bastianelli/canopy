@@ -1,6 +1,11 @@
 import { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
-import type { GraphViewMessage } from "./graph-view-model";
+import {
+	renderWorktreePill,
+	toWorktreeActivation,
+	type WorktreeLabel,
+} from "../worktrees";
+import { GraphViewMessage } from "./graph-view-model";
 import { type GraphRefLabel, splitVisibleRefLabels } from "./ref-labels";
 
 function assertNeverLabel(value: never): never {
@@ -169,36 +174,58 @@ function renderRefPill(
 	}
 }
 
+function renderWorktreeLabelPill(
+	h: Html.H<GraphViewMessage>,
+	worktree: WorktreeLabel,
+): View.Content<GraphViewMessage> {
+	return renderWorktreePill(h, worktree, {
+		onActivate: GraphViewMessage.ClickedWorktree({
+			worktree: toWorktreeActivation(worktree),
+		}),
+	});
+}
+
 export function renderRefsCell(
 	h: Html.H<GraphViewMessage>,
 	labels: ReadonlyArray<GraphRefLabel>,
+	worktrees: ReadonlyArray<WorktreeLabel>,
 	openUpward: boolean,
 ): View.Content<GraphViewMessage> {
-	if (labels.length === 0) {
+	if (labels.length === 0 && worktrees.length === 0) {
 		return h.div
 			.class("graph-refs-cell")
 			.attrs({ role: "gridcell" })
 			.children("");
 	}
 	const { primary, overflow } = splitVisibleRefLabels(labels);
+	const [primaryWorktree, ...overflowWorktrees] = worktrees;
+	const overflowCount = overflow.length + overflowWorktrees.length;
 	return h.div
 		.class("graph-refs-cell")
 		.attrs({ role: "gridcell" })
 		.children(
 			primary !== null ? renderRefPill(h, primary) : View.text(""),
-			overflow.length > 0
+			primaryWorktree !== undefined
+				? renderWorktreeLabelPill(h, primaryWorktree)
+				: View.text(""),
+			overflowCount > 0
 				? h.span
 						.class("ref-overflow", ...(openUpward ? ["ref-overflow-up"] : []))
 						.attrs({ tabindex: "0" })
 						.children(
 							h.span
 								.class("ref-pill", "ref-pill-more")
-								.attrs({ "aria-label": `${overflow.length} more refs` })
-								.children(`+${overflow.length}`),
+								.attrs({ "aria-label": `${overflowCount} more refs` })
+								.children(`+${overflowCount}`),
 							h.div
 								.class("ref-overflow-popover")
 								.attrs({ role: "tooltip" })
-								.children(overflow.map((item) => renderRefPill(h, item))),
+								.children(
+									overflow.map((item) => renderRefPill(h, item)),
+									overflowWorktrees.map((item) =>
+										renderWorktreeLabelPill(h, item),
+									),
+								),
 						)
 				: View.text(""),
 		);

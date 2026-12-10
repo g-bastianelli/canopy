@@ -2,6 +2,7 @@ mod commands;
 mod git;
 pub mod ipc_bindings;
 mod menu;
+mod paradev;
 mod repositories;
 mod shell_env;
 mod updater;
@@ -86,6 +87,7 @@ pub fn run() {
             commands::tabs::get_running_operations,
             commands::graph::get_graph_snapshot,
             commands::graph::get_graph_history_page,
+            commands::worktrees::open_worktree,
         ]);
 
     let builder = if updater::is_plugin_configured(context.config().plugins.0.get("updater")) {

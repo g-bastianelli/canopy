@@ -2,6 +2,7 @@ import { type Mount, View } from "effect/ui";
 import { Html, HtmlKeyboard } from "effect/ui/html";
 import { renderCommandErrorNotice } from "../components";
 import type { GraphCommit, HeadState } from "../ipc/bindings";
+import type { WorktreeLabel } from "../worktrees";
 import { renderRefsCell } from "./graph-ref-pills";
 import { renderRowSvg } from "./graph-row-svg";
 import {
@@ -77,6 +78,7 @@ function renderGraphRow(
 	h: Html.H<GraphViewMessage>,
 	row: GraphLayoutRow<GraphCommit>,
 	labels: ReadonlyArray<GraphRefLabel>,
+	worktrees: ReadonlyArray<WorktreeLabel>,
 	graphColumnWidth: number,
 	selectedRowId: string | null,
 	hasAnySelection: boolean,
@@ -114,12 +116,19 @@ function renderGraphRow(
 		.on("click", GraphViewMessage.ClickedRow({ rowId: row.id }))
 		.on("keydown", rowNavShortcuts, { preventDefault: true })
 		.children(
-			renderRefsCell(h, labels, openUpward),
+			renderRefsCell(h, labels, worktrees, openUpward),
 			h.div
 				.class("graph-lanes-cell")
 				.style({ width: `${graphColumnWidth}px` })
 				.attrs({ role: "gridcell" })
-				.children(renderRowSvg(h, row, labels.length > 0, graphColumnWidth)),
+				.children(
+					renderRowSvg(
+						h,
+						row,
+						labels.length > 0 || worktrees.length > 0,
+						graphColumnWidth,
+					),
+				),
 			h.div
 				.class("graph-message-cell")
 				.attrs({ role: "gridcell", title: subject })
@@ -259,6 +268,11 @@ export function renderGraphView(
 									row.node.kind === "commit"
 										? (data.refLabelsByCommit.get(row.node.commit.hash) ?? [])
 										: [];
+								const worktrees =
+									row.node.kind === "commit"
+										? (data.worktreeLabelsByCommit.get(row.node.commit.hash) ??
+											[])
+										: [];
 								const offsetInViewport =
 									row.rowIndex * GRAPH_ROW_HEIGHT - model.scrollTop;
 								const openUpward =
@@ -268,6 +282,7 @@ export function renderGraphView(
 									h,
 									row,
 									labels,
+									worktrees,
 									graphColumnWidth,
 									model.selectedRowId,
 									hasAnySelection,

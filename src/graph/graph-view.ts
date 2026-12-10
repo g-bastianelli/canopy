@@ -1,8 +1,8 @@
-import { Effect, Layer, Queue, Schema, Stream } from "effect";
-import { Command, Component, Mount } from "effect/ui";
+import { Effect, Layer, Schema } from "effect";
+import { Command, Component, Mount, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
+import { WorktreeActivation } from "../worktrees";
 import { GraphIpc } from "./graph-ipc";
-import { markGraphFirstPaint } from "./graph-timing";
 import {
 	applyNextPageLoaded,
 	applySnapshotFailure,
@@ -14,6 +14,9 @@ import {
 	resolveRowNavSelection,
 } from "./graph-view-model";
 import { renderGraphView, selectedRowRef } from "./graph-view-render";
+import { ObserveViewportHeight } from "./graph-viewport-mount";
+
+export { ObserveViewportHeight };
 
 export class LoadGraphSnapshot extends Command.Service<LoadGraphSnapshot>()(
 	"graph/LoadGraphSnapshot",
@@ -87,71 +90,6 @@ export class LoadNextHistoryPage extends Command.Service<LoadNextHistoryPage>()(
 	);
 }
 
-export const ObserveViewportHeight = Mount.makeStream(
-	"ObserveViewportHeight",
-	{
-		args: {
-			repositoryId: Schema.String,
-			ready: Schema.Boolean,
-			keyboardScrollTop: Schema.Finite,
-			keyboardScrollRevision: Schema.Finite,
-		},
-	},
-	(node: HTMLElement, initialArgs, changes) =>
-		Stream.callback<number>(
-			Effect.fnUntraced(function* (queue) {
-				let painted = false;
-				let appliedScrollRevision = initialArgs.keyboardScrollRevision;
-				const schedulePaintMark = (repositoryId: string, ready: boolean) => {
-					if (painted || !ready) return;
-					painted = true;
-					if (typeof globalThis.requestAnimationFrame === "function") {
-						globalThis.requestAnimationFrame(() => {
-							globalThis.requestAnimationFrame(() => {
-								markGraphFirstPaint(repositoryId);
-							});
-						});
-					} else {
-						markGraphFirstPaint(repositoryId);
-					}
-				};
-
-				const emitHeight = () => {
-					if (typeof node.clientHeight === "number" && node.clientHeight > 0) {
-						Queue.offerUnsafe(queue, node.clientHeight);
-					}
-				};
-
-				emitHeight();
-				schedulePaintMark(initialArgs.repositoryId, initialArgs.ready);
-
-				if (typeof globalThis.ResizeObserver === "function") {
-					yield* Effect.acquireRelease(
-						Effect.sync(() => {
-							const observer = new globalThis.ResizeObserver(() => {
-								emitHeight();
-							});
-							observer.observe(node);
-							return observer;
-						}),
-						(observer) => Effect.sync(() => observer.disconnect()),
-					);
-				}
-
-				yield* Stream.runForEach(changes, (args) =>
-					Effect.sync(() => {
-						emitHeight();
-						schedulePaintMark(args.repositoryId, args.ready);
-						if (args.keyboardScrollRevision !== appliedScrollRevision) {
-							appliedScrollRevision = args.keyboardScrollRevision;
-							node.scrollTop = args.keyboardScrollTop;
-						}
-					}),
-				).pipe(Effect.forkScoped);
-			}),
-		),
-);
-
 function planNextPage(repositoryId: string, nextModel: GraphViewModel) {
 	const offset = needsNextPage(nextModel);
 	if (offset === null) {
@@ -173,6 +111,14 @@ function planNextPage(repositoryId: string, nextModel: GraphViewModel) {
 	} as const;
 }
 
+export const GraphViewEvents = UiSchema.TaggedEnum({
+	WorktreeActivated: {
+		repositoryId: Schema.String,
+		worktree: WorktreeActivation,
+	},
+});
+export type GraphViewEvents = typeof GraphViewEvents.Type;
+
 export const GraphViewNoDeps = Html.component({
 	name: "GraphView",
 	props: Schema.Struct({
@@ -181,6 +127,7 @@ export const GraphViewNoDeps = Html.component({
 	}),
 	model: GraphViewModel,
 	message: GraphViewMessage,
+	events: GraphViewEvents,
 }).make({
 	init: ($) => {
 		const model = createInitialGraphModel();
@@ -244,6 +191,13 @@ export const GraphViewNoDeps = Html.component({
 				: planned.model;
 		},
 		ClickedRow: ($, { rowId }) => $.evolve({ selectedRowId: rowId }),
+		ClickedWorktree: ($, { worktree }) =>
+			$.emit(
+				GraphViewEvents.WorktreeActivated({
+					repositoryId: $.props.repositoryId,
+					worktree,
+				}),
+			),
 		PressedRowNav: ($, { direction }) => {
 			if ($.model.data === null) {
 				return $.model;

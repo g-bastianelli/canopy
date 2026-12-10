@@ -7,6 +7,7 @@ import type {
 	GraphSnapshot,
 	HeadState,
 	HistoryPage,
+	OpenWorktreeResult,
 	RepositorySession,
 } from "./bindings";
 
@@ -41,6 +42,23 @@ function formatHeadState(head: HeadState): string {
 		}
 		default: {
 			return assertNever(head);
+		}
+	}
+}
+
+function formatOpenWorktreeResult(result: OpenWorktreeResult): string {
+	switch (result.kind) {
+		case "openedInParadev": {
+			return `paradev:${result.workspace.id}`;
+		}
+		case "openedInCanopyTab": {
+			return `tab:${result.snapshot.activeTabId ?? "none"}`;
+		}
+		case "missing": {
+			return `missing:${result.name}`;
+		}
+		default: {
+			return assertNever(result);
 		}
 	}
 }
@@ -187,5 +205,32 @@ describe("generated IPC bindings", () => {
 		expect(Schema.decodeUnknownSync(GraphSnapshotSchema)(rawSnapshot)).toEqual(
 			snapshot,
 		);
+	});
+
+	it("supports exhaustive matching on OpenWorktreeResult", () => {
+		const openedParadev: OpenWorktreeResult = {
+			kind: "openedInParadev",
+			workspace: {
+				id: "ws-1",
+				worktreePath: "/repos/wt-1",
+				branch: "feat/wt-1",
+				url: "paradev://v2-workspace/ws-1",
+			},
+		};
+		const openedTab: OpenWorktreeResult = {
+			kind: "openedInCanopyTab",
+			snapshot: { tabs: [], activeTabId: "tab-1", revision: 1 },
+			paradevError: null,
+		};
+		const missing: OpenWorktreeResult = {
+			kind: "missing",
+			name: "wt-gone",
+			path: "/repos/wt-gone",
+			reason: "missing dir",
+		};
+
+		expect(formatOpenWorktreeResult(openedParadev)).toBe("paradev:ws-1");
+		expect(formatOpenWorktreeResult(openedTab)).toBe("tab:tab-1");
+		expect(formatOpenWorktreeResult(missing)).toBe("missing:wt-gone");
 	});
 });

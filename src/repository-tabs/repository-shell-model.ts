@@ -2,11 +2,19 @@ import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import type { CommandError, TabEntry, TabsSnapshot } from "../ipc/bindings";
 import {
+	OpenWorktreeResultSchema,
+	WorktreeActivation,
+	WorktreeNotice,
+} from "../worktrees";
+import { planTabNavUpdate, TabNavDirection } from "./tab-navigation";
+import {
 	CommandErrorSchema,
 	ExecutablesInfoSchema,
 	TabEntrySchema,
 	TabsSnapshotSchema,
 } from "./tabs-ipc";
+
+export { planTabNavUpdate };
 
 const StartupPhase = Schema.Literals(["loading", "ready", "missingGit"]);
 
@@ -14,14 +22,6 @@ const ShellErrorSchema = Schema.Struct({
 	action: Schema.String,
 	error: CommandErrorSchema,
 });
-
-export const TabNavDirection = Schema.Literals([
-	"prev",
-	"next",
-	"first",
-	"last",
-]);
-export type TabNavDirection = typeof TabNavDirection.Type;
 
 export const RepositoryShellModel = Schema.Struct({
 	phase: StartupPhase,
@@ -32,6 +32,8 @@ export const RepositoryShellModel = Schema.Struct({
 	selectionRevision: Schema.Finite,
 	pendingSelection: Schema.Boolean,
 	shellError: Schema.NullOr(ShellErrorSchema),
+	worktreeNotice: Schema.NullOr(WorktreeNotice),
+	openingWorktreePath: Schema.NullOr(Schema.String),
 	openingFolder: Schema.Boolean,
 	closingTabIds: Schema.Array(Schema.String),
 	focusedTabId: Schema.NullOr(Schema.String),
@@ -70,6 +72,19 @@ export const RepositoryShellMessage = UiSchema.TaggedEnum({
 		tabId: Schema.String,
 	},
 	ClickedDismissError: {},
+	ActivatedWorktree: {
+		repositoryId: Schema.String,
+		worktree: WorktreeActivation,
+	},
+	SucceededOpenWorktree: {
+		result: OpenWorktreeResultSchema,
+		worktreePath: Schema.String,
+	},
+	FailedOpenWorktree: {
+		error: CommandErrorSchema,
+		worktreePath: Schema.String,
+	},
+	ClickedDismissWorktreeNotice: {},
 	FocusedTabTrigger: { tabId: Schema.String },
 	BlurredTabTrigger: { tabId: Schema.String },
 	FocusedOpenRepository: {},
@@ -86,6 +101,8 @@ export function createInitialShellModel(): RepositoryShellModel {
 		selectionRevision: 0,
 		pendingSelection: false,
 		shellError: null,
+		worktreeNotice: null,
+		openingWorktreePath: null,
 		openingFolder: false,
 		closingTabIds: [],
 		focusedTabId: null,
@@ -107,69 +124,6 @@ export function findActiveTab(
 		}
 	}
 	return tabs[0] ?? null;
-}
-
-function selectNavTarget(
-	tabs: ReadonlyArray<TabEntry>,
-	activeTabId: string | null,
-	direction: TabNavDirection,
-): TabEntry | null {
-	if (tabs.length === 0) {
-		return null;
-	}
-	const currentIndex =
-		activeTabId === null
-			? 0
-			: Math.max(
-					0,
-					tabs.findIndex((tab) => tab.id === activeTabId),
-				);
-	switch (direction) {
-		case "prev":
-			return tabs[(currentIndex - 1 + tabs.length) % tabs.length] ?? null;
-		case "next":
-			return tabs[(currentIndex + 1) % tabs.length] ?? null;
-		case "first":
-			return tabs[0] ?? null;
-		case "last":
-			return tabs.at(-1) ?? null;
-		default:
-			return null;
-	}
-}
-
-export function planTabNavUpdate(
-	model: RepositoryShellModel,
-	direction: TabNavDirection,
-) {
-	const target = selectNavTarget(
-		model.tabs,
-		model.focusedTabId ?? model.activeTabId,
-		direction,
-	);
-	if (target === null) {
-		return null;
-	}
-	const alreadyFocused = target.id === model.focusedTabId;
-	if (alreadyFocused && target.id === model.activeTabId) {
-		return null;
-	}
-	const focusPatch = alreadyFocused
-		? {}
-		: { focusedTabId: target.id, pendingFocusHandoff: true };
-	const focusTabId = alreadyFocused ? null : target.id;
-	if (target.id === model.activeTabId) {
-		const patch: Partial<RepositoryShellModel> = focusPatch;
-		return { patch, setActive: null, focusTabId };
-	}
-	const revision = model.selectionRevision + 1;
-	const patch: Partial<RepositoryShellModel> = {
-		...focusPatch,
-		activeTabId: target.id,
-		selectionRevision: revision,
-		pendingSelection: true,
-	};
-	return { patch, setActive: { tabId: target.id, revision }, focusTabId };
 }
 
 function reconciledActiveTabId(

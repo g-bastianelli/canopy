@@ -60,3 +60,7 @@ export type WorktreeInfo = { path: string | null, name: string, head: string | n
 
 export type GraphSnapshot = { refs: RepositoryRefs, worktrees: Array<WorktreeInfo>, history: HistoryPage, };
 
+export type ParadevWorkspace = { id: string, worktreePath: string, branch: string | null, url: string | null, };
+
+export type OpenWorktreeResult = { "kind": "openedInParadev", workspace: ParadevWorkspace, } | { "kind": "openedInCanopyTab", snapshot: TabsSnapshot, paradevError: CommandError | null, } | { "kind": "missing", name: string, path: string, reason: string | null, };
+
