@@ -230,64 +230,90 @@ fn read_configured_primary_worktree(
     repo_path: &Path,
     common_dir: &Path,
 ) -> Result<Option<Vec<u8>>, CommandError> {
-    if is_worktree_config_enabled(runner, repo_path)? {
-        let primary_worktree_config = common_dir.join("config.worktree");
-        if primary_worktree_config.is_file()
-            && let Some(value) = read_git_config_value(
-                runner,
-                repo_path,
-                [
-                    OsStr::new("config"),
-                    OsStr::new("--includes"),
-                    OsStr::new("--null"),
-                    OsStr::new("--file"),
-                    primary_worktree_config.as_os_str(),
-                    OsStr::new("--get"),
-                    OsStr::new("core.worktree"),
-                ],
-                true,
-            )?
-        {
-            return Ok(Some(value));
-        }
+    if let Some(value) = read_primary_scoped_worktree(runner, repo_path, common_dir)? {
+        return Ok(Some(value));
     }
 
+    // Fallback when `common_dir` discovery is skipped by ownership checks while
+    // `repo_path` itself is trusted: query only shared repo config (`--local`),
+    // never the linked checkout's `config.worktree`.
     read_git_config_value(
         runner,
         repo_path,
         [
             OsStr::new("config"),
+            OsStr::new("--local"),
+            OsStr::new("--includes"),
             OsStr::new("--null"),
             OsStr::new("--get"),
             OsStr::new("core.worktree"),
         ],
-        true,
     )
 }
 
-fn is_worktree_config_enabled(
+fn read_primary_scoped_worktree(
     runner: &ProcessRunner,
     repo_path: &Path,
-) -> Result<bool, CommandError> {
-    let value = read_git_config_value(
-        runner,
+    common_dir: &Path,
+) -> Result<Option<Vec<u8>>, CommandError> {
+    // Evaluate in `common_dir`'s primary context so `extensions.worktreeConfig`,
+    // `config.worktree` and `includeIf.gitdir` match primary Git behavior, while
+    // `--work-tree <common_dir>` avoids chdir failures on stale `core.worktree`
+    // and `-C <common_dir>` preserves Git's ownership checks.
+    let output = runner.run_git_output(
         repo_path,
+        GitRunMode::Read,
         [
+            OsStr::new("-C"),
+            common_dir.as_os_str(),
+            OsStr::new("--work-tree"),
+            common_dir.as_os_str(),
+            OsStr::new("-c"),
+            OsStr::new("safe.bareRepository=all"),
             OsStr::new("config"),
-            OsStr::new("--type=bool"),
-            OsStr::new("--get"),
-            OsStr::new("extensions.worktreeConfig"),
+            OsStr::new("--show-scope"),
+            OsStr::new("--includes"),
+            OsStr::new("--null"),
+            OsStr::new("--get-all"),
+            OsStr::new("core.worktree"),
         ],
-        false,
     )?;
-    Ok(value.as_deref() == Some(b"true"))
+    if output.success {
+        return Ok(parse_scoped_config_last_value(&output.stdout));
+    }
+    if output.exit_code == Some(1) {
+        return Ok(None);
+    }
+    Err(CommandError::from_git_failure(
+        output.command,
+        output.exit_code,
+        &output.stdout,
+        &output.stderr,
+        FailureClass::Other,
+    ))
+}
+
+fn parse_scoped_config_last_value(stdout: &[u8]) -> Option<Vec<u8>> {
+    let trimmed = stdout.strip_suffix(b"\0").unwrap_or(stdout);
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let fields: Vec<&[u8]> = trimmed.split(|byte| *byte == b'\0').collect();
+    let (pairs, _) = fields.as_chunks::<2>();
+    let mut selected = None;
+    for [scope, value] in pairs {
+        if *scope == b"local" || *scope == b"worktree" {
+            selected = Some((*value).to_vec());
+        }
+    }
+    selected
 }
 
 fn read_git_config_value<I, S>(
     runner: &ProcessRunner,
     repo_path: &Path,
     args: I,
-    null_terminated: bool,
 ) -> Result<Option<Vec<u8>>, CommandError>
 where
     I: IntoIterator<Item = S>,
@@ -295,12 +321,7 @@ where
 {
     let output = runner.run_git_output(repo_path, GitRunMode::Read, args)?;
     if output.success {
-        let suffix = if null_terminated {
-            b"\0".as_slice()
-        } else {
-            b"\n".as_slice()
-        };
-        let trimmed = output.stdout.strip_suffix(suffix).unwrap_or(&output.stdout);
+        let trimmed = output.stdout.strip_suffix(b"\0").unwrap_or(&output.stdout);
         return Ok(Some(trimmed.to_vec()));
     }
     if output.exit_code == Some(1) {
@@ -528,5 +549,24 @@ future-flag value\0\0",
 
         let malformed = b"HEAD 1111111111111111111111111111111111111111\0\0";
         assert!(parse_worktree_list_porcelain_z(malformed).is_err());
+    }
+
+    #[test]
+    fn parses_scoped_config_keeping_last_local_or_worktree_value() {
+        assert_eq!(parse_scoped_config_last_value(b""), None);
+        assert_eq!(
+            parse_scoped_config_last_value(b"global\0/global/path\0command\0/cmd/path\0"),
+            None
+        );
+        assert_eq!(
+            parse_scoped_config_last_value(
+                b"global\0/global\0local\0/shared\0worktree\0/primary\0command\0/cmd\0"
+            ),
+            Some(b"/primary".to_vec())
+        );
+        assert_eq!(
+            parse_scoped_config_last_value(b"local\0/shared\0worktree\0\0"),
+            Some(Vec::new())
+        );
     }
 }

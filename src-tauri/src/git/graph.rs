@@ -1159,14 +1159,121 @@ mod tests {
             &linked_dir,
             ["config", "extensions.worktreeConfig", "yes"],
         );
-        fs::write(meta_dir.join("config.worktree"), "[broken section\n")
-            .expect("write malformed config.worktree");
+        let canonical_meta = fs::canonicalize(&meta_dir).expect("canonical meta dir");
+        let broken_include = temp.path().join("broken.cfg");
+        fs::write(&broken_include, "[broken section\n").expect("write malformed include");
+        fs::write(
+            meta_dir.join("config.worktree"),
+            format!(
+                "[includeIf \"gitdir:{}\"]\n\tpath = {}\n",
+                canonical_meta.display(),
+                broken_include.display()
+            ),
+        )
+        .expect("write primary config.worktree");
 
+        // `git worktree list` succeeds here, so failure must come from our primary config probe.
+        git_run(
+            &runner,
+            &linked_dir,
+            ["worktree", "list", "--porcelain", "-z"],
+        );
         let err = read_graph_snapshot(&runner, &linked_dir, None)
-            .expect_err("malformed primary config.worktree must preserve git error");
+            .expect_err("malformed primary include must preserve git error");
         assert!(
-            err.output.contains("config.worktree"),
+            err.output.contains("broken.cfg"),
             "unexpected error: {err:?}"
+        );
+    }
+
+    #[test]
+    fn primary_worktree_include_if_and_linked_config_shadows() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let checkout_dir = temp.path().join("checkout");
+        let meta_dir = temp.path().join("meta.git");
+        fs::create_dir_all(&checkout_dir).expect("create checkout dir");
+        git_run(
+            &runner,
+            &checkout_dir,
+            [
+                "init",
+                "-b",
+                "main",
+                "--separate-git-dir",
+                &meta_dir.to_string_lossy(),
+            ],
+        );
+        let c1 = commit_file(&runner, &checkout_dir, "a.txt", "1\n", "c1");
+        let linked_dir = temp.path().join("linked");
+        add_detached_worktree(&runner, &checkout_dir, &linked_dir, &c1);
+
+        let canonical_checkout = fs::canonicalize(&checkout_dir).expect("canonical checkout");
+        let canonical_meta = fs::canonicalize(&meta_dir).expect("canonical meta");
+        git_run(
+            &runner,
+            &linked_dir,
+            ["config", "extensions.worktreeConfig", "true"],
+        );
+        git_run(
+            &runner,
+            &linked_dir,
+            [
+                "config",
+                "--worktree",
+                "extensions.worktreeConfig",
+                "not-a-bool",
+            ],
+        );
+        git_run(
+            &runner,
+            &linked_dir,
+            [
+                "config",
+                "--worktree",
+                "core.worktree",
+                &linked_dir.to_string_lossy(),
+            ],
+        );
+        git_run(
+            &runner,
+            &linked_dir,
+            [
+                "config",
+                "core.worktree",
+                &canonical_checkout.to_string_lossy(),
+            ],
+        );
+
+        let shared_snapshot = read_graph_snapshot(&runner, &linked_dir, None)
+            .expect("linked shadows must not block or override shared primary config");
+        assert_eq!(
+            shared_snapshot.worktrees[0].path,
+            Some(canonical_checkout.to_string_lossy().into_owned())
+        );
+
+        git_run(&runner, &linked_dir, ["config", "--unset", "core.worktree"]);
+        let primary_include = temp.path().join("primary.cfg");
+        fs::write(
+            &primary_include,
+            format!("[core]\n\tworktree = {}\n", canonical_checkout.display()),
+        )
+        .expect("write primary include");
+        fs::write(
+            meta_dir.join("config.worktree"),
+            format!(
+                "[includeIf \"gitdir:{}\"]\n\tpath = {}\n",
+                canonical_meta.display(),
+                primary_include.display()
+            ),
+        )
+        .expect("write primary includeIf");
+
+        let include_snapshot = read_graph_snapshot(&runner, &linked_dir, None)
+            .expect("primary gitdir includeIf must resolve primary checkout");
+        assert_eq!(
+            include_snapshot.worktrees[0].path,
+            Some(canonical_checkout.to_string_lossy().into_owned())
         );
     }
 
