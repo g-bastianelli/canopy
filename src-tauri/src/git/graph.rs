@@ -878,20 +878,26 @@ mod tests {
         let canonical_checkout = fs::canonicalize(&checkout_dir).expect("canonical checkout");
         let canonical_linked = fs::canonicalize(&linked_dir).expect("canonical linked");
 
-        // 1. Primary checkout's per-worktree `config.worktree` resolves when `extensions.worktreeConfig` is true.
+        // 1. `extensions.worktreeConfig=yes` and `include.path` inside `config.worktree` resolve primary.
         git_run(
             &runner,
             &canonical_checkout,
-            ["config", "extensions.worktreeConfig", "true"],
+            ["config", "extensions.worktreeConfig", "yes"],
         );
+        let inc_path = temp.path().join("primary-worktree.inc");
+        fs::write(
+            &inc_path,
+            format!("[core]\n\tworktree = {}\n", canonical_checkout.display()),
+        )
+        .expect("write include file");
         git_run(
             &runner,
             &canonical_checkout,
             [
                 "config",
                 "--worktree",
-                "core.worktree",
-                &canonical_checkout.to_string_lossy(),
+                "include.path",
+                &inc_path.to_string_lossy(),
             ],
         );
         let wt_cfg_snapshot =
@@ -908,6 +914,11 @@ mod tests {
         git_run(
             &runner,
             &canonical_checkout,
+            ["config", "--worktree", "--unset", "include.path"],
+        );
+        git_run(
+            &runner,
+            &canonical_checkout,
             [
                 "config",
                 "--worktree",
@@ -919,7 +930,48 @@ mod tests {
             read_graph_snapshot(&runner, &canonical_linked, None).expect("stale core.worktree");
         assert_eq!(stale_snapshot.worktrees[0].path, None);
 
-        // 3. Checkout sharing its metadata directory (`gitdir: .`) keeps `path` and `is_current`.
+        // 3. Inaccessible `core.worktree` candidate must not fail linked-worktree snapshot reads.
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let blocked_dir = temp.path().join("blocked-dir");
+            fs::create_dir_all(&blocked_dir).expect("create blocked dir");
+            let canonical_blocked = fs::canonicalize(&blocked_dir).expect("canonical blocked");
+            let mut perms = fs::metadata(&canonical_blocked)
+                .expect("stat blocked")
+                .permissions();
+            perms.set_mode(0o000);
+            fs::set_permissions(&canonical_blocked, perms).expect("chmod 000");
+
+            git_run(
+                &runner,
+                &canonical_checkout,
+                [
+                    "config",
+                    "--worktree",
+                    "core.worktree",
+                    &canonical_blocked.to_string_lossy(),
+                ],
+            );
+            let blocked_result = read_graph_snapshot(&runner, &canonical_linked, None);
+
+            let mut restore = fs::metadata(&canonical_blocked)
+                .expect("stat blocked")
+                .permissions();
+            restore.set_mode(0o755);
+            fs::set_permissions(&canonical_blocked, restore).expect("restore 755");
+
+            let blocked_snapshot =
+                blocked_result.expect("inaccessible primary must not abort read");
+            assert_eq!(blocked_snapshot.worktrees[0].path, None);
+            assert_eq!(blocked_snapshot.history.commits.len(), 1);
+        }
+    }
+
+    #[test]
+    fn shared_gitdir_dot_keeps_path_and_is_current() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
         let shared_dir = temp.path().join("shared");
         init_empty_repo(&runner, &shared_dir);
         let shared_git = shared_dir.join(".git");
