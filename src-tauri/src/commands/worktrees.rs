@@ -11,7 +11,7 @@ use ts_rs::TS;
 
 use crate::commands::BackendState;
 use crate::commands::tabs::emit_active_operations_for_snapshot;
-use crate::git::error::CommandError;
+use crate::git::error::{CommandError, FailureClass};
 use crate::git::runner::{GitRunMode, ProcessRunner};
 use crate::git::worktrees::{WorktreeInfo, read_worktrees};
 use crate::paradev::{self, ParadevWorkspace, WorkspaceLookupOutcome};
@@ -86,25 +86,32 @@ fn canonical_git_common_dir(
     runner: &ProcessRunner,
     caller_cwd: &Path,
     target_dir: &Path,
-) -> Option<PathBuf> {
-    let output = runner
-        .run_git_output(
-            caller_cwd,
-            GitRunMode::Read,
-            [
-                OsStr::new("-C"),
-                target_dir.as_os_str(),
-                OsStr::new("rev-parse"),
-                OsStr::new("--git-common-dir"),
-            ],
-        )
-        .ok()?;
+) -> Result<PathBuf, CommandError> {
+    let output = runner.run_git_output(
+        caller_cwd,
+        GitRunMode::Read,
+        [
+            OsStr::new("-C"),
+            target_dir.as_os_str(),
+            OsStr::new("rev-parse"),
+            OsStr::new("--git-common-dir"),
+        ],
+    )?;
     if !output.success {
-        return None;
+        return Err(CommandError::from_git_failure(
+            output.command,
+            output.exit_code,
+            &output.stdout,
+            &output.stderr,
+            FailureClass::Other,
+        ));
     }
     let trimmed = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
     if trimmed.is_empty() {
-        return None;
+        return Err(CommandError::internal(format!(
+            "Git did not return a common directory for `{}`.",
+            target_dir.display()
+        )));
     }
     let raw_path = Path::new(OsStr::from_bytes(trimmed));
     let joined = if raw_path.is_absolute() {
@@ -112,7 +119,7 @@ fn canonical_git_common_dir(
     } else {
         target_dir.join(raw_path)
     };
-    Some(fs::canonicalize(&joined).unwrap_or(joined))
+    Ok(fs::canonicalize(&joined).unwrap_or(joined))
 }
 
 fn resolve_worktree_target(
@@ -160,14 +167,12 @@ fn resolve_worktree_target(
         });
     }
 
-    let source_common_dir = canonical_git_common_dir(runner, &repo_path, &repo_path);
-    let target_common_dir = canonical_git_common_dir(runner, &repo_path, &resolved_path);
-    if source_common_dir.is_none() || target_common_dir != source_common_dir {
-        return Ok(WorktreeTarget::Missing {
-            name: entry.name.clone(),
-            path: resolved_str,
-            reason: Some("Worktree folder no longer belongs to this repository.".to_owned()),
-        });
+    let source_common_dir = canonical_git_common_dir(runner, &repo_path, &repo_path)?;
+    let target_common_dir = canonical_git_common_dir(runner, &repo_path, &resolved_path)?;
+    if target_common_dir != source_common_dir {
+        return Err(CommandError::internal(format!(
+            "Worktree folder `{resolved_str}` now belongs to a different git repository."
+        )));
     }
 
     Ok(WorktreeTarget::Ready {
@@ -720,7 +725,7 @@ exit 9"#
                 "other commit",
             );
 
-            let result = open_worktree_inner(
+            let err = open_worktree_inner(
                 &fx.base_runner,
                 &fx.repositories,
                 &fx.tabs,
@@ -728,16 +733,29 @@ exit 9"#
                 fx.branch_wt_str.clone(),
             )
             .await
-            .expect("replaced worktree should return Missing");
+            .expect_err("replaced worktree must return repository mismatch error");
 
-            assert!(matches!(
-                result,
-                OpenWorktreeResult::Missing {
-                    ref name,
-                    reason: Some(ref reason),
-                    ..
-                } if name == "wt-branch" && reason.contains("no longer belongs to this repository")
-            ));
+            assert!(
+                err.message
+                    .contains("belongs to a different git repository"),
+                "unexpected error: {}",
+                err.message
+            );
+            assert_eq!(fx.repositories.list().len(), 1);
+
+            // Replacing .git with a broken/non-repo .git entry preserves Git's error instead of claiming Missing.
+            fs::remove_dir_all(replaced_dir.join(".git")).expect("remove unrelated .git");
+            fs::create_dir_all(replaced_dir.join(".git")).expect("create empty .git dir");
+            let non_git_err = open_worktree_inner(
+                &fx.base_runner,
+                &fx.repositories,
+                &fx.tabs,
+                &fx.primary_repo_id,
+                fx.branch_wt_str.clone(),
+            )
+            .await
+            .expect_err("non-git replacement must preserve git failure");
+            assert!(non_git_err.exit_code.is_some());
             assert_eq!(fx.repositories.list().len(), 1);
         });
     }

@@ -2012,19 +2012,35 @@ describe("RepositoryShell Scene", () => {
 							worktreePath: "/repos/wt-slow",
 							activationRevision: 1,
 							result: {
-								kind: "openedInParadev",
-								workspace: {
-									id: "ws-slow",
-									worktreePath: "/repos/wt-slow",
-									branch: "feat/slow",
-									url: null,
+								kind: "openedInCanopyTab",
+								snapshot: {
+									tabs: [
+										tabOne,
+										tabTwo,
+										{
+											status: "open",
+											id: "tab-slow",
+											repository: { id: "repo-slow", name: "wt-slow" },
+										},
+									],
+									activeTabId: "tab-slow",
+									revision: 3,
+								},
+								paradevError: {
+									message: "paradev fallback reason",
+									output: "paradev fallback reason",
+									command: "paradev ws open ws-slow --local",
+									exitCode: 1,
+									failureClass: { kind: "Other" },
 								},
 							},
 						}),
 					)
 					.expectNone()
 					.expect(HtmlLocator.role("status"))
-					.toHaveText(/The worktree folder "wt-gone-newer" no longer exists/u);
+					.toHaveText(/The worktree folder "wt-gone-newer" no longer exists/u)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/paradev fallback reason/u);
 			}),
 	);
 });

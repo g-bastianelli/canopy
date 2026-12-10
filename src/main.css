@@ -724,6 +724,7 @@ body {
 
 .ref-overflow-list .ref-pill,
 .ref-overflow-list .ref-pill-worktree {
+	flex: none;
 	max-width: 210px;
 }
 
@@ -734,9 +735,7 @@ body {
 	padding-bottom: 4px;
 }
 
-.ref-overflow-open .ref-overflow-popover,
-.ref-overflow:hover .ref-overflow-popover,
-.ref-overflow:focus-within .ref-overflow-popover {
+.ref-overflow-open .ref-overflow-popover {
 	display: block;
 }
 

@@ -742,6 +742,15 @@ describe("GraphView HtmlScene", () => {
 					.expectNone()
 					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
 					.toHaveAttribute("aria-expanded", "true")
+					.keydown(
+						HtmlLocator.role("button", { name: "1 more refs" }),
+						"Escape",
+					)
+					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
+					.toHaveAttribute("aria-expanded", "false")
+					.click(HtmlLocator.role("button", { name: "1 more refs" }))
+					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
+					.toHaveAttribute("aria-expanded", "true")
 					.click(
 						HtmlLocator.role("button", {
 							name: "Worktree: wt-second on feat/second (/repos/wt-second)",

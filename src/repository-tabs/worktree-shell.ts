@@ -159,9 +159,8 @@ export function applyWorktreeOpenResult(
 				model,
 				result.snapshot,
 			);
-			const errorPatch = !ownsFeedback
-				? {}
-				: result.paradevError !== null
+			const errorPatch =
+				result.paradevError !== null
 					? {
 							shellError: {
 								action: "Open worktree in Paradev",
