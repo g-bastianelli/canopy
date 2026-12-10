@@ -1,6 +1,6 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -144,6 +144,25 @@ impl ProcessRunner {
         let (executable, display_command) = self.prepare_git_invocation(&args_vec)?;
         let mut command = self.build_git_command(executable, cwd, mode, &args_vec);
         spawn_git_output(&mut command, display_command)
+    }
+
+    /// Runs `git` with `stdin_bytes` piped to standard input and returns its
+    /// raw `ProcessOutput` even on non-zero exits, spawning once with no retries.
+    pub(crate) fn run_git_output_with_stdin<I, S>(
+        &self,
+        cwd: &Path,
+        mode: GitRunMode,
+        args: I,
+        stdin_bytes: &[u8],
+    ) -> Result<ProcessOutput, CommandError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let args_vec = collect_args(args);
+        let (executable, display_command) = self.prepare_git_invocation(&args_vec)?;
+        let mut command = self.build_git_command(executable, cwd, mode, &args_vec);
+        spawn_git_output_with_stdin(&mut command, display_command, stdin_bytes)
     }
 
     /// Runs a read-only `git config` probe with `GIT_CONFIG` cleared and optional
@@ -511,6 +530,59 @@ fn spawn_git_output(
         stderr: raw.stderr,
         exit_code: raw.status.code(),
         success: raw.status.success(),
+        command: display_command,
+    })
+}
+
+fn spawn_git_output_with_stdin(
+    command: &mut Command,
+    display_command: String,
+    stdin_bytes: &[u8],
+) -> Result<ProcessOutput, CommandError> {
+    command.stdin(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|error| CommandError::spawn_failed(display_command.clone(), &error))?;
+
+    let output = if let Some(mut stdin) = child.stdin.take() {
+        std::thread::scope(|scope| {
+            let writer = match std::thread::Builder::new()
+                .name("canopy-git-stdin".to_owned())
+                .spawn_scoped(scope, move || {
+                    let result = stdin.write_all(stdin_bytes);
+                    drop(stdin);
+                    result
+                }) {
+                Ok(handle) => handle,
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(CommandError::spawn_failed(display_command.clone(), &error));
+                }
+            };
+            // `wait_with_output()` drains stdout/stderr concurrently while the
+            // scoped thread feeds stdin, preventing pipe-buffer deadlocks.
+            let raw = child
+                .wait_with_output()
+                .map_err(|error| CommandError::spawn_failed(display_command.clone(), &error))?;
+            if let Ok(Err(err)) = writer.join()
+                && err.kind() != io::ErrorKind::BrokenPipe
+            {
+                return Err(CommandError::spawn_failed(display_command.clone(), &err));
+            }
+            Ok(raw)
+        })?
+    } else {
+        child
+            .wait_with_output()
+            .map_err(|error| CommandError::spawn_failed(display_command.clone(), &error))?
+    };
+
+    Ok(ProcessOutput {
+        stdout: output.stdout,
+        stderr: output.stderr,
+        exit_code: output.status.code(),
+        success: output.status.success(),
         command: display_command,
     })
 }
@@ -1034,5 +1106,38 @@ exit 128
             classify_capped_exit(false, false, Some(0), true),
             (true, false, Some(0))
         );
+    }
+
+    #[test]
+    fn run_git_output_with_stdin_passes_large_nul_payload_without_deadlock() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("repo");
+        fs::create_dir_all(&repo_dir).expect("create repo dir");
+        init_throwaway_repo(&runner, &repo_dir);
+        fs::write(repo_dir.join(".gitignore"), "*.ignored\n").expect("write gitignore");
+
+        let mut payload = Vec::new();
+        for i in 0..1000 {
+            payload.extend_from_slice(format!("dir/file_{i}.ignored\0").as_bytes());
+        }
+        payload.extend_from_slice(b"README.md\0");
+
+        let output = runner
+            .run_git_output_with_stdin(
+                &repo_dir,
+                GitRunMode::Read,
+                ["check-ignore", "--stdin", "-z"],
+                &payload,
+            )
+            .expect("check-ignore succeeds");
+        assert!(output.success);
+        let ignored: Vec<&[u8]> = output
+            .stdout
+            .split(|&b| b == 0)
+            .filter(|entry| !entry.is_empty())
+            .collect();
+        assert_eq!(ignored.len(), 1000);
+        assert!(!ignored.contains(&b"README.md".as_slice()));
     }
 }

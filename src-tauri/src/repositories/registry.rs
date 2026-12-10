@@ -12,6 +12,9 @@ use crate::git::runner::ProcessRunner;
 use crate::repositories::events::{
     OperationFinishedEvent, OperationStartedEvent, RepositoryEventSink,
 };
+use crate::repositories::watcher::{
+    DEFAULT_DEBOUNCE_WINDOW, RepositoryWatcher, resolve_watch_paths,
+};
 
 /// Opaque backend identifier for an open repository working copy.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS)]
@@ -53,7 +56,7 @@ struct ActiveOperation {
     revision: u64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct RegistryState {
     next_id: u64,
     operation_revision: u64,
@@ -62,6 +65,19 @@ struct RegistryState {
     by_path: HashMap<PathBuf, RepositoryId>,
     locks_by_path: HashMap<PathBuf, Weak<AsyncMutex<()>>>,
     active_operations: HashMap<PathBuf, ActiveOperation>,
+    event_sink: Option<Arc<dyn RepositoryEventSink>>,
+    watchers: HashMap<RepositoryId, RepositoryWatcher>,
+}
+
+impl fmt::Debug for RegistryState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RegistryState")
+            .field("next_id", &self.next_id)
+            .field("operation_revision", &self.operation_revision)
+            .field("order", &self.order)
+            .field("watcher_count", &self.watchers.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Owns open repository sessions, mapping each canonical working-copy path to
@@ -76,6 +92,68 @@ impl RepositoryRegistry {
         Self::default()
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_event_sink(sink: Arc<dyn RepositoryEventSink>) -> Self {
+        let registry = Self::new();
+        registry.set_event_sink(sink);
+        registry
+    }
+
+    pub(crate) fn set_event_sink(&self, sink: Arc<dyn RepositoryEventSink>) {
+        let mut guard = lock_state(&self.state);
+        guard.event_sink = Some(sink);
+    }
+
+    /// Starts file watching for `repository_id` when an event sink is
+    /// configured and no watcher is already active for that session.
+    pub(crate) async fn ensure_watching(
+        &self,
+        runner: &Arc<ProcessRunner>,
+        repository_id: &RepositoryId,
+    ) {
+        let (canonical_path, event_sink) = {
+            let guard = lock_state(&self.state);
+            if guard.watchers.contains_key(repository_id) {
+                return;
+            }
+            let Some(handle) = guard.by_id.get(repository_id) else {
+                return;
+            };
+            let Some(sink) = guard.event_sink.as_ref().map(Arc::clone) else {
+                return;
+            };
+            (handle.canonical_path.clone(), sink)
+        };
+
+        let runner = Arc::clone(runner);
+        let repo_id = repository_id.clone();
+        let watcher = spawn_blocking(move || {
+            let paths = resolve_watch_paths(&runner, &canonical_path).ok()?;
+            RepositoryWatcher::start(repo_id, paths, runner, event_sink, DEFAULT_DEBOUNCE_WINDOW)
+                .ok()
+        })
+        .await
+        .ok()
+        .flatten();
+
+        let Some(watcher) = watcher else {
+            return;
+        };
+
+        let discarded = {
+            let mut guard = lock_state(&self.state);
+            if guard.by_id.contains_key(repository_id)
+                && !guard.watchers.contains_key(repository_id)
+            {
+                guard.watchers.insert(repository_id.clone(), watcher);
+                None
+            } else {
+                Some(watcher)
+            }
+        };
+        drop(discarded);
+    }
+
     /// Resolves `path` to its canonical git working-copy root without holding
     /// the registry lock, then registers or reuses its session.
     pub(crate) async fn open(
@@ -83,12 +161,14 @@ impl RepositoryRegistry {
         runner: &Arc<ProcessRunner>,
         path: PathBuf,
     ) -> Result<RepositorySession, CommandError> {
-        let runner = Arc::clone(runner);
-        let canonical_path = spawn_blocking(move || runner.resolve_working_copy_root(&path))
+        let runner_clone = Arc::clone(runner);
+        let canonical_path = spawn_blocking(move || runner_clone.resolve_working_copy_root(&path))
             .await
             .map_err(|error| CommandError::internal(format!("Task join error: {error}")))??;
 
-        Ok(self.register_canonical_path(canonical_path))
+        let session = self.register_canonical_path(canonical_path);
+        self.ensure_watching(runner, &session.id).await;
+        Ok(session)
     }
 
     pub(crate) fn register_canonical_path(&self, canonical_path: PathBuf) -> RepositorySession {
@@ -134,16 +214,21 @@ impl RepositoryRegistry {
     }
 
     pub(crate) fn close(&self, repository_id: &RepositoryId) -> Result<(), CommandError> {
-        let mut guard = lock_state(&self.state);
-        let Some(handle) = guard.by_id.remove(repository_id) else {
-            return Err(CommandError::repository_not_found(repository_id.as_str()));
+        let (handle, watcher) = {
+            let mut guard = lock_state(&self.state);
+            let Some(handle) = guard.by_id.remove(repository_id) else {
+                return Err(CommandError::repository_not_found(repository_id.as_str()));
+            };
+            guard.by_path.remove(&handle.canonical_path);
+            guard.order.retain(|id| id != repository_id);
+            let watcher = guard.watchers.remove(repository_id);
+            guard
+                .locks_by_path
+                .retain(|_, weak| weak.strong_count() > 0);
+            (handle, watcher)
         };
-        guard.by_path.remove(&handle.canonical_path);
-        guard.order.retain(|id| id != repository_id);
+        drop(watcher);
         drop(handle);
-        guard
-            .locks_by_path
-            .retain(|_, weak| weak.strong_count() > 0);
         Ok(())
     }
 

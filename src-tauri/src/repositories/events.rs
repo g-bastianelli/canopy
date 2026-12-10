@@ -39,32 +39,17 @@ pub struct OperationFinishedEvent {
 /// Event sink used by repository operations so tests can capture events
 /// without launching a Tauri window.
 pub(crate) trait RepositoryEventSink: Send + Sync {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "event sink method used by slice 1 file watcher (NOT-988)"
-        )
-    )]
     fn emit_repository_changed(&self, payload: &RepositoryChangedEvent);
     fn emit_operation_started(&self, payload: &OperationStartedEvent);
     fn emit_operation_finished(&self, payload: &OperationFinishedEvent);
 }
 
 /// Emits repository lifecycle and operation events over Tauri's event bus.
-#[expect(
-    dead_code,
-    reason = "used by mutating repository commands starting in slice 2"
-)]
 pub(crate) struct TauriEventSink<R: Runtime> {
     app_handle: AppHandle<R>,
 }
 
 impl<R: Runtime> TauriEventSink<R> {
-    #[expect(
-        dead_code,
-        reason = "constructed by mutating repository commands starting in slice 2"
-    )]
     pub(crate) const fn new(app_handle: AppHandle<R>) -> Self {
         Self { app_handle }
     }

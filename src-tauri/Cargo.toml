@@ -15,6 +15,7 @@ name = "canopy_lib"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+notify = "9"
 reqwest = { version = "0.13", default-features = false }
 rustix = { version = "1", default-features = false, features = [
 	"fs",

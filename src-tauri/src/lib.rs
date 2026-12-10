@@ -7,6 +7,7 @@ mod repositories;
 mod shell_env;
 mod updater;
 
+use std::sync::Arc;
 use tauri::{Emitter, Manager};
 
 /// Starts the Canopy desktop app and blocks until it exits.
@@ -66,6 +67,9 @@ pub fn run() {
                     "Failed to resolve application data directory for tab persistence: {error}"
                 )),
             }
+            backend_state.configure_event_sink(Arc::new(
+                repositories::events::TauriEventSink::new(app.handle().clone()),
+            ));
             backend_state.start_startup_detection(log_dir);
             updater::request_check(app.handle().clone(), false);
             Ok(())

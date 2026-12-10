@@ -12,6 +12,7 @@ use tauri::async_runtime::spawn_blocking;
 
 use crate::git::error::CommandError;
 use crate::git::runner::ProcessRunner;
+use crate::repositories::events::RepositoryEventSink;
 use crate::repositories::registry::RepositoryRegistry;
 use crate::repositories::tabs::TabManager;
 use crate::shell_env::{self, ShellEnv};
@@ -185,6 +186,10 @@ impl BackendState {
         spawn_blocking(move || slot.wait())
             .await
             .map_err(|error| CommandError::internal(format!("Backend worker failed: {error}")))?
+    }
+
+    pub(crate) fn configure_event_sink(&self, sink: Arc<dyn RepositoryEventSink>) {
+        self.repositories.set_event_sink(sink);
     }
 
     pub(crate) fn repositories(&self) -> &Arc<RepositoryRegistry> {

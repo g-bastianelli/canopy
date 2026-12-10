@@ -1,62 +1,25 @@
 import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
-import type {
-	CommandError,
-	GraphCommit,
-	GraphSnapshot,
-	HeadState,
-	HistoryPage,
-} from "../ipc/bindings";
+import type { CommandError, GraphSnapshot, HistoryPage } from "../ipc/bindings";
 import { CommandErrorSchema } from "../ipc/command-error";
+import { WorktreeActivation } from "../worktrees";
 import {
-	buildWorktreeLabelsByCommit,
-	WorktreeActivation,
-	type WorktreeLabel,
-} from "../worktrees";
+	applyNextPageLoaded,
+	buildInitialGraphData,
+	GraphDataSchema,
+} from "./graph-data";
 import { GraphSnapshotSchema, HistoryPageSchema } from "./graph-ipc-schemas";
-import { RowNavDirection } from "./graph-selection";
+import {
+	resolveCommitHashForRowId,
+	ROW_HEIGHT_PX,
+	RowNavDirection,
+	STICKY_HEADER_HEIGHT,
+} from "./graph-selection";
 import {
 	computeVisibleRange,
 	DEFAULT_VIEWPORT_HEIGHT,
 	shouldLoadNextPage,
 } from "./graph-viewport";
-import {
-	appendGraphLayoutPage,
-	computeGraphLayout,
-	type GraphLayoutRow,
-} from "./lane-layout";
-import { buildRefLabelsByCommit, type GraphRefLabel } from "./ref-labels";
-
-export interface GraphData {
-	readonly commits: ReadonlyArray<GraphCommit>;
-	readonly commitHashes: ReadonlySet<string>;
-	readonly rows: ReadonlyArray<GraphLayoutRow<GraphCommit>>;
-	readonly endLanes: ReadonlyArray<string | null>;
-	readonly maxLanes: number;
-	readonly refLabelsByCommit: ReadonlyMap<string, ReadonlyArray<GraphRefLabel>>;
-	readonly worktreeLabelsByCommit: ReadonlyMap<
-		string,
-		ReadonlyArray<WorktreeLabel>
-	>;
-	readonly head: HeadState;
-	readonly hasMore: boolean;
-	readonly nextOffset: number | null;
-	readonly pageSize: number;
-}
-
-function isGraphData(value: unknown): value is GraphData {
-	return (
-		typeof value === "object" &&
-		value !== null &&
-		"commits" in value &&
-		"rows" in value &&
-		"refLabelsByCommit" in value &&
-		"worktreeLabelsByCommit" in value &&
-		"head" in value
-	);
-}
-
-const GraphDataSchema = Schema.declare<GraphData>(isGraphData);
 
 const GraphPhase = Schema.Literals(["loading", "ready", "error"]);
 
@@ -64,10 +27,16 @@ export const GraphViewModel = Schema.Struct({
 	phase: GraphPhase,
 	data: Schema.NullOr(GraphDataSchema),
 	snapshotError: Schema.NullOr(CommandErrorSchema),
+	reloadError: Schema.NullOr(CommandErrorSchema),
 	nextPageError: Schema.NullOr(CommandErrorSchema),
 	blockedNextPageOffset: Schema.NullOr(Schema.Finite),
 	loadingNextPage: Schema.Boolean,
+	reloading: Schema.Boolean,
+	pendingReload: Schema.Boolean,
+	skippedSupersededReload: Schema.Boolean,
+	loadedPageCount: Schema.Finite,
 	selectedRowId: Schema.NullOr(Schema.String),
+	selectedCommitHash: Schema.NullOr(Schema.String),
 	openOverflowRowId: Schema.NullOr(Schema.String),
 	hoverOverflowRowId: Schema.NullOr(Schema.String),
 	suppressedHoverOverflowRowId: Schema.NullOr(Schema.String),
@@ -81,6 +50,7 @@ export type GraphViewModel = typeof GraphViewModel.Type;
 
 export const GraphViewMessage = UiSchema.TaggedEnum({
 	RequestedReload: {},
+	ReceivedRepositoryChanged: { repositoryId: Schema.String },
 	SucceededLoadSnapshot: {
 		snapshot: GraphSnapshotSchema,
 		generation: Schema.Finite,
@@ -89,6 +59,16 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 		error: CommandErrorSchema,
 		generation: Schema.Finite,
 	},
+	SucceededReloadGraph: {
+		snapshot: GraphSnapshotSchema,
+		extraPages: Schema.Array(HistoryPageSchema),
+		generation: Schema.Finite,
+	},
+	FailedReloadGraph: {
+		error: CommandErrorSchema,
+		generation: Schema.Finite,
+	},
+	DismissedReloadError: {},
 	Scrolled: { top: Schema.Finite },
 	ResizedViewport: { height: Schema.Finite },
 	ClickedRow: { rowId: Schema.String },
@@ -118,10 +98,16 @@ export function createInitialGraphModel(): GraphViewModel {
 		phase: "loading",
 		data: null,
 		snapshotError: null,
+		reloadError: null,
 		nextPageError: null,
 		blockedNextPageOffset: null,
 		loadingNextPage: false,
+		reloading: false,
+		pendingReload: false,
+		skippedSupersededReload: false,
+		loadedPageCount: 0,
 		selectedRowId: null,
+		selectedCommitHash: null,
 		openOverflowRowId: null,
 		hoverOverflowRowId: null,
 		suppressedHoverOverflowRowId: null,
@@ -137,93 +123,127 @@ export function applySnapshotLoaded(
 	model: GraphViewModel,
 	snapshot: GraphSnapshot,
 ): GraphViewModel {
-	const layout = computeGraphLayout(snapshot.history.commits);
-	const commitHashes = new Set(snapshot.history.commits.map((c) => c.hash));
-	const refLabelsByCommit = buildRefLabelsByCommit(snapshot.refs);
-	const worktreeLabelsByCommit = buildWorktreeLabelsByCommit(
-		snapshot.worktrees,
-		snapshot.refs,
-	);
-	const selectionStillExists =
+	const data = buildInitialGraphData(snapshot);
+	const selectedRowId =
 		model.selectedRowId !== null &&
-		layout.rows.some((row) => row.id === model.selectedRowId);
+		data.rows.some((row) => row.id === model.selectedRowId)
+			? model.selectedRowId
+			: null;
+	const overflowStillExists =
+		model.openOverflowRowId !== null &&
+		data.rows.some((row) => row.id === model.openOverflowRowId);
+	const hoverOverflowStillExists =
+		model.hoverOverflowRowId !== null &&
+		data.rows.some((row) => row.id === model.hoverOverflowRowId);
 
 	return {
 		...model,
 		phase: "ready",
-		data: {
-			commits: snapshot.history.commits,
-			commitHashes,
-			rows: layout.rows,
-			endLanes: layout.endLanes,
-			maxLanes: layout.maxLanes,
-			refLabelsByCommit,
-			worktreeLabelsByCommit,
-			head: snapshot.refs.head,
-			hasMore: snapshot.history.hasMore,
-			nextOffset: snapshot.history.nextOffset,
-			pageSize: snapshot.history.pageSize,
-		},
+		data,
 		snapshotError: null,
+		reloadError: null,
+		reloading: false,
+		skippedSupersededReload: false,
 		nextPageError: null,
 		blockedNextPageOffset: null,
 		loadingNextPage: false,
-		selectedRowId: selectionStillExists ? model.selectedRowId : null,
-		openOverflowRowId:
-			model.openOverflowRowId !== null &&
-			layout.rows.some((row) => row.id === model.openOverflowRowId)
-				? model.openOverflowRowId
-				: null,
-		hoverOverflowRowId:
-			model.hoverOverflowRowId !== null &&
-			layout.rows.some((row) => row.id === model.hoverOverflowRowId)
-				? model.hoverOverflowRowId
-				: null,
+		loadedPageCount: 1,
+		selectedRowId,
+		selectedCommitHash: resolveCommitHashForRowId(data.rows, selectedRowId),
+		openOverflowRowId: overflowStillExists ? model.openOverflowRowId : null,
+		hoverOverflowRowId: hoverOverflowStillExists
+			? model.hoverOverflowRowId
+			: null,
 		suppressedHoverOverflowRowId: null,
 	};
 }
 
-export function applyNextPageLoaded(
-	data: GraphData,
-	page: HistoryPage,
-): GraphData {
-	const freshCommits = page.commits.filter(
-		(commit) => !data.commitHashes.has(commit.hash),
-	);
-	const combinedCommits =
-		freshCommits.length === 0
-			? data.commits
-			: [...data.commits, ...freshCommits];
-	const commitHashes = new Set(data.commitHashes);
-	for (const commit of freshCommits) {
-		commitHashes.add(commit.hash);
+export function applyReloadedGraph(
+	model: GraphViewModel,
+	snapshot: GraphSnapshot,
+	extraPages: ReadonlyArray<HistoryPage>,
+): GraphViewModel {
+	let data = buildInitialGraphData(snapshot);
+	for (const page of extraPages) {
+		data = applyNextPageLoaded(data, page);
 	}
-	const layout =
-		freshCommits.length === 0
-			? {
-					rows: data.rows,
-					endLanes: data.endLanes,
-					maxLanes: data.maxLanes,
-				}
-			: appendGraphLayoutPage(
-					{
-						rows: data.rows,
-						endLanes: data.endLanes,
-						maxLanes: data.maxLanes,
-					},
-					freshCommits,
-				);
+	const selectionInLoadedRows =
+		model.selectedRowId !== null &&
+		data.rows.some((row) => row.id === model.selectedRowId);
+	// If the commit was pushed past the loaded pages while more history exists,
+	// retain its ID and commit hash until remaining pages load or history ends.
+	const nextSelectedRowId =
+		selectionInLoadedRows || data.hasMore ? model.selectedRowId : null;
+	const nextSelectedCommitHash =
+		nextSelectedRowId === null
+			? null
+			: (resolveCommitHashForRowId(data.rows, nextSelectedRowId) ??
+				model.selectedCommitHash);
+	const visibleContentHeight = Math.max(
+		0,
+		model.viewportHeight - STICKY_HEADER_HEIGHT,
+	);
+	const maxScrollTop = Math.max(
+		0,
+		data.rows.length * ROW_HEIGHT_PX - visibleContentHeight,
+	);
+	const nextScrollTop = Math.min(model.scrollTop, maxScrollTop);
+	const scrollAdjusted = nextScrollTop !== model.scrollTop;
 
 	return {
-		...data,
-		commits: combinedCommits,
-		commitHashes,
-		rows: layout.rows,
-		endLanes: layout.endLanes,
-		maxLanes: layout.maxLanes,
-		hasMore: page.hasMore,
-		nextOffset: page.nextOffset,
-		pageSize: page.pageSize,
+		...model,
+		phase: "ready",
+		data,
+		snapshotError: null,
+		reloadError: null,
+		reloading: false,
+		skippedSupersededReload: false,
+		nextPageError: null,
+		blockedNextPageOffset: null,
+		loadingNextPage: false,
+		loadedPageCount: 1 + extraPages.length,
+		selectedRowId: nextSelectedRowId,
+		selectedCommitHash: nextSelectedCommitHash,
+		openOverflowRowId:
+			model.openOverflowRowId !== null &&
+			data.rows.some((row) => row.id === model.openOverflowRowId)
+				? model.openOverflowRowId
+				: null,
+		hoverOverflowRowId:
+			model.hoverOverflowRowId !== null &&
+			data.rows.some((row) => row.id === model.hoverOverflowRowId)
+				? model.hoverOverflowRowId
+				: null,
+		suppressedHoverOverflowRowId: null,
+		scrollTop: nextScrollTop,
+		keyboardScrollRevision: scrollAdjusted
+			? model.keyboardScrollRevision + 1
+			: model.keyboardScrollRevision,
+	};
+}
+
+export function applyReloadFailure(
+	model: GraphViewModel,
+	error: CommandError,
+	generation: number,
+): GraphViewModel {
+	if (generation !== model.requestGeneration) {
+		return model;
+	}
+	if (model.data === null) {
+		return {
+			...model,
+			phase: "error",
+			snapshotError: error,
+			reloading: false,
+			loadingNextPage: false,
+		};
+	}
+	return {
+		...model,
+		phase: "ready",
+		reloadError: error,
+		reloading: false,
 	};
 }
 
@@ -271,7 +291,12 @@ export function pruneVisibleOverflow(model: GraphViewModel): GraphViewModel {
 }
 
 export function needsNextPage(model: GraphViewModel): number | null {
-	if (model.phase !== "ready" || model.data === null) {
+	if (
+		model.phase !== "ready" ||
+		model.data === null ||
+		model.reloading ||
+		model.reloadError !== null
+	) {
 		return null;
 	}
 	const nextOffset = model.data.nextOffset;

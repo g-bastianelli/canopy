@@ -336,6 +336,17 @@ body {
 	overflow-wrap: anywhere;
 }
 
+.graph-surface > .command-error {
+	flex: 0 0 auto;
+	max-height: 40%;
+	overflow-y: auto;
+}
+
+.graph-surface > .command-error .command-error-output {
+	max-height: 120px;
+	overflow: auto;
+}
+
 .command-error-command {
 	font-family: var(--font-mono);
 	font-size: var(--font-size-sm);
