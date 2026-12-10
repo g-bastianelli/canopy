@@ -853,6 +853,95 @@ mod tests {
     }
 
     #[test]
+    fn separate_git_dir_worktree_config_stale_path_and_shared_gitdir() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let checkout_dir = temp.path().join("checkout");
+        let meta_dir = temp.path().join("meta.git");
+        fs::create_dir_all(&checkout_dir).expect("create checkout dir");
+        git_run(
+            &runner,
+            &checkout_dir,
+            [
+                "init",
+                "-b",
+                "main",
+                "--separate-git-dir",
+                &meta_dir.to_string_lossy(),
+            ],
+        );
+        let c1 = commit_file(&runner, &checkout_dir, "a.txt", "1\n", "initial");
+
+        let linked_dir = temp.path().join("linked");
+        add_detached_worktree(&runner, &checkout_dir, &linked_dir, &c1);
+
+        let canonical_checkout = fs::canonicalize(&checkout_dir).expect("canonical checkout");
+        let canonical_linked = fs::canonicalize(&linked_dir).expect("canonical linked");
+
+        // 1. Primary checkout's per-worktree `config.worktree` resolves when `extensions.worktreeConfig` is true.
+        git_run(
+            &runner,
+            &canonical_checkout,
+            ["config", "extensions.worktreeConfig", "true"],
+        );
+        git_run(
+            &runner,
+            &canonical_checkout,
+            [
+                "config",
+                "--worktree",
+                "core.worktree",
+                &canonical_checkout.to_string_lossy(),
+            ],
+        );
+        let wt_cfg_snapshot =
+            read_graph_snapshot(&runner, &canonical_linked, None).expect("worktreeConfig snapshot");
+        assert_eq!(
+            wt_cfg_snapshot.worktrees[0].path.as_deref(),
+            Some(canonical_checkout.to_string_lossy().as_ref())
+        );
+
+        // 2. Stale `core.worktree` pointing to a DIFFERENT repository must resolve to `None`.
+        let other_repo = temp.path().join("other-repo");
+        init_empty_repo(&runner, &other_repo);
+        let canonical_other = fs::canonicalize(&other_repo).expect("canonical other");
+        git_run(
+            &runner,
+            &canonical_checkout,
+            [
+                "config",
+                "--worktree",
+                "core.worktree",
+                &canonical_other.to_string_lossy(),
+            ],
+        );
+        let stale_snapshot =
+            read_graph_snapshot(&runner, &canonical_linked, None).expect("stale core.worktree");
+        assert_eq!(stale_snapshot.worktrees[0].path, None);
+
+        // 3. Checkout sharing its metadata directory (`gitdir: .`) keeps `path` and `is_current`.
+        let shared_dir = temp.path().join("shared");
+        init_empty_repo(&runner, &shared_dir);
+        let shared_git = shared_dir.join(".git");
+        for entry in fs::read_dir(&shared_git).expect("read .git") {
+            let entry = entry.expect("dir entry");
+            fs::rename(entry.path(), shared_dir.join(entry.file_name())).expect("move git entry");
+        }
+        fs::remove_dir(&shared_git).expect("remove empty .git dir");
+        fs::write(&shared_git, "gitdir: .\n").expect("write gitdir: .");
+        commit_file(&runner, &shared_dir, "s.txt", "1\n", "shared");
+        let canonical_shared = fs::canonicalize(&shared_dir).expect("canonical shared");
+        let shared_snapshot =
+            read_graph_snapshot(&runner, &canonical_shared, None).expect("gitdir: . snapshot");
+        assert_eq!(shared_snapshot.worktrees.len(), 1);
+        assert_eq!(
+            shared_snapshot.worktrees[0].path.as_deref(),
+            Some(canonical_shared.to_string_lossy().as_ref())
+        );
+        assert!(shared_snapshot.worktrees[0].is_current);
+    }
+
+    #[test]
     fn paging_with_stash_namespace_collision_and_working_tree_path_conflict() {
         let runner = real_git_runner();
         let temp = TempDir::new().expect("temp dir");

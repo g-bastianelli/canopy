@@ -180,37 +180,109 @@ fn resolve_primary_checkout_override(
     canonical_repo: &Path,
 ) -> Result<Option<PathBuf>, CommandError> {
     if git_dir == common_dir {
-        return Ok((common_dir != canonical_repo).then(|| canonical_repo.to_path_buf()));
+        return Ok(Some(canonical_repo.to_path_buf()));
     }
 
-    let config_path = common_dir.join("config");
-    let config_arg = config_path.as_os_str();
-    let output = runner.run_git_output(
+    let shared_config = common_dir.join("config");
+    let has_worktree_config = read_optional_config_value(
+        runner,
         repo_path,
-        GitRunMode::Read,
-        [
-            OsStr::new("config"),
-            OsStr::new("--null"),
-            OsStr::new("--file"),
-            config_arg,
-            OsStr::new("--get"),
-            OsStr::new("core.worktree"),
-        ],
-    )?;
+        &shared_config,
+        "extensions.worktreeConfig",
+        false,
+    )?
+    .is_some_and(|raw| raw.eq_ignore_ascii_case(b"true"));
 
-    if output.success {
-        let trimmed = output.stdout.strip_suffix(b"\0").unwrap_or(&output.stdout);
-        if trimmed.is_empty() {
-            return Ok(None);
+    let mut configured = None;
+    if has_worktree_config {
+        let primary_worktree_config = common_dir.join("config.worktree");
+        if primary_worktree_config.is_file() {
+            configured = read_optional_config_value(
+                runner,
+                repo_path,
+                &primary_worktree_config,
+                "core.worktree",
+                true,
+            )?;
         }
-        let configured = Path::new(OsStr::from_bytes(trimmed));
-        return Ok(Some(join_and_canonicalize(common_dir, configured)));
+    }
+    if configured.is_none() {
+        configured =
+            read_optional_config_value(runner, repo_path, &shared_config, "core.worktree", true)?;
     }
 
-    if output.exit_code == Some(1) {
+    let Some(raw_worktree) = configured else {
+        return Ok(None);
+    };
+    if raw_worktree.is_empty() {
         return Ok(None);
     }
 
+    let candidate = join_and_canonicalize(common_dir, Path::new(OsStr::from_bytes(&raw_worktree)));
+    if !candidate.is_dir() {
+        return Ok(None);
+    }
+
+    let candidate_git_dir = read_optional_canonical_git_dir(runner, &candidate)?;
+    Ok((candidate_git_dir.as_deref() == Some(common_dir)).then_some(candidate))
+}
+
+fn read_optional_canonical_git_dir(
+    runner: &ProcessRunner,
+    candidate_dir: &Path,
+) -> Result<Option<PathBuf>, CommandError> {
+    let output =
+        runner.run_git_output(candidate_dir, GitRunMode::Read, ["rev-parse", "--git-dir"])?;
+    if output.success {
+        let trimmed = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
+        return Ok(Some(join_and_canonicalize(
+            candidate_dir,
+            Path::new(OsStr::from_bytes(trimmed)),
+        )));
+    }
+    if output.exit_code == Some(128) {
+        return Ok(None);
+    }
+    Err(CommandError::from_git_failure(
+        output.command,
+        output.exit_code,
+        &output.stdout,
+        &output.stderr,
+        FailureClass::Other,
+    ))
+}
+
+fn read_optional_config_value(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    config_file: &Path,
+    key: &str,
+    as_path_null: bool,
+) -> Result<Option<Vec<u8>>, CommandError> {
+    if !config_file.is_file() {
+        return Ok(None);
+    }
+    let mut args = vec![OsStr::new("config")];
+    if as_path_null {
+        args.push(OsStr::new("--null"));
+    }
+    args.push(OsStr::new("--file"));
+    args.push(config_file.as_os_str());
+    args.push(OsStr::new("--get"));
+    args.push(OsStr::new(key));
+
+    let output = runner.run_git_output(repo_path, GitRunMode::Read, args)?;
+    if output.success {
+        let trimmed = if as_path_null {
+            output.stdout.strip_suffix(b"\0").unwrap_or(&output.stdout)
+        } else {
+            output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout)
+        };
+        return Ok(Some(trimmed.to_vec()));
+    }
+    if output.exit_code == Some(1) {
+        return Ok(None);
+    }
     Err(CommandError::from_git_failure(
         output.command,
         output.exit_code,
