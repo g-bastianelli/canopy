@@ -290,7 +290,18 @@ export function renderGraphView(
 										onRetry: GraphViewMessage.RetriedNextPage(),
 									},
 								})
-							: View.text(""),
+							: model.blockedNextPageOffset !== null
+								? h.div
+										.class("graph-page-status")
+										.children(
+											h.span.children("Older history failed to load."),
+											h.button
+												.attr("type", "button")
+												.class("shell-button", "shell-button-secondary")
+												.on("click", GraphViewMessage.RetriedNextPage())
+												.children("Retry loading older commits"),
+										)
+								: View.text(""),
 				),
 		);
 }

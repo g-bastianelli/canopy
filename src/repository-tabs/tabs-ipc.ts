@@ -228,32 +228,34 @@ export function makeRepositoryTabsService(
 				toCommandError(cause, "Could not open the folder picker."),
 		}),
 		openTab: (path) =>
-			Effect.sync(() => {
-				markOpenRepositoryStart();
-			}).pipe(
-				Effect.andThen(ensureSelectionSession),
-				Effect.ignore,
-				Effect.andThen(
-					invokeAndDecode(
-						"open_tab",
-						TabsSnapshotSchema,
-						`Could not open \`${path}\`.`,
-						{ path },
-					).pipe(
-						Effect.tap((snapshot) =>
-							Effect.sync(() => {
-								const active = snapshot.tabs.find(
-									(tab) => tab.id === snapshot.activeTabId,
-								);
-								pairOpenedRepository(
-									active?.status === "open" ? active.repository.id : null,
-								);
-							}),
-						),
-						Effect.tapError(() =>
-							Effect.sync(() => {
-								clearPendingOpenTiming();
-							}),
+			Effect.sync(() => markOpenRepositoryStart()).pipe(
+				Effect.flatMap((startMark) =>
+					ensureSelectionSession.pipe(
+						Effect.ignore,
+						Effect.andThen(
+							invokeAndDecode(
+								"open_tab",
+								TabsSnapshotSchema,
+								`Could not open \`${path}\`.`,
+								{ path },
+							).pipe(
+								Effect.tap((snapshot) =>
+									Effect.sync(() => {
+										const active = snapshot.tabs.find(
+											(tab) => tab.id === snapshot.activeTabId,
+										);
+										pairOpenedRepository(
+											startMark,
+											active?.status === "open" ? active.repository.id : null,
+										);
+									}),
+								),
+								Effect.tapError(() =>
+									Effect.sync(() => {
+										clearPendingOpenTiming(startMark);
+									}),
+								),
+							),
 						),
 					),
 				),

@@ -57,11 +57,15 @@ export interface GraphLayoutResult<
 function allocateFreeLane(
 	lanes: Array<string | null>,
 	excludedLane?: number,
+	minLane = 0,
 ): number {
-	for (let i = 0; i < lanes.length; i += 1) {
+	for (let i = minLane; i < lanes.length; i += 1) {
 		if (lanes[i] === null && i !== excludedLane) {
 			return i;
 		}
+	}
+	while (lanes.length < minLane) {
+		lanes.push(null);
 	}
 	do {
 		lanes.push(null);
@@ -170,10 +174,11 @@ function placeStashRow<TCommit extends LayoutCommitInput>(
 	stash: StashVirtualNode,
 	startRowIndex: number,
 	reservedLane?: number,
+	minLane = 0,
 ): number {
 	const before = lanes.slice();
 	// Place each stash as a branch tip whose only parent is its base commit (D11).
-	const col = allocateFreeLane(lanes, reservedLane);
+	const col = allocateFreeLane(lanes, reservedLane, minLane);
 	lanes[col] = stash.baseCommitHash;
 	return emitVirtualNodeRow(
 		rows,
@@ -263,23 +268,36 @@ export function computeGraphLayout<TCommit extends LayoutCommitInput>(
 				: null;
 		const stashesOnCommit = stashesByBase.get(commit.hash);
 		let reservedHeadLane: number | undefined;
+		let minStashLane = 0;
 		if (
 			workingCopyForCommit !== null &&
 			stashesOnCommit !== undefined &&
-			stashesOnCommit.length > 0 &&
-			!lanes.includes(commit.hash)
+			stashesOnCommit.length > 0
 		) {
-			// Reserve HEAD's future lane before placing stashes so stashes take side
-			// lanes without drawing a line above the working-copy or stash tip rows.
-			const firstNull = lanes.indexOf(null);
-			reservedHeadLane = firstNull !== -1 ? firstNull : lanes.length;
+			const existingHeadLane = lanes.indexOf(commit.hash);
+			if (existingHeadLane !== -1) {
+				// Keep HEAD's incoming lane reserved for workingCopy and place stashes
+				// to its right so lanes.indexOf(HEAD) stays on HEAD's own lane.
+				reservedHeadLane = existingHeadLane;
+				minStashLane = existingHeadLane + 1;
+			} else {
+				const firstNull = lanes.indexOf(null);
+				reservedHeadLane = firstNull !== -1 ? firstNull : lanes.length;
+			}
 		}
 
 		if (stashesOnCommit !== undefined) {
 			for (const stash of stashesOnCommit) {
 				maxLanes = Math.max(
 					maxLanes,
-					placeStashRow(rows, lanes, stash, startRowIndex, reservedHeadLane),
+					placeStashRow(
+						rows,
+						lanes,
+						stash,
+						startRowIndex,
+						reservedHeadLane,
+						minStashLane,
+					),
 				);
 			}
 		}

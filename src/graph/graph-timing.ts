@@ -1,11 +1,10 @@
 const GRAPH_TIMING_MARKS = {
-	openTabStart: "canopy:open-tab:start",
 	openToFirstScreen: "canopy:open-to-first-screen",
 	graphLoadToFirstScreen: "canopy:graph-load-to-first-screen",
 } as const;
 
-let pendingOpenMarkPending = false;
-let pendingOpenRepositoryId: string | null = null;
+let openSequence = 0;
+const pendingOpenMarksByRepository = new Map<string, string>();
 
 function getPerformanceApi(): Performance | null {
 	if (typeof globalThis.performance === "undefined") {
@@ -60,27 +59,32 @@ function graphFirstPaintMark(repositoryId: string): string {
 	return `canopy:graph-first-paint:${repositoryId}`;
 }
 
-export function markOpenRepositoryStart(): void {
-	pendingOpenMarkPending = true;
-	pendingOpenRepositoryId = null;
+export function markOpenRepositoryStart(): string {
+	openSequence += 1;
+	const startMark = `canopy:open-tab:start:${openSequence}`;
 	const perf = getPerformanceApi();
-	if (perf === null) return;
-	safeMark(perf, GRAPH_TIMING_MARKS.openTabStart);
+	if (perf !== null) {
+		safeMark(perf, startMark);
+	}
+	return startMark;
 }
 
-export function pairOpenedRepository(repositoryId: string | null): void {
-	if (!pendingOpenMarkPending || repositoryId === null) {
-		pendingOpenMarkPending = false;
-		pendingOpenRepositoryId = null;
+export function pairOpenedRepository(
+	startMark: string,
+	repositoryId: string | null,
+): void {
+	if (repositoryId === null) {
 		return;
 	}
-	pendingOpenMarkPending = false;
-	pendingOpenRepositoryId = repositoryId;
+	pendingOpenMarksByRepository.set(repositoryId, startMark);
 }
 
-export function clearPendingOpenTiming(): void {
-	pendingOpenMarkPending = false;
-	pendingOpenRepositoryId = null;
+export function clearPendingOpenTiming(startMark: string): void {
+	for (const [repoId, mark] of pendingOpenMarksByRepository) {
+		if (mark === startMark) {
+			pendingOpenMarksByRepository.delete(repoId);
+		}
+	}
 }
 
 export function markGraphLoadStart(repositoryId: string): void {
@@ -100,14 +104,10 @@ export function markGraphFirstPaint(repositoryId: string): void {
 	if (perf === null) return;
 	const endMark = graphFirstPaintMark(repositoryId);
 	safeMark(perf, endMark);
-	if (pendingOpenRepositoryId === repositoryId) {
-		pendingOpenRepositoryId = null;
-		safeMeasure(
-			perf,
-			GRAPH_TIMING_MARKS.openToFirstScreen,
-			GRAPH_TIMING_MARKS.openTabStart,
-			endMark,
-		);
+	const startMark = pendingOpenMarksByRepository.get(repositoryId);
+	if (startMark !== undefined) {
+		pendingOpenMarksByRepository.delete(repositoryId);
+		safeMeasure(perf, GRAPH_TIMING_MARKS.openToFirstScreen, startMark, endMark);
 	}
 	safeMeasure(
 		perf,

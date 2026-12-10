@@ -525,11 +525,43 @@ describe("GraphView HtmlScene", () => {
 					.expectNone()
 					.expect(HtmlLocator.role("alert"))
 					.toBeAbsent()
+					.expect(
+						HtmlLocator.role("button", { name: "Retry loading older commits" }),
+					)
+					.toExist()
 					.fire(Locator.className("graph-scroll"), "scroll", {
 						top: 100,
 						left: 0,
 					})
-					.expectNone();
+					.expectNone()
+					.click(
+						HtmlLocator.role("button", { name: "Retry loading older commits" }),
+					)
+					.expectExact(
+						LoadNextHistoryPage.make({
+							repositoryId: "repo-dismiss",
+							offset: 15,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						LoadNextHistoryPage,
+						GraphViewMessage.SucceededLoadNextPage({
+							page: {
+								commits: makeChainCommits(5, 15),
+								offset: 15,
+								pageSize: 15,
+								hasMore: false,
+								nextOffset: null,
+							},
+							generation: 2,
+						}),
+					)
+					.expectNone()
+					.expect(
+						HtmlLocator.role("grid", { name: "dismiss-repo commit graph" }),
+					)
+					.toHaveAttribute("aria-rowcount", "21");
 			}),
 	);
 

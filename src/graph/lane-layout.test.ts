@@ -202,6 +202,32 @@ describe("computeGraphLayout", () => {
 		expect(result.rows[1]?.after).toEqual(["H", "H"]);
 	});
 
+	it("keeps stashes off HEAD's incoming lane when a left lane is free", () => {
+		const commits = [commit("H", "A"), commit("A")];
+		const result = computeGraphLayout(commits, {
+			initialLanes: [null, "H"],
+			workingCopy: { parentCommitHash: "H", changedFileCount: 1 },
+			stashes: [
+				{
+					id: "stash@{0}",
+					baseCommitHash: "H",
+					message: "WIP on H",
+					timestamp: 100,
+				},
+			],
+		});
+
+		expect(result.rows.map((row) => [row.id, row.col])).toEqual([
+			["stash:stash@{0}", 2],
+			["working-copy", 1],
+			["H", 1],
+			["A", 1],
+		]);
+		expect(result.rows[0]?.after).toEqual([null, "H", "H"]);
+		expect(result.rows[1]?.before).toEqual([null, "H", "H"]);
+		expect(result.rows[1]?.after).toEqual([null, "H", "H"]);
+	});
+
 	it("attaches stashes to the page containing their base commit", () => {
 		const commits = [commit("C", "B"), commit("B", "A"), commit("A")];
 		const stashes = [
