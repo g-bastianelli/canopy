@@ -306,24 +306,15 @@ pub(crate) fn has_stash_ref(
     runner: &ProcessRunner,
     repo_path: &Path,
 ) -> Result<bool, CommandError> {
-    let output = runner.run_git_output(
+    let output = runner.run_git(
         repo_path,
         GitRunMode::Read,
-        ["show-ref", "--verify", "--quiet", "refs/stash"],
+        ["for-each-ref", "--format=%(refname)", "refs/stash"],
     )?;
-    if output.success {
-        return Ok(true);
-    }
-    if output.exit_code == Some(1) {
-        return Ok(false);
-    }
-    Err(CommandError::from_git_failure(
-        output.command,
-        output.exit_code,
-        &output.stdout,
-        &output.stderr,
-        crate::git::error::FailureClass::Other,
-    ))
+    Ok(output
+        .stdout
+        .split(|&byte| byte == b'\n')
+        .any(|line| line == b"refs/stash"))
 }
 
 fn read_head_state(

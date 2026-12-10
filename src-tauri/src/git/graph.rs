@@ -132,6 +132,7 @@ mod tests {
     fn init_empty_repo(runner: &ProcessRunner, dir: &Path) {
         fs::create_dir_all(dir).expect("create repo dir");
         git_run(runner, dir, ["init", "-b", "main"]);
+        git_run(runner, dir, ["config", "core.hooksPath", "/dev/null"]);
     }
 
     fn commit_file(
@@ -700,7 +701,17 @@ mod tests {
         init_empty_repo(&runner, &repo_dir);
 
         let root_sha = commit_file(&runner, &repo_dir, "root.txt", "root\n", "root");
-        git_run(&runner, &repo_dir, ["checkout", "--detach", &root_sha]);
+        git_run(
+            &runner,
+            &repo_dir,
+            [
+                "-c",
+                "core.hooksPath=/dev/null",
+                "checkout",
+                "--detach",
+                &root_sha,
+            ],
+        );
 
         fs::write(repo_dir.join("a.txt"), "1\n").expect("write file");
         git_run(&runner, &repo_dir, ["add", "a.txt"]);
@@ -744,7 +755,11 @@ mod tests {
             ],
         );
         // Move HEAD back to `main` so `stash_base_sha` is reachable ONLY via the stash base.
-        git_run(&runner, &repo_dir, ["checkout", "main"]);
+        git_run(
+            &runner,
+            &repo_dir,
+            ["-c", "core.hooksPath=/dev/null", "checkout", "main"],
+        );
         git_run(
             &runner,
             &repo_dir,
