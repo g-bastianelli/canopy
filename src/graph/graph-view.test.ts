@@ -392,7 +392,23 @@ describe("GraphView HtmlScene", () => {
 					)
 					.expect(HtmlLocator.role("heading", { name: "No commits yet" }))
 					.toExist()
-					.expect(Locator.text("Unborn branch main"))
+					.expect(Locator.text("Branch main has no commits yet."))
+					.toExist()
+					.click(HtmlLocator.role("button", { name: "Refresh" }))
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-empty",
+							generation: 2,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot([]),
+							generation: 2,
+						}),
+					)
+					.expect(HtmlLocator.role("heading", { name: "No commits yet" }))
 					.toExist();
 			}),
 	);
@@ -841,6 +857,96 @@ describe("GraphView HtmlScene", () => {
 							},
 						}),
 					);
+			}),
+	);
+
+	it.effect(
+		"activates focused rows with Enter/Space, closes overflow on click-outside/Escape, and closes detail on Escape",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(2, 0);
+				const snapshot: GraphSnapshot = {
+					...makeSnapshot(commits),
+					refs: {
+						head: {
+							kind: "branch",
+							name: "main",
+							refName: "refs/heads/main",
+							commit: commits[0]!.hash,
+						},
+						localBranches: [
+							{
+								name: "main",
+								refName: "refs/heads/main",
+								target: commits[0]!.hash,
+								upstream: null,
+							},
+						],
+						remoteBranches: [],
+						tags: [
+							{
+								name: "v1.0.0",
+								refName: "refs/tags/v1.0.0",
+								target: commits[0]!.hash,
+								isAnnotated: false,
+							},
+						],
+					},
+				};
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-kb",
+					repositoryName: "canopy",
+				});
+
+				scene
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-kb",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.expect(HtmlLocator.role("group", { name: "Additional refs" }))
+					.toExist()
+					// Enter selects row 0 when focused.
+					.keydown(Locator.attr("data-commit-hash", commits[0]!.hash), "Enter")
+					.expectDefaultPrevented()
+					.expect(Locator.attr("data-commit-hash", commits[0]!.hash))
+					.toHaveAttribute("aria-selected", "true")
+					// Open overflow popover, then dismiss via Escape before closing detail panel.
+					.click(HtmlLocator.role("button", { name: "1 more refs" }))
+					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
+					.toHaveAttribute("aria-expanded", "true")
+					.fireDocument("keydown", { key: "Escape" })
+					.expectDefaultPrevented()
+					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
+					.toHaveAttribute("aria-expanded", "false")
+					.expect(Locator.attr("data-commit-hash", commits[0]!.hash))
+					.toHaveAttribute("aria-selected", "true")
+					// Second Escape clears commit selection and closes detail panel.
+					.fireDocument("keydown", { key: "Escape" })
+					.expectDefaultPrevented()
+					.expect(Locator.attr("data-commit-hash", commits[0]!.hash))
+					.toHaveAttribute("aria-selected", "false")
+					// Space selects row 0 and clicking scroll canvas closes open overflow.
+					.keydown(Locator.attr("data-commit-hash", commits[0]!.hash), " ")
+					.expectDefaultPrevented()
+					.expect(Locator.attr("data-commit-hash", commits[0]!.hash))
+					.toHaveAttribute("aria-selected", "true")
+					.click(HtmlLocator.role("button", { name: "1 more refs" }))
+					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
+					.toHaveAttribute("aria-expanded", "true")
+					.click(Locator.className("graph-scroll"))
+					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
+					.toHaveAttribute("aria-expanded", "false");
 			}),
 	);
 });

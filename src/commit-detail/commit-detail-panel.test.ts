@@ -14,6 +14,7 @@ import {
 	CommitDetailMessage,
 	formatCommitDateFull,
 	formatCommitIsoDate,
+	reflowCommitBody,
 } from "./commit-detail-model";
 import {
 	CommitDetailPanelNoDeps,
@@ -163,6 +164,45 @@ describe("CommitDetail model helpers", () => {
 		expect(changedFileKey(renameOne)).not.toBe(changedFileKey(renameTwo));
 		expect(formatCommitIsoDate(8_640_000_000_001)).toBeNull();
 		expect(formatCommitDateFull(8_640_000_000_001)).toBe("Unknown date");
+	});
+
+	it("reflows 72-column wrapped prose paragraphs while preserving lists, fences, and trailers", () => {
+		const raw = [
+			"First line of a wrapped",
+			"commit body paragraph.",
+			"",
+			"- item one",
+			"- item two",
+			"",
+			"    indented code line",
+			"",
+			"```ts",
+			"const a = 1;",
+			"const b = 2;",
+			"```",
+			"",
+			"Co-Authored-By: Ada Lovelace <ada@example.com>",
+			"Signed-off-by: Grace Hopper <grace@example.com>",
+		].join("\n");
+
+		expect(reflowCommitBody(raw)).toBe(
+			[
+				"First line of a wrapped commit body paragraph.",
+				"",
+				"- item one",
+				"- item two",
+				"",
+				"    indented code line",
+				"",
+				"```ts",
+				"const a = 1;",
+				"const b = 2;",
+				"```",
+				"",
+				"Co-Authored-By: Ada Lovelace <ada@example.com>",
+				"Signed-off-by: Grace Hopper <grace@example.com>",
+			].join("\n"),
+		);
 	});
 });
 
@@ -401,6 +441,11 @@ describe("CommitDetailPanel HtmlScene", () => {
 					.toExist()
 					.expect(Locator.text("src/old-name.ts \u2192 src/new-name.ts"))
 					.toExist()
+					// Pure additions/deletions omit misleading -0 / +0 counts.
+					.expect(Locator.attr("data-file-path", "src/added.ts"))
+					.toHaveText(/^\s*A\s*src\/added\.ts\s*\+12\s*$/u)
+					.expect(Locator.attr("data-file-path", "src/removed.ts"))
+					.toHaveText(/^\s*D\s*src\/removed\.ts\s*-8\s*$/u)
 					// Copy full hash action (AC-012)
 					.click(HtmlLocator.role("button", { name: "Copy full commit hash" }))
 					.expectExact(CopyCommitHash.make({ hash: sampleHash, generation: 1 }))
@@ -429,6 +474,8 @@ describe("CommitDetailPanel HtmlScene", () => {
 						}),
 					)
 					.mounted(ObserveDiffViewport, 300)
+					.expect(HtmlLocator.role("region", { name: "Unified diff" }))
+					.toHaveAttribute("tabindex", "0")
 					.expect(Locator.text("@@ -1,2 +1,4 @@"))
 					.toExist()
 					.expect(Locator.text("const c = 4;"))

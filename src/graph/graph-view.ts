@@ -1,7 +1,8 @@
-import { Effect, Layer, Schema } from "effect";
+import { Layer, Schema } from "effect";
 import { Command, Component, Mount, UiSchema } from "effect/ui";
-import { Html, HtmlCommand } from "effect/ui/html";
+import { Html, HtmlCommand, HtmlSubscription } from "effect/ui/html";
 import { WorktreeActivation } from "../worktrees";
+import { LoadGraphSnapshot, LoadNextHistoryPage } from "./graph-commands";
 import { GraphIpc } from "./graph-ipc";
 import {
 	resolveCommitHashSelection,
@@ -19,79 +20,7 @@ import {
 import { renderGraphView, selectedRowRef } from "./graph-view-render";
 import { ObserveViewportHeight } from "./graph-viewport-mount";
 
-export { ObserveViewportHeight };
-
-export class LoadGraphSnapshot extends Command.Service<LoadGraphSnapshot>()(
-	"graph/LoadGraphSnapshot",
-	{
-		args: {
-			repositoryId: Schema.String,
-			generation: Schema.Finite,
-		},
-		success: GraphViewMessage,
-	},
-) {
-	static readonly layer = this.toLayer(
-		Effect.gen(function* () {
-			const ipc = yield* GraphIpc;
-			return (args: {
-				readonly repositoryId: string;
-				readonly generation: number;
-			}) =>
-				ipc.getGraphSnapshot(args.repositoryId).pipe(
-					Effect.match({
-						onSuccess: (snapshot) =>
-							GraphViewMessage.SucceededLoadSnapshot({
-								snapshot,
-								generation: args.generation,
-							}),
-						onFailure: (error) =>
-							GraphViewMessage.FailedLoadSnapshot({
-								error,
-								generation: args.generation,
-							}),
-					}),
-				);
-		}),
-	);
-}
-
-export class LoadNextHistoryPage extends Command.Service<LoadNextHistoryPage>()(
-	"graph/LoadNextHistoryPage",
-	{
-		args: {
-			repositoryId: Schema.String,
-			offset: Schema.Finite,
-			generation: Schema.Finite,
-		},
-		success: GraphViewMessage,
-	},
-) {
-	static readonly layer = this.toLayer(
-		Effect.gen(function* () {
-			const ipc = yield* GraphIpc;
-			return (args: {
-				readonly repositoryId: string;
-				readonly offset: number;
-				readonly generation: number;
-			}) =>
-				ipc.getGraphHistoryPage(args.repositoryId, args.offset).pipe(
-					Effect.match({
-						onSuccess: (page) =>
-							GraphViewMessage.SucceededLoadNextPage({
-								page,
-								generation: args.generation,
-							}),
-						onFailure: (error) =>
-							GraphViewMessage.FailedLoadNextPage({
-								error,
-								generation: args.generation,
-							}),
-					}),
-				);
-		}),
-	);
-}
+export { LoadGraphSnapshot, LoadNextHistoryPage, ObserveViewportHeight };
 
 function planNextPage(repositoryId: string, nextModel: GraphViewModel) {
 	const offset = needsNextPage(nextModel);
@@ -328,6 +257,18 @@ export const GraphViewNoDeps = Html.component({
 		},
 		DismissedNextPageError: ($) => $.evolve({ nextPageError: null }),
 	},
+	subscriptions: ({ model }) => [
+		(model.openOverflowRowId !== null || model.selectedRowId !== null) &&
+			HtmlSubscription.shortcuts([
+				{
+					key: "Escape",
+					message:
+						model.openOverflowRowId !== null
+							? GraphViewMessage.ClosedOverflow()
+							: GraphViewMessage.ClearedSelection(),
+				},
+			]),
+	],
 	view: (h, model) =>
 		renderGraphView(
 			h,

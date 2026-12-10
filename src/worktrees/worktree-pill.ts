@@ -79,32 +79,36 @@ export function renderWorktreePill<Msg>(
 	options: { readonly onActivate: Msg },
 ): View.Content<Msg> {
 	const title = describeWorktreeLabelTitle(label);
-	return h.button
-		.key(label.key)
-		.attr("type", "button")
-		.class(
-			"ref-pill",
-			"ref-pill-worktree",
-			...(label.isMissing ? ["ref-pill-worktree-missing"] : []),
-		)
-		.attrs({
-			title,
-			"aria-label": title,
-			"data-ref-kind": "worktree",
-			"data-worktree-name": label.name,
-			...(label.path !== null ? { "data-worktree-path": label.path } : {}),
-			...(label.isMissing ? { "data-worktree-missing": "true" } : {}),
-		})
-		.on("click", options.onActivate)
-		.children(
-			label.isMissing
-				? warningTriangleIcon(h, "ref-pill-icon")
-				: worktreeForkIcon(h),
-			h.span.class("ref-pill-text").children(label.name),
-			label.isMissing
-				? h.span.class("ref-pill-worktree-badge").children("missing")
-				: View.text(""),
-		);
+	return (
+		h.button
+			.key(label.key)
+			.attr("type", "button")
+			.class(
+				"ref-pill",
+				"ref-pill-worktree",
+				...(label.isMissing ? ["ref-pill-worktree-missing"] : []),
+			)
+			.attrs({
+				title,
+				"aria-label": title,
+				"data-ref-kind": "worktree",
+				"data-worktree-name": label.name,
+				...(label.path !== null ? { "data-worktree-path": label.path } : {}),
+				...(label.isMissing ? { "data-worktree-missing": "true" } : {}),
+			})
+			.on("click", options.onActivate)
+			// Let Enter/Space activate the button instead of bubbling to the row handler.
+			.on("keydown", () => undefined)
+			.children(
+				label.isMissing
+					? warningTriangleIcon(h, "ref-pill-icon")
+					: worktreeForkIcon(h),
+				h.span.class("ref-pill-text").children(label.name),
+				label.isMissing
+					? h.span.class("ref-pill-worktree-badge").children("missing")
+					: View.text(""),
+			)
+	);
 }
 
 export function renderWorktreeNotice<Msg>(
@@ -127,7 +131,10 @@ export function renderWorktreeNotice<Msg>(
 						),
 					h.p.class("worktree-notice-summary").children(notice.summary),
 					notice.path !== null
-						? h.p.class("worktree-notice-path").children(notice.path)
+						? h.p
+								.class("worktree-notice-path")
+								.attrs({ title: notice.path })
+								.children(notice.path)
 						: View.text(""),
 					notice.detail !== null
 						? h.p.class("worktree-notice-detail").children(notice.detail)

@@ -1,39 +1,23 @@
 import { type Mount, View } from "effect/ui";
 import type { Html } from "effect/ui/html";
-import { renderCommandErrorNotice } from "../components";
+import {
+	renderCloseIcon,
+	renderCommandErrorNotice,
+	renderLoadingSkeleton,
+} from "../components";
 import type { ChangedFile, CommitDetail } from "../ipc/bindings";
 import {
 	changedFileKey,
 	CommitDetailMessage,
 	type CommitDetailModel,
-	formatCommitDateFull,
-	formatCommitIsoDate,
-	splitCommitMessage,
 } from "./commit-detail-model";
+import { renderCommitMetadataSection } from "./commit-metadata-view";
 import {
 	formatDiffTitle,
 	renderDiffView,
 	renderFileStatusBadge,
 } from "./diff-view";
-
-function closeIcon<Msg>(h: Html.H<Msg>) {
-	return h.svg
-		.attrs({
-			viewBox: "0 0 16 16",
-			width: "14",
-			height: "14",
-			fill: "none",
-			"aria-hidden": "true",
-		})
-		.children(
-			h.path.attrs({
-				d: "M4 4l8 8M12 4l-8 8",
-				stroke: "currentColor",
-				"stroke-width": "1.6",
-				"stroke-linecap": "round",
-			}),
-		);
-}
+import { renderDiffStatCounts, renderSplitFilePath } from "./file-path-label";
 
 function renderPanelHeader(h: Html.H<CommitDetailMessage>, commitHash: string) {
 	return h.div
@@ -53,104 +37,7 @@ function renderPanelHeader(h: Html.H<CommitDetailMessage>, commitHash: string) {
 				.class("commit-detail-close")
 				.attrs({ "aria-label": "Close commit detail", title: "Close detail" })
 				.on("click", CommitDetailMessage.ClickedClose())
-				.children(closeIcon(h)),
-		);
-}
-
-function renderMetadataSection(
-	h: Html.H<CommitDetailMessage>,
-	detail: CommitDetail,
-	model: CommitDetailModel,
-	loadedCommitHashes: ReadonlySet<string>,
-) {
-	const { subject, body } = splitCommitMessage(detail.message);
-	const formattedDate = formatCommitDateFull(detail.authorTimestamp);
-	const isoDate = formatCommitIsoDate(detail.authorTimestamp);
-	const authorLine =
-		detail.authorEmail.length > 0
-			? `${detail.authorName} <${detail.authorEmail}>`
-			: detail.authorName;
-
-	return h.section
-		.class("commit-detail-meta-section")
-		.attrs({ "aria-label": "Commit metadata" })
-		.children(
-			h.h2.class("commit-detail-subject").children(subject),
-			body !== null
-				? h.pre.class("commit-detail-body").children(body)
-				: View.text(""),
-			h.dl.class("commit-detail-facts").children(
-				h.div
-					.class("commit-detail-fact")
-					.children(
-						h.dt.children("Author"),
-						h.dd.attrs({ title: authorLine }).children(authorLine),
-					),
-				h.div.class("commit-detail-fact").children(
-					h.dt.children("Date"),
-					h.dd.children(
-						h.time
-							.class("commit-detail-date")
-							.attrs(isoDate !== null ? { dateTime: isoDate } : {})
-							.children(formattedDate),
-					),
-				),
-				h.div.class("commit-detail-fact").children(
-					h.dt.children("Commit"),
-					h.dd.class("commit-detail-hash-row").children(
-						h.code
-							.class("commit-hash-full")
-							.attrs({ "data-testid": "commit-full-hash" })
-							.children(detail.hash),
-						h.button
-							.attr("type", "button")
-							.class("shell-button", "shell-button-ghost", "commit-copy-button")
-							.attrs({ "aria-label": "Copy full commit hash" })
-							.on("click", CommitDetailMessage.ClickedCopyHash())
-							.children(model.copyState === "copied" ? "Copied" : "Copy"),
-					),
-				),
-				model.copyState === "error" && model.copyError !== null
-					? h.div
-							.class("commit-copy-error")
-							.attrs({ role: "alert" })
-							.children(model.copyError.message)
-					: View.text(""),
-				h.div.class("commit-detail-fact").children(
-					h.dt.children(detail.parents.length === 1 ? "Parent" : "Parents"),
-					h.dd.class("commit-detail-parents").children(
-						detail.parents.length === 0
-							? h.span.class("commit-root-label").children("None (root commit)")
-							: detail.parents.map((parentHash) =>
-									loadedCommitHashes.has(parentHash)
-										? h.button
-												.key(parentHash)
-												.attr("type", "button")
-												.class("commit-parent-chip")
-												.attrs({
-													title: `Select parent ${parentHash}`,
-													"data-parent-hash": parentHash,
-												})
-												.on(
-													"click",
-													CommitDetailMessage.ClickedParentHash({
-														hash: parentHash,
-													}),
-												)
-												.children(parentHash)
-										: h.span
-												.key(parentHash)
-												.class("commit-parent-unavailable")
-												.attrs({
-													title:
-														"Parent commit is outside the currently loaded graph history.",
-													"data-parent-hash": parentHash,
-												})
-												.children(`${parentHash} (outside loaded history)`),
-								),
-					),
-				),
-			),
+				.children(renderCloseIcon(h, 14)),
 		);
 }
 
@@ -181,22 +68,15 @@ function renderFileRow(
 				.on("click", CommitDetailMessage.ClickedFile({ file }))
 				.children(
 					renderFileStatusBadge(h, file.status),
-					h.span.class("commit-file-path").children(displayPath),
+					h.span
+						.class("commit-file-path")
+						.children(...renderSplitFilePath(h, file.path, file.oldPath)),
 					file.isBinary
 						? h.span.class("diff-binary-chip").children("BIN")
 						: h.span
 								.class("commit-file-stats")
 								.children(
-									file.additions !== null
-										? h.span
-												.class("diff-stat-add")
-												.children(`+${file.additions}`)
-										: View.text(""),
-									file.deletions !== null
-										? h.span
-												.class("diff-stat-del")
-												.children(`-${file.deletions}`)
-										: View.text(""),
+									...renderDiffStatCounts(h, file.additions, file.deletions),
 								),
 				),
 		);
@@ -256,10 +136,11 @@ function renderDiffSection(
 		}
 		case "loading": {
 			const name = model.selectedFile?.path ?? "file";
-			return h.div
-				.class("commit-diff-loading")
-				.attrs({ role: "status", "aria-live": "polite" })
-				.children(`Loading diff for ${name}\u2026`);
+			return renderLoadingSkeleton(h, {
+				className: "commit-diff-loading",
+				statusText: `Loading diff for ${name}\u2026`,
+				barWidths: [78, 62, 84, 56],
+			});
 		}
 		case "error": {
 			if (model.diffError === null) {
@@ -316,10 +197,11 @@ export function renderCommitDetailPanel(
 		.children(
 			renderPanelHeader(h, commitHash),
 			model.phase === "loading"
-				? h.div
-						.class("commit-detail-loading")
-						.attrs({ role: "status", "aria-live": "polite" })
-						.children(`Loading commit ${commitHash.slice(0, 7)}\u2026`)
+				? renderLoadingSkeleton(h, {
+						className: "commit-detail-loading",
+						statusText: `Loading commit ${commitHash.slice(0, 7)}\u2026`,
+						barWidths: [82, 65, 90, 54],
+					})
 				: model.phase === "error" && model.detailError !== null
 					? h.div.class("commit-detail-error").children(
 							renderCommandErrorNotice(h, {
@@ -335,17 +217,21 @@ export function renderCommitDetailPanel(
 						? h.div
 								.class("commit-detail-body-scroll")
 								.children(
-									renderMetadataSection(
-										h,
-										model.detail,
-										model,
-										loadedCommitHashes,
-									),
-									renderChangedFilesSection(
-										h,
-										model.detail,
-										model.selectedFile,
-									),
+									h.div
+										.class("commit-detail-summary-pane")
+										.children(
+											renderCommitMetadataSection(
+												h,
+												model.detail,
+												model,
+												loadedCommitHashes,
+											),
+											renderChangedFilesSection(
+												h,
+												model.detail,
+												model.selectedFile,
+											),
+										),
 									renderDiffSection(h, model, diffMount),
 								)
 						: View.text(""),

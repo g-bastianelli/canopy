@@ -7,6 +7,7 @@ import type {
 	FileChangeStatus,
 	FileDiff,
 } from "../ipc/bindings";
+import { renderDiffStatCounts, renderSplitFilePath } from "./file-path-label";
 
 export const DIFF_ROW_HEIGHT = 20;
 export const DEFAULT_DIFF_VIEWPORT_HEIGHT = 360;
@@ -279,33 +280,25 @@ export function renderDiffView<Msg>(
 		.class("diff-viewer")
 		.attrs({ "aria-label": `Diff for ${diff.path}` })
 		.children(
-			h.div
-				.class("diff-viewer-header")
-				.children(
-					renderFileStatusBadge(h, diff.status),
-					h.span.class("diff-viewer-path").attrs({ title }).children(title),
-					showModes
-						? h.span
-								.class("diff-mode-badge")
-								.children(`${diff.oldMode} \u2192 ${diff.newMode}`)
-						: View.text(""),
-					diff.isBinary
-						? h.span.class("diff-binary-chip").children("BIN")
-						: h.span
-								.class("diff-stats")
-								.children(
-									diff.additions !== null
-										? h.span
-												.class("diff-stat-add")
-												.children(`+${diff.additions}`)
-										: View.text(""),
-									diff.deletions !== null
-										? h.span
-												.class("diff-stat-del")
-												.children(`-${diff.deletions}`)
-										: View.text(""),
-								),
-				),
+			h.div.class("diff-viewer-header").children(
+				renderFileStatusBadge(h, diff.status),
+				h.span
+					.class("diff-viewer-path")
+					.attrs({ title })
+					.children(...renderSplitFilePath(h, diff.path, diff.oldPath)),
+				showModes
+					? h.span
+							.class("diff-mode-badge")
+							.children(`${diff.oldMode} \u2192 ${diff.newMode}`)
+					: View.text(""),
+				diff.isBinary
+					? h.span.class("diff-binary-chip").children("BIN")
+					: h.span
+							.class("diff-stats")
+							.children(
+								...renderDiffStatCounts(h, diff.additions, diff.deletions),
+							),
+			),
 			diff.isTruncated
 				? h.div
 						.class("diff-truncated-notice")
@@ -324,6 +317,11 @@ export function renderDiffView<Msg>(
 							.children(formatEmptyTextNotice(diff))
 					: h.div
 							.class("diff-viewport")
+							.attrs({
+								tabindex: "0",
+								role: "region",
+								"aria-label": "Unified diff",
+							})
 							.on("scroll", ({ top }) => options.onScroll(top))
 							.onMount(options.viewportMount)
 							.children(

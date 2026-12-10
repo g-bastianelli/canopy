@@ -101,6 +101,51 @@ export function changedFileKey(file: ChangedFile): string {
 	return JSON.stringify([file.status, file.oldPathBytes, file.pathBytes]);
 }
 
+function isStructuredBodyLine(line: string): boolean {
+	return (
+		line.trim().length === 0 ||
+		/^\s/u.test(line) ||
+		line.startsWith(">") ||
+		/^([-*+]|\d+[.)])\s/u.test(line) ||
+		/^[A-Za-z0-9-]+:\s/u.test(line)
+	);
+}
+
+/**
+ * Reflows 72-column hard-wrapped git prose paragraphs while preserving blank
+ * lines, lists, quotes, indented code, fenced blocks, and commit trailers.
+ */
+export function reflowCommitBody(raw: string): string {
+	const lines = raw.split("\n");
+	const output: Array<string> = [];
+	let inFence = false;
+	let previousWasProse = false;
+
+	for (const line of lines) {
+		if (line.trimStart().startsWith("```")) {
+			inFence = !inFence;
+			output.push(line);
+			previousWasProse = false;
+			continue;
+		}
+		if (inFence || isStructuredBodyLine(line)) {
+			output.push(line);
+			previousWasProse = false;
+			continue;
+		}
+		const trimmed = line.trim();
+		const lastLine = output.at(-1);
+		if (previousWasProse && lastLine !== undefined) {
+			output[output.length - 1] = `${lastLine} ${trimmed}`;
+		} else {
+			output.push(trimmed);
+		}
+		previousWasProse = true;
+	}
+
+	return output.join("\n");
+}
+
 export function splitCommitMessage(message: string): {
 	readonly subject: string;
 	readonly body: string | null;
@@ -117,7 +162,7 @@ export function splitCommitMessage(message: string): {
 	const rest = normalized.slice(newlineIndex + 1).replace(/^\n+/u, "");
 	return {
 		subject: subject.length > 0 ? subject : "(no commit message)",
-		body: rest.length > 0 ? rest : null,
+		body: rest.length > 0 ? reflowCommitBody(rest) : null,
 	};
 }
 
