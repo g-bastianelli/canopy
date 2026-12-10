@@ -189,9 +189,6 @@ pub(crate) fn parse_for_each_ref(
                 }
                 continue;
             }
-            if branch == "HEAD" {
-                continue;
-            }
             let Some(target) =
                 resolve_commit_target(&object_type, &object_name, &peeled_type, &peeled_name)
             else {
@@ -309,12 +306,24 @@ pub(crate) fn has_stash_ref(
     runner: &ProcessRunner,
     repo_path: &Path,
 ) -> Result<bool, CommandError> {
-    let output = runner.run_git(
+    let output = runner.run_git_output(
         repo_path,
         GitRunMode::Read,
-        ["for-each-ref", "--format=%(objectname)", "refs/stash"],
+        ["rev-parse", "--verify", "--quiet", "refs/stash^{commit}"],
     )?;
-    Ok(!output.stdout.is_empty())
+    if output.success {
+        return Ok(true);
+    }
+    if output.exit_code == Some(1) {
+        return Ok(false);
+    }
+    Err(CommandError::from_git_failure(
+        output.command,
+        output.exit_code,
+        &output.stdout,
+        &output.stderr,
+        crate::git::error::FailureClass::Other,
+    ))
 }
 
 fn read_head_state(
@@ -544,6 +553,25 @@ mod tests {
                     is_annotated: false,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn preserves_non_symbolic_remote_head_ref() {
+        let configured_remotes = vec!["origin".to_owned()];
+        let raw = b"refs/remotes/origin/HEAD\0commit\x001111111111111111111111111111111111111111\0\0\0\0\0\0\0\n";
+        let parsed =
+            parse_for_each_ref(raw, &configured_remotes).expect("parse non-symbolic remote HEAD");
+        assert_eq!(
+            parsed.remote_branches,
+            vec![RemoteBranchRef {
+                name: "origin/HEAD".to_owned(),
+                ref_name: "refs/remotes/origin/HEAD".to_owned(),
+                remote: "origin".to_owned(),
+                branch: "HEAD".to_owned(),
+                target: "1111111111111111111111111111111111111111".to_owned(),
+                is_default: false,
+            }]
         );
     }
 

@@ -132,8 +132,10 @@ pub(crate) fn read_stash_base_commits(
             "log",
             "-g",
             "--no-show-signature",
+            "--encoding=UTF-8",
             "--format=%P",
             "refs/stash",
+            "--",
         ],
     )?;
     let bases = parse_stash_base_commits(&reflog_output.stdout);
@@ -150,8 +152,10 @@ pub(crate) fn read_stash_base_commits(
             "-n",
             "1",
             "--no-show-signature",
+            "--encoding=UTF-8",
             "--format=%P",
             "refs/stash",
+            "--",
         ],
     )?;
     Ok(parse_stash_base_commits(&tip_output.stdout))
@@ -164,10 +168,10 @@ pub(crate) fn read_history_page(
     offset: u32,
     page_size: u32,
 ) -> Result<HistoryPage, CommandError> {
-    if page_size == 0 {
-        return Err(CommandError::internal(
-            "History page size must be greater than zero.",
-        ));
+    if page_size == 0 || page_size > DEFAULT_HISTORY_PAGE_SIZE {
+        return Err(CommandError::internal(format!(
+            "History page size must be between 1 and {DEFAULT_HISTORY_PAGE_SIZE}."
+        )));
     }
 
     let fetch_count = u64::from(page_size) + 1;
@@ -181,11 +185,12 @@ pub(crate) fn read_history_page(
         }
     }
 
-    let mut args = Vec::with_capacity(11 + unique_tips.len());
+    let mut args = Vec::with_capacity(12 + unique_tips.len());
     args.push("log");
     args.push("-z");
     args.push("--topo-order");
     args.push("--no-show-signature");
+    args.push("--encoding=UTF-8");
     args.push("--ignore-missing");
     args.push(&skip_arg);
     args.push(&max_count_arg);

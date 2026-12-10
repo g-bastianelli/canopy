@@ -167,6 +167,22 @@ mod tests {
         git_run(runner, dir, ["rev-parse", "HEAD"])
     }
 
+    fn create_lightweight_tag(runner: &ProcessRunner, dir: &Path, name: &str, target: &str) {
+        git_run(
+            runner,
+            dir,
+            [
+                "-c",
+                "tag.gpgsign=false",
+                "-c",
+                "tag.forceSignAnnotated=false",
+                "tag",
+                name,
+                target,
+            ],
+        );
+    }
+
     #[test]
     fn empty_repository_returns_empty_page_and_unborn_head() {
         let runner = real_git_runner();
@@ -238,7 +254,7 @@ mod tests {
         let merge_sha = git_run(&runner, &repo_dir, ["rev-parse", "HEAD"]);
 
         // Lightweight tag, annotated tag, and non-commit blob tag.
-        git_run(&runner, &repo_dir, ["tag", "light-v0", &c1]);
+        create_lightweight_tag(&runner, &repo_dir, "light-v0", &c1);
         git_run(
             &runner,
             &repo_dir,
@@ -247,6 +263,10 @@ mod tests {
                 "user.name=Canopy Author",
                 "-c",
                 "user.email=author@example.com",
+                "-c",
+                "tag.gpgsign=false",
+                "-c",
+                "tag.forceSignAnnotated=false",
                 "tag",
                 "-a",
                 "v1.0.0",
@@ -256,7 +276,7 @@ mod tests {
             ],
         );
         let blob_sha = git_run(&runner, &repo_dir, ["rev-parse", "HEAD:a.txt"]);
-        git_run(&runner, &repo_dir, ["tag", "blob-only", &blob_sha]);
+        create_lightweight_tag(&runner, &repo_dir, "blob-only", &blob_sha);
 
         let snapshot = read_graph_snapshot(&runner, &repo_dir, None).expect("snapshot");
         assert_eq!(
@@ -394,7 +414,7 @@ mod tests {
         for unusual in ["feature/nested/branch", "fix/café-α", "user@org/topic"] {
             git_run(&runner, &repo_dir, ["branch", unusual, "main"]);
         }
-        git_run(&runner, &repo_dir, ["tag", "v1.0.0-rc.1+build.42", "main"]);
+        create_lightweight_tag(&runner, &repo_dir, "v1.0.0-rc.1+build.42", "main");
 
         let snapshot = read_graph_snapshot(&runner, &repo_dir, None).expect("snapshot");
         let main_branch = snapshot
@@ -661,8 +681,156 @@ mod tests {
         assert_eq!(p2.next_offset, None);
         assert_eq!(p0.commits.len() + p1.commits.len() + p2.commits.len(), 9);
 
-        // Page size 0 must fail cleanly.
+        // Page size 0 and oversized page sizes must fail cleanly.
         assert!(read_graph_snapshot(&runner, &repo_dir, Some(0)).is_err());
+        assert!(
+            read_graph_snapshot(&runner, &repo_dir, Some(DEFAULT_HISTORY_PAGE_SIZE + 1)).is_err()
+        );
+        assert!(
+            read_history_page_for_repo(&runner, &repo_dir, 0, Some(DEFAULT_HISTORY_PAGE_SIZE + 1))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn utf16le_log_output_encoding_does_not_corrupt_history_or_stash_bases() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("encoded");
+        init_empty_repo(&runner, &repo_dir);
+
+        fs::write(repo_dir.join("a.txt"), "1\n").expect("write file");
+        git_run(&runner, &repo_dir, ["add", "a.txt"]);
+        git_run(
+            &runner,
+            &repo_dir,
+            [
+                "-c",
+                "user.name=René Descartes",
+                "-c",
+                "user.email=rene@example.com",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                "café α",
+            ],
+        );
+        let base_sha = git_run(&runner, &repo_dir, ["rev-parse", "HEAD"]);
+        fs::write(repo_dir.join("a.txt"), "2\n").expect("modify file");
+        git_run(
+            &runner,
+            &repo_dir,
+            [
+                "-c",
+                "user.name=René Descartes",
+                "-c",
+                "user.email=rene@example.com",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "commit.gpgsign=false",
+                "stash",
+                "push",
+                "-m",
+                "wip",
+            ],
+        );
+        git_run(
+            &runner,
+            &repo_dir,
+            ["config", "i18n.logOutputEncoding", "UTF-16LE"],
+        );
+
+        let snapshot = read_graph_snapshot(&runner, &repo_dir, None).expect("utf16le snapshot");
+        assert_eq!(snapshot.history.commits.len(), 1);
+        assert_eq!(snapshot.history.commits[0].hash, base_sha);
+        assert_eq!(snapshot.history.commits[0].author_name, "René Descartes");
+        assert_eq!(snapshot.history.commits[0].subject, "café α");
+    }
+
+    #[test]
+    fn separate_git_dir_checkout_identifies_current_worktree() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let checkout_dir = temp.path().join("checkout");
+        let meta_dir = temp.path().join("meta.git");
+        fs::create_dir_all(&checkout_dir).expect("create checkout dir");
+        git_run(
+            &runner,
+            &checkout_dir,
+            [
+                "init",
+                "-b",
+                "main",
+                "--separate-git-dir",
+                &meta_dir.to_string_lossy(),
+            ],
+        );
+        let c1 = commit_file(&runner, &checkout_dir, "a.txt", "1\n", "initial");
+
+        let canonical_checkout = fs::canonicalize(&checkout_dir).expect("canonical checkout");
+        let snapshot = read_graph_snapshot(&runner, &canonical_checkout, None)
+            .expect("separate git dir snapshot");
+        assert_eq!(snapshot.worktrees.len(), 1);
+        assert_eq!(
+            snapshot.worktrees[0].path,
+            canonical_checkout.to_string_lossy()
+        );
+        assert_eq!(snapshot.worktrees[0].name, "checkout");
+        assert_eq!(snapshot.worktrees[0].head.as_deref(), Some(c1.as_str()));
+        assert!(snapshot.worktrees[0].is_current);
+    }
+
+    #[test]
+    fn paging_with_stash_namespace_collision_and_working_tree_path_conflict() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("stash-collision");
+        init_empty_repo(&runner, &repo_dir);
+
+        let c1 = commit_file(&runner, &repo_dir, "a.txt", "1\n", "c1");
+        let c2 = commit_file(&runner, &repo_dir, "a.txt", "2\n", "c2");
+        git_run(&runner, &repo_dir, ["update-ref", "refs/stash/other", &c1]);
+
+        // No `refs/stash` exists yet; `refs/stash/other` must not trigger stash log failure.
+        let page = read_history_page_for_repo(&runner, &repo_dir, 1, Some(1))
+            .expect("page with refs/stash/other only");
+        assert_eq!(page.commits.len(), 1);
+        assert_eq!(page.commits[0].hash, c1);
+
+        // Now remove `refs/stash/other` so `refs/stash` can be created, and add a
+        // working-tree file at `refs/stash` to confirm `--` disambiguates rev vs path.
+        git_run(&runner, &repo_dir, ["update-ref", "-d", "refs/stash/other"]);
+        fs::write(repo_dir.join("a.txt"), "dirty\n").expect("dirty file");
+        git_run(
+            &runner,
+            &repo_dir,
+            [
+                "-c",
+                "user.name=Canopy Author",
+                "-c",
+                "user.email=author@example.com",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "commit.gpgsign=false",
+                "stash",
+                "push",
+                "-m",
+                "real stash",
+            ],
+        );
+        fs::create_dir_all(repo_dir.join("refs")).expect("create refs dir");
+        fs::write(repo_dir.join("refs").join("stash"), "working tree file\n")
+            .expect("write working tree refs/stash file");
+
+        let snapshot = read_graph_snapshot(&runner, &repo_dir, Some(1))
+            .expect("snapshot with working-tree refs/stash path");
+        assert_eq!(snapshot.history.commits.len(), 1);
+        assert_eq!(snapshot.history.commits[0].hash, c2);
     }
 
     #[test]

@@ -139,7 +139,70 @@ pub(crate) fn read_worktrees(
         GitRunMode::Read,
         ["worktree", "list", "--porcelain", "-z"],
     )?;
-    parse_worktree_list_porcelain_z(&output.stdout, repo_path)
+    let mut worktrees = parse_worktree_list_porcelain_z(&output.stdout, repo_path)?;
+
+    if let Some(separate_git_dir) = read_primary_separate_git_dir(runner, repo_path)? {
+        let canonical_repo =
+            fs::canonicalize(repo_path).unwrap_or_else(|_| repo_path.to_path_buf());
+        let repo_path_str = canonical_repo.to_string_lossy().into_owned();
+        let repo_name = canonical_repo.file_name().map_or_else(
+            || repo_path_str.clone(),
+            |entry| entry.to_string_lossy().into_owned(),
+        );
+
+        for wt in &mut worktrees {
+            if wt.is_bare || wt.is_missing {
+                continue;
+            }
+            if fs::canonicalize(&wt.path).is_ok_and(|canonical_wt| canonical_wt == separate_git_dir)
+            {
+                wt.path.clone_from(&repo_path_str);
+                wt.name.clone_from(&repo_name);
+                wt.is_current = true;
+            }
+        }
+    }
+
+    Ok(worktrees)
+}
+
+fn read_primary_separate_git_dir(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+) -> Result<Option<PathBuf>, CommandError> {
+    let output = runner.run_git(
+        repo_path,
+        GitRunMode::Read,
+        ["rev-parse", "--git-dir", "--git-common-dir"],
+    )?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut lines = stdout.lines();
+    let Some(raw_git_dir) = lines.next() else {
+        return Ok(None);
+    };
+    let Some(raw_common_dir) = lines.next() else {
+        return Ok(None);
+    };
+
+    let git_dir = resolve_canonical_git_path(repo_path, raw_git_dir);
+    let common_dir = resolve_canonical_git_path(repo_path, raw_common_dir);
+    let canonical_repo = fs::canonicalize(repo_path).unwrap_or_else(|_| repo_path.to_path_buf());
+
+    if git_dir == common_dir && common_dir != canonical_repo {
+        Ok(Some(common_dir))
+    } else {
+        Ok(None)
+    }
+}
+
+fn resolve_canonical_git_path(repo_path: &Path, raw: &str) -> PathBuf {
+    let candidate = Path::new(raw);
+    let joined = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        repo_path.join(candidate)
+    };
+    fs::canonicalize(&joined).unwrap_or(joined)
 }
 
 fn finalize_stanza(
