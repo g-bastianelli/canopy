@@ -107,7 +107,7 @@ function isStructuredBodyLine(line: string): boolean {
 		trimmed.length === 0 ||
 		/^\s/u.test(line) ||
 		line.startsWith(">") ||
-		line.startsWith("#") ||
+		/^#{1,6}(\s|$)/u.test(trimmed) ||
 		line.startsWith("|") ||
 		/^([-*=])\1{2,}$/u.test(trimmed) ||
 		/^([-*+]|\d+[.)])\s/u.test(line) ||

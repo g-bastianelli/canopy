@@ -16,6 +16,7 @@ import {
 	GraphViewMessage,
 	GraphViewModel,
 	needsNextPage,
+	pruneVisibleOverflow,
 } from "./graph-view-model";
 import { renderGraphView, selectedRowRef } from "./graph-view-render";
 import { ObserveViewportHeight } from "./graph-viewport-mount";
@@ -137,22 +138,20 @@ export const GraphViewNoDeps = Html.component({
 		FailedLoadSnapshot: ($, { error, generation }) =>
 			applySnapshotFailure($.model, error, generation),
 		Scrolled: ($, { top }) => {
-			const planned = planNextPage($.props.repositoryId, {
-				...$.model,
-				scrollTop: Math.max(0, top),
-			});
+			const planned = planNextPage(
+				$.props.repositoryId,
+				pruneVisibleOverflow({ ...$.model, scrollTop: Math.max(0, top) }),
+			);
 			return planned.command !== null
 				? $.set(planned.model).run(planned.command)
 				: planned.model;
 		},
 		ResizedViewport: ($, { height }) => {
-			if (height <= 0 || height === $.model.viewportHeight) {
-				return $.model;
-			}
-			const planned = planNextPage($.props.repositoryId, {
-				...$.model,
-				viewportHeight: height,
-			});
+			if (height <= 0 || height === $.model.viewportHeight) return $.model;
+			const planned = planNextPage(
+				$.props.repositoryId,
+				pruneVisibleOverflow({ ...$.model, viewportHeight: height }),
+			);
 			return planned.command !== null
 				? $.set(planned.model).run(planned.command)
 				: planned.model;
@@ -216,7 +215,13 @@ export const GraphViewNoDeps = Html.component({
 		EnteredOverflow: ($, { rowId }) =>
 			$.model.suppressedHoverOverflowRowId === rowId
 				? $.model
-				: $.evolve({ hoverOverflowRowId: rowId }),
+				: $.evolve({
+						hoverOverflowRowId: rowId,
+						...($.model.openOverflowRowId !== null &&
+						$.model.openOverflowRowId !== rowId
+							? { openOverflowRowId: null }
+							: {}),
+					}),
 		LeftOverflow: ($, { rowId }) =>
 			$.evolve({
 				hoverOverflowRowId:

@@ -916,6 +916,11 @@ describe("GraphView HtmlScene", () => {
 					.mounted(ObserveViewportHeight, 300)
 					.expect(HtmlLocator.role("group", { name: "Additional refs" }))
 					.toExist()
+					// Enter on nested +N button does not steal activation into row selection.
+					.keydown(HtmlLocator.role("button", { name: "1 more refs" }), "Enter")
+					.expectIgnored()
+					.expect(Locator.attr("data-commit-hash", commits[0]!.hash))
+					.toHaveAttribute("aria-selected", "false")
 					// Enter selects row 0 when focused.
 					.keydown(Locator.attr("data-commit-hash", commits[0]!.hash), "Enter")
 					.expectDefaultPrevented()
@@ -972,6 +977,140 @@ describe("GraphView HtmlScene", () => {
 					.toHaveAttribute("aria-expanded", "true")
 					.click(Locator.className("graph-scroll"))
 					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
+					.toHaveAttribute("aria-expanded", "false");
+			}),
+	);
+
+	it.effect(
+		"switches popover when hovering another ref row and prunes unmounted hover state on scroll",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(40, 0);
+				const snapshot: GraphSnapshot = {
+					...makeSnapshot(commits),
+					refs: {
+						head: {
+							kind: "branch",
+							name: "main",
+							refName: "refs/heads/main",
+							commit: commits[0]!.hash,
+						},
+						localBranches: [
+							{
+								name: "main",
+								refName: "refs/heads/main",
+								target: commits[0]!.hash,
+								upstream: null,
+							},
+							{
+								name: "feat-two",
+								refName: "refs/heads/feat-two",
+								target: commits[1]!.hash,
+								upstream: null,
+							},
+						],
+						remoteBranches: [],
+						tags: [
+							{
+								name: "v1.0.0",
+								refName: "refs/tags/v1.0.0",
+								target: commits[0]!.hash,
+								isAnnotated: false,
+							},
+							{
+								name: "v2.0.0",
+								refName: "refs/tags/v2.0.0",
+								target: commits[1]!.hash,
+								isAnnotated: false,
+							},
+						],
+					},
+				};
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-scroll-hover",
+					repositoryName: "canopy",
+				});
+
+				scene
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-scroll-hover",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 240)
+					// Click row 0 +1 popover, then hover row 1 +1 popover: row 1 wins.
+					.click(
+						Locator.inside(
+							Locator.attr("data-commit-hash", commits[0]!.hash),
+							HtmlLocator.role("button", { name: "1 more refs" }),
+						),
+					)
+					.expect(
+						Locator.inside(
+							Locator.attr("data-commit-hash", commits[0]!.hash),
+							HtmlLocator.role("button", { name: "1 more refs" }),
+						),
+					)
+					.toHaveAttribute("aria-expanded", "true")
+					.fire(
+						Locator.inside(
+							Locator.attr("data-commit-hash", commits[1]!.hash),
+							Locator.className("ref-overflow"),
+						),
+						"pointerenter",
+					)
+					.expect(
+						Locator.inside(
+							Locator.attr("data-commit-hash", commits[0]!.hash),
+							HtmlLocator.role("button", { name: "1 more refs" }),
+						),
+					)
+					.toHaveAttribute("aria-expanded", "false")
+					.expect(
+						Locator.inside(
+							Locator.attr("data-commit-hash", commits[1]!.hash),
+							HtmlLocator.role("button", { name: "1 more refs" }),
+						),
+					)
+					.toHaveAttribute("aria-expanded", "true")
+					// Select row 0, hover row 1, scroll past row 1 without pointerleave, then Escape closes selection rather than phantom hover, and scrolling back keeps row 1 closed.
+					.click(Locator.attr("data-commit-hash", commits[0]!.hash))
+					.expect(Locator.attr("data-commit-hash", commits[0]!.hash))
+					.toHaveAttribute("aria-selected", "true")
+					.fire(
+						Locator.inside(
+							Locator.attr("data-commit-hash", commits[1]!.hash),
+							Locator.className("ref-overflow"),
+						),
+						"pointerenter",
+					)
+					.fire(Locator.className("graph-scroll"), "scroll", {
+						top: 900,
+						left: 0,
+					})
+					.fireDocument("keydown", { key: "Escape" })
+					.expectDefaultPrevented()
+					.fire(Locator.className("graph-scroll"), "scroll", {
+						top: 0,
+						left: 0,
+					})
+					.expect(Locator.attr("data-commit-hash", commits[0]!.hash))
+					.toHaveAttribute("aria-selected", "false")
+					.expect(
+						Locator.inside(
+							Locator.attr("data-commit-hash", commits[1]!.hash),
+							HtmlLocator.role("button", { name: "1 more refs" }),
+						),
+					)
 					.toHaveAttribute("aria-expanded", "false");
 			}),
 	);

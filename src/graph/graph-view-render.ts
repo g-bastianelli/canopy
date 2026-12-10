@@ -194,7 +194,7 @@ export function renderGraphView(
 										worktrees,
 										graphColumnWidth,
 										model.selectedRowId,
-										model.openOverflowRowId ?? model.hoverOverflowRowId,
+										model.hoverOverflowRowId ?? model.openOverflowRowId,
 										hasAnySelection,
 										openUpward,
 									);

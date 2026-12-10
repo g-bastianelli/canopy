@@ -15,7 +15,11 @@ import {
 } from "../worktrees";
 import { GraphSnapshotSchema, HistoryPageSchema } from "./graph-ipc-schemas";
 import { RowNavDirection } from "./graph-selection";
-import { DEFAULT_VIEWPORT_HEIGHT, shouldLoadNextPage } from "./graph-viewport";
+import {
+	computeVisibleRange,
+	DEFAULT_VIEWPORT_HEIGHT,
+	shouldLoadNextPage,
+} from "./graph-viewport";
 import {
 	appendGraphLayoutPage,
 	computeGraphLayout,
@@ -220,6 +224,49 @@ export function applyNextPageLoaded(
 		hasMore: page.hasMore,
 		nextOffset: page.nextOffset,
 		pageSize: page.pageSize,
+	};
+}
+
+export function pruneVisibleOverflow(model: GraphViewModel): GraphViewModel {
+	if (
+		model.data === null ||
+		(model.openOverflowRowId === null &&
+			model.hoverOverflowRowId === null &&
+			model.suppressedHoverOverflowRowId === null)
+	) {
+		return model;
+	}
+	const range = computeVisibleRange(
+		model.data.rows.length,
+		model.scrollTop,
+		model.viewportHeight,
+	);
+	const visibleRows = model.data.rows.slice(range.startIndex, range.endIndex);
+	const hasRow = (rowId: string | null) =>
+		rowId !== null && visibleRows.some((row) => row.id === rowId);
+	const openOverflowRowId = hasRow(model.openOverflowRowId)
+		? model.openOverflowRowId
+		: null;
+	const hoverOverflowRowId = hasRow(model.hoverOverflowRowId)
+		? model.hoverOverflowRowId
+		: null;
+	const suppressedHoverOverflowRowId = hasRow(
+		model.suppressedHoverOverflowRowId,
+	)
+		? model.suppressedHoverOverflowRowId
+		: null;
+	if (
+		openOverflowRowId === model.openOverflowRowId &&
+		hoverOverflowRowId === model.hoverOverflowRowId &&
+		suppressedHoverOverflowRowId === model.suppressedHoverOverflowRowId
+	) {
+		return model;
+	}
+	return {
+		...model,
+		openOverflowRowId,
+		hoverOverflowRowId,
+		suppressedHoverOverflowRowId,
 	};
 }
 

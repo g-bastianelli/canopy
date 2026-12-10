@@ -243,6 +243,7 @@ export function renderRefsCell(
 									"click",
 									GraphViewMessage.ToggledOverflow({ rowId: options.rowId }),
 								)
+								.on("keydown", () => undefined)
 								.children(`+${overflowCount}`),
 							h.div.class("ref-overflow-popover").children(
 								h.div
