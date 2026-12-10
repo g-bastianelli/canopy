@@ -377,12 +377,15 @@ impl TabManager {
 
             let session = repositories.register_canonical_path(canonical_path.clone());
             let mut guard = lock_state(&state);
-            if let Some(existing_id) = guard.tabs.iter().find_map(|tab| match tab {
+            if let Some(existing_id) = guard.tabs.iter_mut().find_map(|tab| match tab {
                 StoredTab::Open {
                     id,
+                    repository,
                     canonical_path: existing_path,
-                    ..
-                } if existing_path == &canonical_path => Some(id.clone()),
+                } if existing_path == &canonical_path => {
+                    *repository = session.clone();
+                    Some(id.clone())
+                }
                 _ => None,
             }) {
                 guard.active_tab_id = Some(existing_id);
@@ -2301,5 +2304,44 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         false
+    }
+
+    #[test]
+    fn reopening_tab_updates_session_id_after_direct_registry_close() {
+        let runner = real_git_runner();
+        tauri::async_runtime::block_on(async {
+            let temp = TempDir::new().expect("temp dir");
+            let tabs_file = temp.path().join("tabs.json");
+            let repo_a = temp.path().join("repo-a");
+            init_repo(&runner, &repo_a);
+
+            let repos = Arc::new(RepositoryRegistry::new());
+            let manager = TabManager::with_persistence_path(tabs_file);
+            let first = manager
+                .open(&runner, &repos, repo_a.clone())
+                .await
+                .expect("first open");
+            let TabEntry::Open {
+                repository: first_repo,
+                ..
+            } = &first.tabs[0]
+            else {
+                unreachable!("expected open tab");
+            };
+
+            repos.close(&first_repo.id).expect("close repo");
+
+            let reopened = manager.open(&runner, &repos, repo_a).await.expect("reopen");
+            assert_eq!(reopened.tabs.len(), 1);
+            let TabEntry::Open {
+                repository: second_repo,
+                ..
+            } = &reopened.tabs[0]
+            else {
+                unreachable!("expected open tab after reopen");
+            };
+            assert_ne!(second_repo.id, first_repo.id);
+            assert!(repos.path_for(&second_repo.id).is_ok());
+        });
     }
 }

@@ -305,6 +305,31 @@ describe("makeRepositoryTabsService", () => {
 	);
 
 	it.effect(
+		"awaits async unlisten cleanup when closing an event stream scope",
+		() =>
+			Effect.gen(function* () {
+				let cleanupSettled = false;
+				const fake = makeFakeTransport({
+					onListen: async () => () =>
+						new Promise<void>((resolve) => {
+							setTimeout(() => {
+								cleanupSettled = true;
+								resolve();
+							}, 10);
+						}),
+				});
+				const service = makeRepositoryTabsService(fake.transport);
+				const scope = yield* Scope.make();
+
+				yield* service.menuActions.pipe(Stream.runDrain, Effect.forkIn(scope));
+				yield* Effect.yieldNow;
+				yield* Scope.close(scope, Exit.void);
+
+				expect(cleanupSettled).toBe(true);
+			}),
+	);
+
+	it.effect(
 		"subscribes to finished before started so an in-between finished op never orphans as running",
 		() =>
 			Effect.gen(function* () {

@@ -141,15 +141,12 @@ function selectNavTarget(
 export function planTabNavUpdate(
 	model: RepositoryShellModel,
 	direction: TabNavDirection,
-): {
-	readonly patch: Partial<RepositoryShellModel>;
-	readonly setActive: {
-		readonly tabId: string;
-		readonly revision: number;
-	} | null;
-	readonly focusTabId: string | null;
-} | null {
-	const target = selectNavTarget(model.tabs, model.activeTabId, direction);
+) {
+	const target = selectNavTarget(
+		model.tabs,
+		model.focusedTabId ?? model.activeTabId,
+		direction,
+	);
 	if (target === null) {
 		return null;
 	}
@@ -162,19 +159,17 @@ export function planTabNavUpdate(
 		: { focusedTabId: target.id, pendingFocusHandoff: true };
 	const focusTabId = alreadyFocused ? null : target.id;
 	if (target.id === model.activeTabId) {
-		return { patch: focusPatch, setActive: null, focusTabId };
+		const patch: Partial<RepositoryShellModel> = focusPatch;
+		return { patch, setActive: null, focusTabId };
 	}
 	const revision = model.selectionRevision + 1;
-	return {
-		patch: {
-			...focusPatch,
-			activeTabId: target.id,
-			selectionRevision: revision,
-			pendingSelection: true,
-		},
-		setActive: { tabId: target.id, revision },
-		focusTabId,
+	const patch: Partial<RepositoryShellModel> = {
+		...focusPatch,
+		activeTabId: target.id,
+		selectionRevision: revision,
+		pendingSelection: true,
 	};
+	return { patch, setActive: { tabId: target.id, revision }, focusTabId };
 }
 
 function reconciledActiveTabId(
@@ -286,7 +281,9 @@ export function applyOpenTabUpdate(
 			? model.activeTabId
 			: snapshot.activeTabId,
 		pendingSelection: preservePendingSelection,
-		shellError: null,
+		...(model.shellError?.action === "Open repository"
+			? { shellError: null }
+			: {}),
 	});
 }
 

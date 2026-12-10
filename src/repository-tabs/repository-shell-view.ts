@@ -147,10 +147,15 @@ function renderTabItem(
 				.class("tab-close")
 				.attrs({
 					"aria-label": `Close ${name}`,
-					title: `Close ${name} (\u2318W)`,
+					title: isActive ? `Close ${name} (\u2318W)` : `Close ${name}`,
 				})
 				.disabled(isClosing)
 				.on("click", RepositoryShellMessage.ClickedCloseTab({ tabId: tab.id }))
+				.on(
+					"focus",
+					RepositoryShellMessage.FocusedTabTrigger({ tabId: tab.id }),
+				)
+				.on("blur", RepositoryShellMessage.BlurredTabTrigger({ tabId: tab.id }))
 				.children("\u00D7"),
 		);
 }

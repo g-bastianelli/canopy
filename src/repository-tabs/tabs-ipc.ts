@@ -42,7 +42,7 @@ export interface RepositoryTabsTransport {
 	readonly listen: (
 		event: string,
 		handler: (payload: unknown) => void,
-	) => Promise<() => void>;
+	) => Promise<() => void | Promise<void>>;
 	readonly pickDirectory: () => Promise<string | null>;
 }
 
@@ -115,7 +115,15 @@ export function makeRepositoryTabsService(
 					}).pipe(Effect.as(() => {})),
 				),
 			),
-			(unlisten) => Effect.sync(() => unlisten()),
+			(unlisten) =>
+				Effect.tryPromise(() => Promise.resolve(unlisten())).pipe(
+					Effect.catch((error) =>
+						Effect.logWarning(
+							"Failed to unsubscribe from repository shell event",
+							{ event, cause: error.cause },
+						),
+					),
+				),
 		);
 	}
 

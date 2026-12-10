@@ -1495,4 +1495,146 @@ describe("RepositoryShell Scene", () => {
 				expect(story.model.activeTabId).toBe("tab-2");
 			}),
 	);
+
+	it.effect(
+		"navigates arrows from the focused tab, keeps non-open errors on open, and clears open errors when a retry opens",
+		() =>
+			Effect.gen(function* () {
+				const story = yield* Story.make(RepositoryShellNoDeps, {});
+				const switchError: CommandError = {
+					message: "switch failed",
+					output: "switch failed",
+					command: null,
+					exitCode: 1,
+					failureClass: { kind: "Other" },
+				};
+				const openError: CommandError = {
+					message: "open failed",
+					output: "open failed",
+					command: null,
+					exitCode: 1,
+					failureClass: { kind: "Other" },
+				};
+				story
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: {
+								tabs: [tabOne],
+								activeTabId: "tab-1",
+								revision: 1,
+							},
+						}),
+					)
+					.send(RepositoryShellMessage.FocusedTabTrigger({ tabId: "tab-1" }))
+					// Simulate an open completing (activating tab-2 while focus remains on tab-1)
+					// while an unrelated switch error is displayed: the switch error must stay.
+					.send(
+						RepositoryShellMessage.FailedSetActiveTab({
+							error: switchError,
+							revision: 1,
+						}),
+					)
+					.send(
+						RepositoryShellMessage.SucceededOpenTab({
+							snapshot: {
+								tabs: [tabOne, tabTwo],
+								activeTabId: "tab-2",
+								revision: 2,
+							},
+						}),
+					);
+				expect(story.model.shellError?.action).toBe("Switch tab");
+				expect(story.model.activeTabId).toBe("tab-2");
+				expect(story.model.focusedTabId).toBe("tab-1");
+
+				// Pressing ArrowRight from focused tab-1 advances to tab-2 (no wrap to tab-1).
+				story
+					.send(RepositoryShellMessage.PressedTabNav({ direction: "next" }))
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expectNone()
+					.send(RepositoryShellMessage.FocusedTabTrigger({ tabId: "tab-2" }));
+				expect(story.model.focusedTabId).toBe("tab-2");
+
+				// An Open repository failure is cleared once a later open succeeds.
+				story
+					.send(RepositoryShellMessage.FailedOpenTab({ error: openError }))
+					.send(
+						RepositoryShellMessage.SucceededOpenTab({
+							snapshot: {
+								tabs: [tabOne, tabTwo, tabThree],
+								activeTabId: "tab-3",
+								revision: 3,
+							},
+						}),
+					)
+					.expectNone();
+				expect(story.model.shellError).toBeNull();
+			}),
+	);
+
+	it.effect(
+		"shows Cmd+W shortcut only on the active tab close tooltip and restores focus from a focused close button",
+		() =>
+			Effect.gen(function* () {
+				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: twoTabsSnapshot,
+						}),
+					)
+					.expect(HtmlLocator.role("button", { name: "Close canopy" }))
+					.toHaveAttribute("title", "Close canopy (\u2318W)")
+					.expect(HtmlLocator.role("button", { name: "Close notom-platform" }))
+					.toHaveAttribute("title", "Close notom-platform")
+					.focus(HtmlLocator.role("button", { name: "Close canopy" }))
+					.click(HtmlLocator.role("button", { name: "Close canopy" }))
+					.expectExact(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+					)
+					.resolve(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+						RepositoryShellMessage.SucceededCloseTab({
+							snapshot: {
+								tabs: [tabTwo],
+								activeTabId: "tab-2",
+								revision: 3,
+							},
+							tabId: "tab-1",
+						}),
+					)
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expectNone();
+			}),
+	);
 });
