@@ -47,20 +47,28 @@ struct RepositoryHandle {
     operation_lock: Arc<AsyncMutex<()>>,
 }
 
+#[derive(Debug, Clone)]
+struct ActiveOperation {
+    operation: String,
+    revision: u64,
+}
+
 #[derive(Debug, Default)]
 struct RegistryState {
     next_id: u64,
+    operation_revision: u64,
     order: Vec<RepositoryId>,
     by_id: HashMap<RepositoryId, Arc<RepositoryHandle>>,
     by_path: HashMap<PathBuf, RepositoryId>,
     locks_by_path: HashMap<PathBuf, Weak<AsyncMutex<()>>>,
+    active_operations: HashMap<PathBuf, ActiveOperation>,
 }
 
 /// Owns open repository sessions, mapping each canonical working-copy path to
 /// one `RepositoryId` and serializing mutating operations per repository.
 #[derive(Debug, Default)]
 pub(crate) struct RepositoryRegistry {
-    state: Mutex<RegistryState>,
+    state: Arc<Mutex<RegistryState>>,
 }
 
 impl RepositoryRegistry {
@@ -148,6 +156,23 @@ impl RepositoryRegistry {
             .collect()
     }
 
+    pub(crate) fn running_operations(&self) -> Vec<OperationStartedEvent> {
+        let guard = lock_state(&self.state);
+        guard
+            .order
+            .iter()
+            .filter_map(|id| {
+                let handle = guard.by_id.get(id)?;
+                let active = guard.active_operations.get(&handle.canonical_path)?;
+                Some(OperationStartedEvent {
+                    repository_id: handle.session.id.clone(),
+                    operation: active.operation.clone(),
+                    revision: active.revision,
+                })
+            })
+            .collect()
+    }
+
     #[cfg(test)]
     pub(crate) fn path_for(&self, repository_id: &RepositoryId) -> Result<PathBuf, CommandError> {
         let handle = self.handle_for(repository_id)?;
@@ -188,26 +213,65 @@ impl RepositoryRegistry {
         let events = Arc::clone(events);
         let repo_id = handle.session.id.clone();
         let repo_path = handle.canonical_path.clone();
+        let registry_state = Arc::clone(&self.state);
 
         // Execute inside an owned spawned task so dropping the caller future
         // cannot release the lock early or skip `operation-finished`.
         spawn(async move {
             let _guard = owned_guard;
+            let start_revision = {
+                let mut guard = lock_state(&registry_state);
+                guard.operation_revision += 1;
+                let revision = guard.operation_revision;
+                guard.active_operations.insert(
+                    repo_path.clone(),
+                    ActiveOperation {
+                        operation: operation_name.clone(),
+                        revision,
+                    },
+                );
+                revision
+            };
             events.emit_operation_started(&OperationStartedEvent {
                 repository_id: repo_id.clone(),
                 operation: operation_name.clone(),
+                revision: start_revision,
             });
 
-            let result = match spawn_blocking(move || task(repo_path)).await {
+            let task_path = repo_path.clone();
+            let result = match spawn_blocking(move || task(task_path)).await {
                 Ok(outcome) => outcome,
                 Err(error) => Err(CommandError::internal(format!("Task join error: {error}"))),
             };
 
+            let (finish_revision, reopened_id) = {
+                let mut guard = lock_state(&registry_state);
+                guard.operation_revision += 1;
+                let revision = guard.operation_revision;
+                guard.active_operations.remove(&repo_path);
+                let reopened = guard
+                    .by_path
+                    .get(&repo_path)
+                    .filter(|id| *id != &repo_id)
+                    .cloned();
+                (revision, reopened)
+            };
+
+            let succeeded = result.is_ok();
             events.emit_operation_finished(&OperationFinishedEvent {
                 repository_id: repo_id,
-                operation: operation_name,
-                succeeded: result.is_ok(),
+                operation: operation_name.clone(),
+                succeeded,
+                revision: finish_revision,
             });
+            if let Some(current_id) = reopened_id {
+                events.emit_operation_finished(&OperationFinishedEvent {
+                    repository_id: current_id,
+                    operation: operation_name,
+                    succeeded,
+                    revision: finish_revision,
+                });
+            }
 
             result
         })
@@ -250,7 +314,7 @@ fn lock_state(mutex: &Mutex<RegistryState>) -> MutexGuard<'_, RegistryState> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn display_name_for_path(path: &Path) -> String {
+pub(super) fn display_name_for_path(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .filter(|name| !name.is_empty())
@@ -676,6 +740,14 @@ mod tests {
                 registry.is_operation_locked(&session_two.id),
                 "reopened session must share the active operation lock"
             );
+            assert_eq!(
+                registry.running_operations(),
+                vec![OperationStartedEvent {
+                    repository_id: session_two.id.clone(),
+                    operation: "op-dropped".to_owned(),
+                    revision: 1,
+                }]
+            );
 
             let reg_two = Arc::clone(&registry);
             let sink_two = Arc::clone(&sink);
@@ -708,6 +780,7 @@ mod tests {
                 vec![
                     RecordedEvent::Started(session_one.id.clone(), "op-dropped".to_owned()),
                     RecordedEvent::Finished(session_one.id, "op-dropped".to_owned(), true),
+                    RecordedEvent::Finished(session_two.id.clone(), "op-dropped".to_owned(), true),
                     RecordedEvent::Started(session_two.id.clone(), "op-reopened".to_owned()),
                     RecordedEvent::Finished(session_two.id, "op-reopened".to_owned(), true),
                 ]

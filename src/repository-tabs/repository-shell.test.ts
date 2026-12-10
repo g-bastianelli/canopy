@@ -1,0 +1,1640 @@
+import { describe, expect, it } from "@effect/vitest";
+import { Effect } from "effect";
+import { HtmlCommand } from "effect/ui/html";
+import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
+import { Locator, Story } from "effect/ui/testing";
+import type {
+	CommandError,
+	ExecutablesInfo,
+	TabEntry,
+	TabsSnapshot,
+} from "../ipc/bindings";
+import { OperationStateKey } from "./operation-gate";
+import {
+	CloseRepositoryTab,
+	LoadEnvironment,
+	OpenRepositoryTab,
+	PickRepositoryFolder,
+	RepositoryShellNoDeps,
+	RestoreTabs,
+	SetActiveTab,
+} from "./repository-shell";
+import { RepositoryShellMessage } from "./repository-shell-model";
+import { openRepositoryButtonRef } from "./repository-shell-view";
+
+const installedEnv: ExecutablesInfo = {
+	git: "/opt/homebrew/bin/git",
+	gh: "/opt/homebrew/bin/gh",
+	paradev: null,
+	pathSource: "loginShell",
+};
+
+const missingGitEnv: ExecutablesInfo = {
+	git: null,
+	gh: null,
+	paradev: null,
+	pathSource: "loginShell",
+};
+
+const tabOne: TabEntry = {
+	status: "open",
+	id: "tab-1",
+	repository: { id: "repo-1", name: "canopy" },
+};
+
+const tabTwo: TabEntry = {
+	status: "open",
+	id: "tab-2",
+	repository: { id: "repo-2", name: "notom-platform" },
+};
+
+const tabThree: TabEntry = {
+	status: "open",
+	id: "tab-3",
+	repository: { id: "repo-3", name: "paradev" },
+};
+
+const goneTabTwo: TabEntry = {
+	status: "notFound",
+	id: "tab-2",
+	name: "gone-repo",
+	path: "/tmp/gone-repo",
+	reason: "Folder no longer exists.",
+};
+
+const emptySnapshot: TabsSnapshot = {
+	tabs: [],
+	activeTabId: null,
+	revision: 1,
+};
+
+const twoTabsSnapshot: TabsSnapshot = {
+	tabs: [tabOne, tabTwo],
+	activeTabId: "tab-1",
+	revision: 2,
+};
+
+const threeTabsSnapshot: TabsSnapshot = {
+	tabs: [tabOne, tabTwo, tabThree],
+	activeTabId: "tab-3",
+	revision: 3,
+};
+
+describe("RepositoryShell Story", () => {
+	it.effect(
+		"checks git at startup and restores tabs only when git is installed (AC-005, AC-007)",
+		() =>
+			Effect.gen(function* () {
+				const storyMissing = yield* Story.make(RepositoryShellNoDeps, {});
+				storyMissing
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: missingGitEnv,
+						}),
+					)
+					.expectNone();
+				expect(storyMissing.model.phase).toBe("missingGit");
+				expect(storyMissing.model.tabs).toEqual([]);
+
+				const storyReady = yield* Story.make(RepositoryShellNoDeps, {});
+				storyReady
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: twoTabsSnapshot,
+						}),
+					);
+
+				expect(storyReady.model.phase).toBe("ready");
+				expect(storyReady.model.tabs).toEqual(twoTabsSnapshot.tabs);
+				expect(storyReady.model.activeTabId).toBe("tab-1");
+			}),
+	);
+
+	it.effect(
+		"opens a repository via folder picker and keeps tabs unchanged on non-git failure (AC-001, AC-002, AC-093)",
+		() =>
+			Effect.gen(function* () {
+				const story = yield* Story.make(RepositoryShellNoDeps, {});
+				story
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: emptySnapshot,
+						}),
+					);
+
+				story
+					.send(RepositoryShellMessage.RequestedOpenRepository())
+					.expectExact(PickRepositoryFolder.make({}))
+					.resolve(
+						PickRepositoryFolder,
+						RepositoryShellMessage.CompletedPickFolder({ path: null }),
+					)
+					.expectNone();
+				expect(story.model.tabs).toEqual([]);
+
+				const notRepoError: CommandError = {
+					message: "`/tmp/plain` is not inside a git working copy.",
+					output: "fatal: not a git repository",
+					command: "git rev-parse --show-toplevel",
+					exitCode: 128,
+					failureClass: { kind: "Other" },
+				};
+				story
+					.send(RepositoryShellMessage.RequestedOpenRepository())
+					.expectExact(PickRepositoryFolder.make({}))
+					.resolve(
+						PickRepositoryFolder,
+						RepositoryShellMessage.CompletedPickFolder({ path: "/tmp/plain" }),
+					)
+					.expectExact(OpenRepositoryTab.make({ path: "/tmp/plain" }))
+					.resolve(
+						OpenRepositoryTab,
+						RepositoryShellMessage.FailedOpenTab({ error: notRepoError }),
+					)
+					.expectNone();
+
+				expect(story.model.tabs).toEqual([]);
+				expect(story.model.shellError).toEqual({
+					action: "Open repository",
+					error: notRepoError,
+				});
+
+				story
+					.send(RepositoryShellMessage.RequestedOpenRepository())
+					.expectExact(PickRepositoryFolder.make({}))
+					.resolve(
+						PickRepositoryFolder,
+						RepositoryShellMessage.CompletedPickFolder({ path: "/tmp/canopy" }),
+					)
+					.expectExact(OpenRepositoryTab.make({ path: "/tmp/canopy" }))
+					.resolve(
+						OpenRepositoryTab,
+						RepositoryShellMessage.SucceededOpenTab({
+							snapshot: {
+								tabs: [tabOne],
+								activeTabId: "tab-1",
+								revision: 2,
+							},
+						}),
+					);
+				expect(story.model.shellError).toBeNull();
+				expect(story.model.activeTabId).toBe("tab-1");
+			}),
+	);
+
+	it.effect(
+		"switches tabs optimistically, preserves newer selection across close, and reverts on save failure",
+		() =>
+			Effect.gen(function* () {
+				const story = yield* Story.make(RepositoryShellNoDeps, {});
+				story
+					.shared(OperationStateKey, {
+						runningByRepository: { "repo-1": "fetch" },
+					})
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: threeTabsSnapshot,
+						}),
+					);
+
+				// With tab-3 active (revision 3), close tab-1 and immediately select tab-2 before close resolves.
+				story
+					.send(RepositoryShellMessage.ClickedCloseTab({ tabId: "tab-1" }))
+					.expectExact(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+					)
+					.keepPending(CloseRepositoryTab)
+					.send(RepositoryShellMessage.ClickedTab({ tabId: "tab-2" }))
+					.expectExact(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+						SetActiveTab.make({
+							tabId: "tab-2",
+							revision: 2,
+						}),
+					);
+				expect(story.model.activeTabId).toBe("tab-2");
+
+				// Close finishes first with snapshot still naming tab-3 active; newer pending tab-2 survives.
+				const afterClose1: TabsSnapshot = {
+					tabs: threeTabsSnapshot.tabs.slice(1),
+					activeTabId: "tab-3",
+					revision: 4,
+				};
+				story.resolve(
+					CloseRepositoryTab,
+					RepositoryShellMessage.SucceededCloseTab({
+						snapshot: afterClose1,
+						tabId: "tab-1",
+					}),
+				);
+				expect(story.model.activeTabId).toBe("tab-2");
+
+				story.resolve(
+					SetActiveTab.make({ tabId: "tab-2", revision: 2 }),
+					RepositoryShellMessage.SucceededSetActiveTab({
+						snapshot: { ...afterClose1, activeTabId: "tab-2", revision: 5 },
+						revision: 2,
+					}),
+				);
+				expect(story.model.activeTabId).toBe("tab-2");
+				expect(story.model.pendingSelection).toBe(false);
+
+				// FailedSetActiveTab reverts activeTabId to confirmedActiveTabId so UI matches disk.
+				const persistError: CommandError = {
+					message: "Failed to save open tabs",
+					output: "Disk full",
+					command: null,
+					exitCode: null,
+					failureClass: { kind: "Other" },
+				};
+				story
+					.send(RepositoryShellMessage.ClickedTab({ tabId: "tab-3" }))
+					.expectExact(
+						SetActiveTab.make({
+							tabId: "tab-3",
+							revision: 3,
+						}),
+					)
+					.resolve(
+						SetActiveTab.make({ tabId: "tab-3", revision: 3 }),
+						RepositoryShellMessage.FailedSetActiveTab({
+							error: persistError,
+							revision: 3,
+						}),
+					);
+				expect(story.model.activeTabId).toBe("tab-2");
+				expect(story.model.shellError?.error).toEqual(persistError);
+			}),
+	);
+
+	it.effect(
+		"rejects stale snapshot responses and rolls back chained selection failures to confirmed tab",
+		() =>
+			Effect.gen(function* () {
+				const story = yield* Story.make(RepositoryShellNoDeps, {});
+				story
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: {
+								...threeTabsSnapshot,
+								activeTabId: "tab-1",
+								revision: 3,
+							},
+						}),
+					);
+
+				// Rapid A -> B -> C where B and C both fail: UI must roll back to A (not B).
+				const saveFailure: CommandError = {
+					message: "Failed to save open tabs",
+					output: "Read-only",
+					command: null,
+					exitCode: null,
+					failureClass: { kind: "Other" },
+				};
+				story
+					.send(RepositoryShellMessage.ClickedTab({ tabId: "tab-2" }))
+					.expectExact(SetActiveTab.make({ tabId: "tab-2", revision: 2 }))
+					.keepPending(SetActiveTab)
+					.send(RepositoryShellMessage.ClickedTab({ tabId: "tab-3" }))
+					.expectExact(
+						SetActiveTab.make({ tabId: "tab-2", revision: 2 }),
+						SetActiveTab.make({ tabId: "tab-3", revision: 3 }),
+					)
+					.resolve(
+						SetActiveTab.make({ tabId: "tab-2", revision: 2 }),
+						RepositoryShellMessage.FailedSetActiveTab({
+							error: saveFailure,
+							revision: 2,
+						}),
+					)
+					.resolve(
+						SetActiveTab.make({ tabId: "tab-3", revision: 3 }),
+						RepositoryShellMessage.FailedSetActiveTab({
+							error: saveFailure,
+							revision: 3,
+						}),
+					);
+				expect(story.model.activeTabId).toBe("tab-1");
+				expect(story.model.confirmedActiveTabId).toBe("tab-1");
+				expect(story.model.pendingSelection).toBe(false);
+
+				// Late SetActiveTab snapshot (lower backend revision) arriving after CloseTab must not revive closed tab-1.
+				story
+					.send(RepositoryShellMessage.ClickedTab({ tabId: "tab-2" }))
+					.expectExact(SetActiveTab.make({ tabId: "tab-2", revision: 4 }))
+					.keepPending(SetActiveTab)
+					.send(RepositoryShellMessage.ClickedCloseTab({ tabId: "tab-1" }))
+					.expectExact(
+						SetActiveTab.make({ tabId: "tab-2", revision: 4 }),
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: "tab-2",
+							selectionRevision: 4,
+						}),
+					)
+					.resolve(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: "tab-2",
+							selectionRevision: 4,
+						}),
+						RepositoryShellMessage.SucceededCloseTab({
+							snapshot: {
+								tabs: threeTabsSnapshot.tabs.slice(1),
+								activeTabId: "tab-2",
+								revision: 5,
+							},
+							tabId: "tab-1",
+						}),
+					)
+					.resolve(
+						SetActiveTab.make({ tabId: "tab-2", revision: 4 }),
+						RepositoryShellMessage.SucceededSetActiveTab({
+							snapshot: {
+								...threeTabsSnapshot,
+								activeTabId: "tab-2",
+								revision: 4,
+							},
+							revision: 4,
+						}),
+					);
+
+				expect(story.model.tabs.map((tab) => tab.id)).toEqual([
+					"tab-2",
+					"tab-3",
+				]);
+				expect(story.model.activeTabId).toBe("tab-2");
+				expect(story.model.pendingSelection).toBe(false);
+			}),
+	);
+
+	it.effect(
+		"keeps pending switches valid across open completion and applies delayed newer snapshots after switch failure",
+		() =>
+			Effect.gen(function* () {
+				const story = yield* Story.make(RepositoryShellNoDeps, {});
+				story
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: {
+								...threeTabsSnapshot,
+								activeTabId: "tab-1",
+								revision: 3,
+							},
+						}),
+					);
+
+				// Open a repository while the user clicks tab-2: OpenTab saves first (rev 4), SetActiveTab saves second (rev 5).
+				story
+					.send(RepositoryShellMessage.RequestedOpenRepository())
+					.expectExact(PickRepositoryFolder.make({}))
+					.resolve(
+						PickRepositoryFolder,
+						RepositoryShellMessage.CompletedPickFolder({ path: "/tmp/delta" }),
+					)
+					.expectExact(OpenRepositoryTab.make({ path: "/tmp/delta" }))
+					.keepPending(OpenRepositoryTab)
+					.send(RepositoryShellMessage.ClickedTab({ tabId: "tab-2" }))
+					.expectExact(
+						OpenRepositoryTab.make({ path: "/tmp/delta" }),
+						SetActiveTab.make({ tabId: "tab-2", revision: 2 }),
+					)
+					.resolve(
+						OpenRepositoryTab,
+						RepositoryShellMessage.SucceededOpenTab({
+							snapshot: {
+								tabs: [
+									...threeTabsSnapshot.tabs,
+									{
+										status: "open",
+										id: "tab-4",
+										repository: { id: "repo-4", name: "delta" },
+									},
+								],
+								activeTabId: "tab-4",
+								revision: 4,
+							},
+						}),
+					);
+				expect(story.model.activeTabId).toBe("tab-2");
+				expect(story.model.confirmedActiveTabId).toBe("tab-4");
+				expect(story.model.pendingSelection).toBe(true);
+
+				const tabFour: TabEntry = {
+					status: "open",
+					id: "tab-4",
+					repository: { id: "repo-4", name: "delta" },
+				};
+				const fourTabs = [...threeTabsSnapshot.tabs, tabFour];
+				story.resolve(
+					SetActiveTab.make({ tabId: "tab-2", revision: 2 }),
+					RepositoryShellMessage.SucceededSetActiveTab({
+						snapshot: {
+							tabs: fourTabs,
+							activeTabId: "tab-2",
+							revision: 5,
+						},
+						revision: 2,
+					}),
+				);
+				expect(story.model.activeTabId).toBe("tab-2");
+				expect(story.model.confirmedActiveTabId).toBe("tab-2");
+				expect(story.model.pendingSelection).toBe(false);
+
+				// Rapid concurrent clicks to tab-3 (rev 3) then tab-1 (rev 4):
+				// both dispatch immediately to backend; tab-1 fails first (rolling back to tab-2)
+				// and delayed tab-3 succeeds with higher snapshot revision (settling UI to tab-3).
+				const switchError: CommandError = {
+					message: "Failed to save open tabs",
+					output: "IO error",
+					command: null,
+					exitCode: null,
+					failureClass: { kind: "Other" },
+				};
+				story
+					.send(RepositoryShellMessage.ClickedTab({ tabId: "tab-3" }))
+					.expectExact(SetActiveTab.make({ tabId: "tab-3", revision: 3 }))
+					.keepPending(SetActiveTab)
+					.send(RepositoryShellMessage.ClickedTab({ tabId: "tab-1" }))
+					.expectExact(
+						SetActiveTab.make({ tabId: "tab-3", revision: 3 }),
+						SetActiveTab.make({ tabId: "tab-1", revision: 4 }),
+					);
+				story
+					.resolve(
+						SetActiveTab.make({ tabId: "tab-1", revision: 4 }),
+						RepositoryShellMessage.FailedSetActiveTab({
+							error: switchError,
+							revision: 4,
+						}),
+					)
+					.resolve(
+						SetActiveTab.make({ tabId: "tab-3", revision: 3 }),
+						RepositoryShellMessage.SucceededSetActiveTab({
+							snapshot: {
+								tabs: fourTabs,
+								activeTabId: "tab-3",
+								revision: 6,
+							},
+							revision: 3,
+						}),
+					)
+					.expectNone();
+				expect(story.model.activeTabId).toBe("tab-3");
+				expect(story.model.confirmedActiveTabId).toBe("tab-3");
+				expect(story.model.pendingSelection).toBe(false);
+			}),
+	);
+
+	it.effect(
+		"tracks multiple concurrent pending closes independently without duplicate commands",
+		() =>
+			Effect.gen(function* () {
+				const story = yield* Story.make(RepositoryShellNoDeps, {});
+				story
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: twoTabsSnapshot,
+						}),
+					);
+
+				story
+					.send(RepositoryShellMessage.ClickedCloseTab({ tabId: "tab-1" }))
+					.expectExact(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+					)
+					.keepPending(CloseRepositoryTab)
+					.send(RepositoryShellMessage.ClickedCloseTab({ tabId: "tab-2" }))
+					.expectExact(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+						CloseRepositoryTab.make({
+							tabId: "tab-2",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+					)
+					.keepPending(CloseRepositoryTab)
+					// Duplicate close on tab-1 is ignored while still pending.
+					.send(RepositoryShellMessage.ClickedCloseTab({ tabId: "tab-1" }))
+					.expectExact(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+						CloseRepositoryTab.make({
+							tabId: "tab-2",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+					);
+
+				expect(story.model.closingTabIds).toEqual(["tab-1", "tab-2"]);
+
+				story
+					.resolve(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+						RepositoryShellMessage.SucceededCloseTab({
+							snapshot: {
+								tabs: [tabTwo],
+								activeTabId: "tab-2",
+								revision: 3,
+							},
+							tabId: "tab-1",
+						}),
+					)
+					.resolve(
+						CloseRepositoryTab.make({
+							tabId: "tab-2",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+						RepositoryShellMessage.SucceededCloseTab({
+							snapshot: { ...emptySnapshot, revision: 4 },
+							tabId: "tab-2",
+						}),
+					);
+
+				expect(story.model.closingTabIds).toEqual([]);
+				expect(story.model.tabs).toEqual([]);
+			}),
+	);
+
+	it.effect(
+		"reconciles removed pending selection, clears retried switch errors, ignores superseded failures, and clears pendingSelection on close",
+		() =>
+			Effect.gen(function* () {
+				const story = yield* Story.make(RepositoryShellNoDeps, {});
+				story
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: {
+								...threeTabsSnapshot,
+								activeTabId: "tab-1",
+								revision: 1,
+							},
+						}),
+					);
+
+				// Switch to tab-2 fails, then retry succeeds after a newer snapshot already holds tab-2 -> clears switch error.
+				const switchError: CommandError = {
+					message: "Failed to save open tabs",
+					output: "Busy",
+					command: null,
+					exitCode: null,
+					failureClass: { kind: "Other" },
+				};
+				story
+					.send(RepositoryShellMessage.ClickedTab({ tabId: "tab-2" }))
+					.expectExact(SetActiveTab.make({ tabId: "tab-2", revision: 2 }))
+					.resolve(
+						SetActiveTab.make({ tabId: "tab-2", revision: 2 }),
+						RepositoryShellMessage.FailedSetActiveTab({
+							error: switchError,
+							revision: 2,
+						}),
+					);
+				expect(story.model.shellError?.action).toBe("Switch tab");
+
+				story
+					.send(RepositoryShellMessage.ClickedTab({ tabId: "tab-2" }))
+					.expectExact(SetActiveTab.make({ tabId: "tab-2", revision: 3 }))
+					.keepPending(SetActiveTab)
+					.send(
+						RepositoryShellMessage.SucceededCloseTab({
+							snapshot: {
+								tabs: [tabOne, tabTwo, tabThree],
+								activeTabId: "tab-2",
+								revision: 4,
+							},
+							tabId: "tab-99",
+						}),
+					);
+				expect(story.model.shellError?.action).toBe("Switch tab");
+
+				story.resolve(
+					SetActiveTab.make({ tabId: "tab-2", revision: 3 }),
+					RepositoryShellMessage.SucceededSetActiveTab({
+						snapshot: {
+							tabs: [tabOne, tabTwo, tabThree],
+							activeTabId: "tab-2",
+							revision: 4,
+						},
+						revision: 3,
+					}),
+				);
+				expect(story.model.shellError).toBeNull();
+				expect(story.model.pendingSelection).toBe(false);
+
+				// Unrelated error (Close tab) is preserved across a succeeding switch,
+				// while a superseded switch failure does not overwrite active UI or error.
+				const closeError: CommandError = {
+					message: "Close failed",
+					output: "IO error",
+					command: null,
+					exitCode: null,
+					failureClass: { kind: "Other" },
+				};
+				story
+					.send(
+						RepositoryShellMessage.FailedCloseTab({
+							error: closeError,
+							tabId: "tab-3",
+						}),
+					)
+					.send(RepositoryShellMessage.ClickedTab({ tabId: "tab-1" }))
+					.expectExact(SetActiveTab.make({ tabId: "tab-1", revision: 4 }))
+					.keepPending(SetActiveTab)
+					.send(RepositoryShellMessage.ClickedTab({ tabId: "tab-3" }))
+					.expectExact(
+						SetActiveTab.make({ tabId: "tab-1", revision: 4 }),
+						SetActiveTab.make({ tabId: "tab-3", revision: 5 }),
+					)
+					.resolve(
+						SetActiveTab.make({ tabId: "tab-1", revision: 4 }),
+						RepositoryShellMessage.FailedSetActiveTab({
+							error: switchError,
+							revision: 4,
+						}),
+					);
+				// Superseded failure rev 4 is ignored cleanly without replacing closeError or tab-3 selection.
+				expect(story.model.activeTabId).toBe("tab-3");
+				expect(story.model.shellError).toEqual({
+					action: "Close tab",
+					error: closeError,
+				});
+
+				// When tab-3 is absent in a higher-revision SetActiveSuccess from rev 4,
+				// pending selection reconciles to snapshot.activeTabId instead of orphaned tab-3.
+				story.resolve(
+					SetActiveTab.make({ tabId: "tab-3", revision: 5 }),
+					RepositoryShellMessage.SucceededSetActiveTab({
+						snapshot: {
+							tabs: [tabOne, tabTwo],
+							activeTabId: "tab-1",
+							revision: 5,
+						},
+						revision: 4,
+					}),
+				);
+				expect(story.model.activeTabId).toBe("tab-1");
+				expect(story.model.pendingSelection).toBe(false);
+
+				// Pending close removing pending tab clears pendingSelection so next close carries no stale revision.
+				story
+					.send(RepositoryShellMessage.ClickedTab({ tabId: "tab-2" }))
+					.expectExact(SetActiveTab.make({ tabId: "tab-2", revision: 6 }))
+					.keepPending(SetActiveTab)
+					.send(
+						RepositoryShellMessage.SucceededCloseTab({
+							snapshot: {
+								tabs: [tabOne],
+								activeTabId: "tab-1",
+								revision: 6,
+							},
+							tabId: "tab-2",
+						}),
+					);
+				expect(story.model.activeTabId).toBe("tab-1");
+				expect(story.model.pendingSelection).toBe(false);
+
+				story
+					.send(RepositoryShellMessage.ClickedCloseTab({ tabId: "tab-1" }))
+					.expectExact(
+						SetActiveTab.make({ tabId: "tab-2", revision: 6 }),
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+					)
+					.resolve(
+						SetActiveTab.make({ tabId: "tab-2", revision: 6 }),
+						RepositoryShellMessage.SucceededSetActiveTab({
+							snapshot: {
+								tabs: [tabOne],
+								activeTabId: "tab-1",
+								revision: 6,
+							},
+							revision: 6,
+						}),
+					)
+					.resolve(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+						RepositoryShellMessage.SucceededCloseTab({
+							snapshot: {
+								tabs: [],
+								activeTabId: null,
+								revision: 7,
+							},
+							tabId: "tab-1",
+						}),
+					)
+					.expectNone();
+			}),
+	);
+});
+
+describe("RepositoryShell Scene", () => {
+	it.effect(
+		"renders missing-git install instructions and opens no repository (AC-007)",
+		() =>
+			Effect.gen(function* () {
+				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: missingGitEnv,
+						}),
+					)
+					.expect(HtmlLocator.role("heading", { name: "Git is required" }))
+					.toExist()
+					.expect(Locator.text("xcode-select --install"))
+					.toExist()
+					.expect(Locator.text("brew install git"))
+					.toExist()
+					.expect(HtmlLocator.role("tablist"))
+					.toBeAbsent();
+			}),
+	);
+
+	it.effect(
+		"renders tabs, keyboard arrow navigation, running operation strip, not-found state, Cmd+O/Cmd+W shortcuts, and command errors",
+		() =>
+			Effect.gen(function* () {
+				const mixedSnapshot: TabsSnapshot = {
+					tabs: [tabOne, goneTabTwo],
+					activeTabId: "tab-1",
+					revision: 1,
+				};
+
+				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				scene
+					.shared(OperationStateKey, {
+						runningByRepository: { "repo-1": "fetch" },
+					})
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: mixedSnapshot,
+						}),
+					)
+					.expect(HtmlLocator.role("tab", { name: "canopy" }))
+					.toHaveAttribute("aria-selected", "true")
+					.expect(HtmlLocator.role("tab", { name: "canopy" }))
+					.toHaveAttribute("aria-controls", "tab-panel-tab-1")
+					.expect(HtmlLocator.role("tab", { name: "canopy" }))
+					.toHaveAttribute("tabindex", "0")
+					.expect(HtmlLocator.role("tab", { name: "gone-repo" }))
+					.toHaveAttribute("aria-controls", false)
+					.expect(HtmlLocator.role("tab", { name: "gone-repo" }))
+					.toHaveAttribute("tabindex", "-1")
+					.expect(HtmlLocator.role("status"))
+					.toHaveText("Running fetch\u2026")
+					.expect(HtmlLocator.role("tabpanel", { name: "canopy" }))
+					.toHaveAttribute("id", "tab-panel-tab-1")
+					// ArrowRight navigates to not-found tab with roving focus while repo-1 runs (AC-016 + AC-006).
+					.keydown(HtmlLocator.role("tab", { name: "canopy" }), "ArrowRight")
+					.expectDefaultPrevented()
+					.expectExact(
+						SetActiveTab.make({
+							tabId: "tab-2",
+							revision: 2,
+						}),
+						HtmlCommand.Focus,
+					)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.resolve(
+						SetActiveTab.make({ tabId: "tab-2", revision: 2 }),
+						RepositoryShellMessage.SucceededSetActiveTab({
+							snapshot: {
+								...mixedSnapshot,
+								activeTabId: "tab-2",
+								revision: 2,
+							},
+							revision: 2,
+						}),
+					)
+					.focus(HtmlLocator.role("tab", { name: "gone-repo" }))
+					.expect(HtmlLocator.role("tab", { name: "gone-repo" }))
+					.toHaveAttribute("aria-controls", "tab-panel-tab-2")
+					.expect(HtmlLocator.role("tab", { name: "canopy" }))
+					.toHaveAttribute("aria-controls", false)
+					.expect(HtmlLocator.role("tabpanel", { name: "gone-repo" }))
+					.toHaveAttribute("id", "tab-panel-tab-2")
+					.expect(HtmlLocator.role("heading", { name: "Repository not found" }))
+					.toExist()
+					.expect(Locator.text("/tmp/gone-repo"))
+					.toExist()
+					// Close the focused not-found tab with Cmd+W: restores focus to replacement tab-1.
+					.fireDocument("keydown", { key: "w", meta: true })
+					.expectDefaultPrevented()
+					.expectExact(
+						CloseRepositoryTab.make({
+							tabId: "tab-2",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+					)
+					.resolve(
+						CloseRepositoryTab.make({
+							tabId: "tab-2",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+						RepositoryShellMessage.SucceededCloseTab({
+							snapshot: {
+								tabs: [tabOne],
+								activeTabId: "tab-1",
+								revision: 3,
+							},
+							tabId: "tab-2",
+						}),
+					)
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.focus(HtmlLocator.role("tab", { name: "canopy" }))
+					.expect(HtmlLocator.role("tab", { name: "gone-repo" }))
+					.toBeAbsent()
+					// Closing the final focused tab moves focus to Open Repository.
+					.fireDocument("keydown", { key: "w", meta: true })
+					.expectDefaultPrevented()
+					.expectExact(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+					)
+					.resolve(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+						RepositoryShellMessage.SucceededCloseTab({
+							snapshot: {
+								tabs: [],
+								activeTabId: null,
+								revision: 4,
+							},
+							tabId: "tab-1",
+						}),
+					)
+					.expectExact(HtmlCommand.Focus.make({ ref: openRepositoryButtonRef }))
+					.resolve(HtmlCommand.Focus, { found: true })
+					// Cmd+O error surface renders backend error with git output (AC-093).
+					.fireDocument("keydown", { key: "o", meta: true })
+					.expectDefaultPrevented()
+					.expectExact(PickRepositoryFolder.make({}))
+					.resolve(
+						PickRepositoryFolder,
+						RepositoryShellMessage.CompletedPickFolder({ path: "/tmp/plain" }),
+					)
+					.expectExact(OpenRepositoryTab.make({ path: "/tmp/plain" }))
+					.resolve(
+						OpenRepositoryTab,
+						RepositoryShellMessage.FailedOpenTab({
+							error: {
+								message: "`/tmp/plain` is not inside a git working copy.",
+								output: "fatal: not a git repository",
+								command: "git rev-parse --show-toplevel",
+								exitCode: 128,
+								failureClass: { kind: "Other" },
+							},
+						}),
+					)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/\/tmp\/plain/u)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/fatal: not a git repository/u)
+					.click(HtmlLocator.role("button", { name: "Dismiss" }))
+					.expectNone()
+					.expect(HtmlLocator.role("alert"))
+					.toBeAbsent();
+			}),
+	);
+
+	it.effect(
+		"does not move focus when closing a tab while focus is elsewhere in the shell",
+		() =>
+			Effect.gen(function* () {
+				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: twoTabsSnapshot,
+						}),
+					)
+					.focus(HtmlLocator.role("tab", { name: "canopy" }))
+					.blur(HtmlLocator.role("tab", { name: "canopy" }))
+					.click(HtmlLocator.role("button", { name: "Close canopy" }))
+					.expectExact(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+					)
+					.resolve(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+						RepositoryShellMessage.SucceededCloseTab({
+							snapshot: {
+								tabs: [tabTwo],
+								activeTabId: "tab-2",
+								revision: 3,
+							},
+							tabId: "tab-1",
+						}),
+					)
+					.expectNone()
+					.expect(HtmlLocator.role("tab", { name: "canopy" }))
+					.toBeAbsent();
+			}),
+	);
+
+	it.effect(
+		"restores focus when closing multiple tabs arrives out of order via another command response",
+		() =>
+			Effect.gen(function* () {
+				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: {
+								...threeTabsSnapshot,
+								activeTabId: "tab-1",
+								revision: 1,
+							},
+						}),
+					)
+					.focus(HtmlLocator.role("tab", { name: "canopy" }))
+					.fireDocument("keydown", { key: "w", meta: true })
+					.expectDefaultPrevented()
+					.expectExact(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+					)
+					.keepPending(CloseRepositoryTab)
+					.click(HtmlLocator.role("button", { name: "Close notom-platform" }))
+					.expectExact(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+						CloseRepositoryTab.make({
+							tabId: "tab-2",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+					)
+					// Even though tab-2's close reply settles first (named tabId: "tab-2"),
+					// it already removes focused tab-1 and therefore restores focus to tab-3.
+					.resolve(
+						CloseRepositoryTab.make({
+							tabId: "tab-2",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+						RepositoryShellMessage.SucceededCloseTab({
+							snapshot: {
+								tabs: [tabThree],
+								activeTabId: "tab-3",
+								revision: 3,
+							},
+							tabId: "tab-2",
+						}),
+					)
+					.expectExact(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+						HtmlCommand.Focus,
+					)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.resolve(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+						RepositoryShellMessage.SucceededCloseTab({
+							snapshot: {
+								tabs: [tabTwo, tabThree],
+								activeTabId: "tab-2",
+								revision: 2,
+							},
+							tabId: "tab-1",
+						}),
+					)
+					.expectNone()
+					.expect(HtmlLocator.role("tab", { name: "paradev" }))
+					.toHaveAttribute("aria-controls", "tab-panel-tab-3");
+			}),
+	);
+
+	it.effect(
+		"retargets focus to the surviving tab when consecutive close replies arrive before render",
+		() =>
+			Effect.gen(function* () {
+				const story = yield* Story.make(RepositoryShellNoDeps, {});
+				story
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: {
+								...threeTabsSnapshot,
+								activeTabId: "tab-1",
+								revision: 1,
+							},
+						}),
+					)
+					.send(RepositoryShellMessage.FocusedTabTrigger({ tabId: "tab-1" }))
+					.send(RepositoryShellMessage.ClickedCloseTab({ tabId: "tab-1" }))
+					.expectExact(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+					)
+					.keepPending(CloseRepositoryTab)
+					.send(RepositoryShellMessage.ClickedCloseTab({ tabId: "tab-2" }))
+					.expectExact(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+						CloseRepositoryTab.make({
+							tabId: "tab-2",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+					)
+					.resolve(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+						RepositoryShellMessage.SucceededCloseTab({
+							snapshot: {
+								tabs: [tabTwo, tabThree],
+								activeTabId: "tab-2",
+								revision: 2,
+							},
+							tabId: "tab-1",
+						}),
+					)
+					// First close queues focus for tab-2, then tab-2's close reply removes tab-2
+					// before focus runs; second close still retargets focus to surviving tab-3.
+					.expectExact(
+						CloseRepositoryTab.make({
+							tabId: "tab-2",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+						HtmlCommand.Focus,
+					)
+					.keepPending(HtmlCommand.Focus)
+					.resolve(
+						CloseRepositoryTab.make({
+							tabId: "tab-2",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+						RepositoryShellMessage.SucceededCloseTab({
+							snapshot: {
+								tabs: [tabThree],
+								activeTabId: "tab-3",
+								revision: 3,
+							},
+							tabId: "tab-2",
+						}),
+					)
+					.resolve(HtmlCommand.Focus, { found: false })
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expectNone();
+				expect(story.model.focusedTabId).toBe("tab-3");
+			}),
+	);
+
+	it.effect(
+		"retargets queued focus when opening a tab changes active selection before focus runs",
+		() =>
+			Effect.gen(function* () {
+				const story = yield* Story.make(RepositoryShellNoDeps, {});
+				story
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: twoTabsSnapshot,
+						}),
+					)
+					.send(RepositoryShellMessage.FocusedTabTrigger({ tabId: "tab-1" }))
+					.send(RepositoryShellMessage.ClickedCloseTab({ tabId: "tab-1" }))
+					.expectExact(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+					)
+					.resolve(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+						RepositoryShellMessage.SucceededCloseTab({
+							snapshot: {
+								tabs: [tabTwo],
+								activeTabId: "tab-2",
+								revision: 3,
+							},
+							tabId: "tab-1",
+						}),
+					)
+					.expectExact(HtmlCommand.Focus)
+					.keepPending(HtmlCommand.Focus)
+					// Open completes before queued focus lands on tab-2, activating tab-3:
+					// reconciliation retargets queued focus to tab-3.
+					.send(
+						RepositoryShellMessage.SucceededOpenTab({
+							snapshot: {
+								tabs: [tabTwo, tabThree],
+								activeTabId: "tab-3",
+								revision: 4,
+							},
+						}),
+					)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expectNone();
+				expect(story.model.activeTabId).toBe("tab-3");
+				expect(story.model.focusedTabId).toBe("tab-3");
+			}),
+	);
+
+	it.effect(
+		"retargets queued focus from last-tab fallback to newly opened tab and clears after Open Repository focuses",
+		() =>
+			Effect.gen(function* () {
+				const story = yield* Story.make(RepositoryShellNoDeps, {});
+				story
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: {
+								tabs: [tabOne],
+								activeTabId: "tab-1",
+								revision: 1,
+							},
+						}),
+					)
+					.send(RepositoryShellMessage.FocusedTabTrigger({ tabId: "tab-1" }))
+					.send(RepositoryShellMessage.ClickedCloseTab({ tabId: "tab-1" }))
+					.expectExact(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+					)
+					.resolve(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+						RepositoryShellMessage.SucceededCloseTab({
+							snapshot: { ...emptySnapshot, revision: 2 },
+							tabId: "tab-1",
+						}),
+					)
+					.expectExact(HtmlCommand.Focus)
+					.keepPending(HtmlCommand.Focus)
+					// In-flight open settles before focus lands on Open Repository:
+					// queued handoff must stay pending and retarget to tab-2.
+					.send(
+						RepositoryShellMessage.SucceededOpenTab({
+							snapshot: {
+								tabs: [tabTwo],
+								activeTabId: "tab-2",
+								revision: 3,
+							},
+						}),
+					)
+					// Stale focus landing on Open Repository while retargeting to tab-2
+					// must not clear the pending handoff for tab-2.
+					.resolve(HtmlCommand.Focus, { found: true })
+					.keepPending(HtmlCommand.Focus)
+					.send(RepositoryShellMessage.FocusedOpenRepository())
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expectNone()
+					.send(RepositoryShellMessage.FocusedTabTrigger({ tabId: "tab-2" }));
+				expect(story.model.focusedTabId).toBe("tab-2");
+				expect(story.model.pendingFocusHandoff).toBe(false);
+
+				// Once Open Repository actually settles focus after closing the last tab,
+				// a later open must not hijack focus.
+				story
+					.send(RepositoryShellMessage.ClickedCloseTab({ tabId: "tab-2" }))
+					.expectExact(
+						CloseRepositoryTab.make({
+							tabId: "tab-2",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+					)
+					.resolve(
+						CloseRepositoryTab.make({
+							tabId: "tab-2",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+						RepositoryShellMessage.SucceededCloseTab({
+							snapshot: { ...emptySnapshot, revision: 4 },
+							tabId: "tab-2",
+						}),
+					)
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expectNone()
+					.send(RepositoryShellMessage.FocusedOpenRepository())
+					.send(
+						RepositoryShellMessage.SucceededOpenTab({
+							snapshot: {
+								tabs: [tabThree],
+								activeTabId: "tab-3",
+								revision: 5,
+							},
+						}),
+					)
+					.expectNone();
+				expect(story.model.focusedTabId).toBeNull();
+				expect(story.model.pendingFocusHandoff).toBe(false);
+			}),
+	);
+
+	it.effect(
+		"does not queue pendingFocusHandoff on no-op tab nav when target tab is already focused",
+		() =>
+			Effect.gen(function* () {
+				const story = yield* Story.make(RepositoryShellNoDeps, {});
+				story
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: {
+								tabs: [tabOne],
+								activeTabId: "tab-1",
+								revision: 1,
+							},
+						}),
+					)
+					.send(RepositoryShellMessage.RequestedOpenRepository())
+					.expectExact(PickRepositoryFolder.make({}))
+					.resolve(
+						PickRepositoryFolder,
+						RepositoryShellMessage.CompletedPickFolder({
+							path: "/Users/dev/two",
+						}),
+					)
+					.expectExact(OpenRepositoryTab.make({ path: "/Users/dev/two" }))
+					.keepPending(OpenRepositoryTab)
+					.send(RepositoryShellMessage.FocusedTabTrigger({ tabId: "tab-1" }))
+					.send(RepositoryShellMessage.PressedTabNav({ direction: "first" }))
+					.resolve(
+						OpenRepositoryTab,
+						RepositoryShellMessage.SucceededOpenTab({
+							snapshot: {
+								tabs: [tabOne, tabTwo],
+								activeTabId: "tab-2",
+								revision: 2,
+							},
+						}),
+					)
+					.expectNone();
+				expect(story.model.pendingFocusHandoff).toBe(false);
+				expect(story.model.focusedTabId).toBe("tab-1");
+				expect(story.model.activeTabId).toBe("tab-2");
+			}),
+	);
+
+	it.effect(
+		"navigates arrows from the focused tab, keeps non-open errors on open, and clears open errors when a retry opens",
+		() =>
+			Effect.gen(function* () {
+				const story = yield* Story.make(RepositoryShellNoDeps, {});
+				const switchError: CommandError = {
+					message: "switch failed",
+					output: "switch failed",
+					command: null,
+					exitCode: 1,
+					failureClass: { kind: "Other" },
+				};
+				const openError: CommandError = {
+					message: "open failed",
+					output: "open failed",
+					command: null,
+					exitCode: 1,
+					failureClass: { kind: "Other" },
+				};
+				story
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: {
+								tabs: [tabOne],
+								activeTabId: "tab-1",
+								revision: 1,
+							},
+						}),
+					)
+					.send(RepositoryShellMessage.FocusedTabTrigger({ tabId: "tab-1" }))
+					// Simulate an open completing (activating tab-2 while focus remains on tab-1)
+					// while an unrelated switch error is displayed: the switch error must stay.
+					.send(
+						RepositoryShellMessage.FailedSetActiveTab({
+							error: switchError,
+							revision: 1,
+						}),
+					)
+					.send(
+						RepositoryShellMessage.SucceededOpenTab({
+							snapshot: {
+								tabs: [tabOne, tabTwo],
+								activeTabId: "tab-2",
+								revision: 2,
+							},
+						}),
+					);
+				expect(story.model.shellError?.action).toBe("Switch tab");
+				expect(story.model.activeTabId).toBe("tab-2");
+				expect(story.model.focusedTabId).toBe("tab-1");
+
+				// Pressing ArrowRight from focused tab-1 advances to tab-2 (no wrap to tab-1).
+				story
+					.send(RepositoryShellMessage.PressedTabNav({ direction: "next" }))
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expectNone()
+					.send(RepositoryShellMessage.FocusedTabTrigger({ tabId: "tab-2" }));
+				expect(story.model.focusedTabId).toBe("tab-2");
+
+				// An Open repository failure is cleared once a later open succeeds.
+				story
+					.send(RepositoryShellMessage.FailedOpenTab({ error: openError }))
+					.send(
+						RepositoryShellMessage.SucceededOpenTab({
+							snapshot: {
+								tabs: [tabOne, tabTwo, tabThree],
+								activeTabId: "tab-3",
+								revision: 3,
+							},
+						}),
+					)
+					.expectNone();
+				expect(story.model.shellError).toBeNull();
+			}),
+	);
+
+	it.effect(
+		"shows Cmd+W shortcut only on the active tab close tooltip and restores focus from a focused close button",
+		() =>
+			Effect.gen(function* () {
+				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: twoTabsSnapshot,
+						}),
+					)
+					.expect(HtmlLocator.role("button", { name: "Close canopy" }))
+					.toHaveAttribute("title", "Close canopy (\u2318W)")
+					.expect(HtmlLocator.role("button", { name: "Close notom-platform" }))
+					.toHaveAttribute("title", "Close notom-platform")
+					.focus(HtmlLocator.role("button", { name: "Close canopy" }))
+					.click(HtmlLocator.role("button", { name: "Close canopy" }))
+					.expectExact(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+					)
+					.resolve(
+						CloseRepositoryTab.make({
+							tabId: "tab-1",
+							activeTabId: null,
+							selectionRevision: null,
+						}),
+						RepositoryShellMessage.SucceededCloseTab({
+							snapshot: {
+								tabs: [tabTwo],
+								activeTabId: "tab-2",
+								revision: 3,
+							},
+							tabId: "tab-1",
+						}),
+					)
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expectNone();
+			}),
+	);
+});

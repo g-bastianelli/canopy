@@ -9,11 +9,13 @@ use crate::git::refs::{
     BranchUpstream, HeadState, LocalBranchRef, RemoteBranchRef, RepositoryRefs, TagRef,
 };
 use crate::git::worktrees::WorktreeInfo;
+use crate::menu::{MENU_CLOSE_TAB_EVENT, MENU_OPEN_REPOSITORY_EVENT};
 use crate::repositories::events::{
     OPERATION_FINISHED_EVENT, OPERATION_STARTED_EVENT, OperationFinishedEvent,
     OperationStartedEvent, REPOSITORY_CHANGED_EVENT, RepositoryChangedEvent,
 };
 use crate::repositories::registry::{RepositoryId, RepositorySession};
+use crate::repositories::tabs::{SelectionSessionId, TabEntry, TabId, TabsSnapshot};
 use crate::shell_env::{ExecutablesInfo, PathSource};
 
 /// Renders the TypeScript IPC contract (`src/ipc/bindings.ts`) deterministically
@@ -36,6 +38,14 @@ pub fn render_typescript_bindings() -> String {
     );
     let _ = writeln!(output, "}} as const;\n");
 
+    let _ = writeln!(output, "export const MENU_EVENTS = {{");
+    let _ = writeln!(
+        output,
+        "\topenRepository: \"{MENU_OPEN_REPOSITORY_EVENT}\","
+    );
+    let _ = writeln!(output, "\tcloseTab: \"{MENU_CLOSE_TAB_EVENT}\",");
+    let _ = writeln!(output, "}} as const;\n");
+
     let _ = writeln!(
         output,
         "export const DEFAULT_HISTORY_PAGE_SIZE = {DEFAULT_HISTORY_PAGE_SIZE};\n"
@@ -49,6 +59,10 @@ pub fn render_typescript_bindings() -> String {
         CommandError::decl(&cfg),
         RepositoryId::decl(&cfg),
         RepositorySession::decl(&cfg),
+        SelectionSessionId::decl(&cfg),
+        TabId::decl(&cfg),
+        TabEntry::decl(&cfg),
+        TabsSnapshot::decl(&cfg),
         RepositoryChangedEvent::decl(&cfg),
         OperationStartedEvent::decl(&cfg),
         OperationFinishedEvent::decl(&cfg),
@@ -83,15 +97,22 @@ mod tests {
 
         for expected in [
             "export const REPOSITORY_EVENTS =",
+            "export const MENU_EVENTS =",
             "canopy://repository-changed",
             "canopy://operation-started",
             "canopy://operation-finished",
+            "canopy://menu-open-repository",
+            "canopy://menu-close-tab",
             "export type PathSource =",
             "export type ExecutablesInfo =",
             "export type FailureClass =",
             "export type CommandError =",
             "export type RepositoryId =",
             "export type RepositorySession =",
+            "export type SelectionSessionId =",
+            "export type TabId =",
+            "export type TabEntry =",
+            "export type TabsSnapshot =",
             "export type RepositoryChangedEvent =",
             "export type OperationStartedEvent =",
             "export type OperationFinishedEvent =",

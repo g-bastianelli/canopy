@@ -7,6 +7,11 @@ export const REPOSITORY_EVENTS = {
 	operationFinished: "canopy://operation-finished",
 } as const;
 
+export const MENU_EVENTS = {
+	openRepository: "canopy://menu-open-repository",
+	closeTab: "canopy://menu-close-tab",
+} as const;
+
 export const DEFAULT_HISTORY_PAGE_SIZE = 5000;
 
 export type PathSource = "loginShell" | "inheritedFallback";
@@ -21,11 +26,19 @@ export type RepositoryId = string;
 
 export type RepositorySession = { id: RepositoryId, name: string, };
 
+export type SelectionSessionId = number;
+
+export type TabId = string;
+
+export type TabEntry = { "status": "open", id: TabId, repository: RepositorySession, } | { "status": "notFound", id: TabId, name: string, path: string, reason: string, };
+
+export type TabsSnapshot = { tabs: Array<TabEntry>, activeTabId: TabId | null, revision: number, };
+
 export type RepositoryChangedEvent = { repositoryId: RepositoryId, };
 
-export type OperationStartedEvent = { repositoryId: RepositoryId, operation: string, };
+export type OperationStartedEvent = { repositoryId: RepositoryId, operation: string, revision: number, };
 
-export type OperationFinishedEvent = { repositoryId: RepositoryId, operation: string, succeeded: boolean, };
+export type OperationFinishedEvent = { repositoryId: RepositoryId, operation: string, succeeded: boolean, revision: number, };
 
 export type GraphCommit = { hash: string, parents: Array<string>, authorName: string, authorEmail: string, authorTimestamp: number, subject: string, };
 

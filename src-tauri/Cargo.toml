@@ -24,6 +24,7 @@ rustix = { version = "1", default-features = false, features = [
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
 # `configure_client` takes reqwest types, which the plugin may bump in a minor release.
 tauri-plugin-updater = { version = "~2.14", default-features = false, features = [
 	"native-tls",

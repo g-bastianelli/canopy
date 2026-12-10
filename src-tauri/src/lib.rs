@@ -6,7 +6,7 @@ mod repositories;
 mod shell_env;
 mod updater;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 /// Starts the Canopy desktop app and blocks until it exits.
 ///
@@ -33,18 +33,39 @@ pub fn run() {
     let backend = commands::BackendState::new_pending();
 
     let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(updater::UpdaterStore::default())
         .manage(backend)
         .menu(menu::build)
+        .on_page_load(|webview, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                let _ = webview
+                    .app_handle()
+                    .state::<commands::BackendState>()
+                    .tabs()
+                    .advance_selection_session();
+            }
+        })
         .on_menu_event(|app, event| {
-            if event.id() == menu::CHECK_FOR_UPDATES_MENU_ID {
+            let id = event.id();
+            if id == menu::CHECK_FOR_UPDATES_MENU_ID {
                 updater::request_check(app.clone(), true);
+            } else if id == menu::OPEN_REPOSITORY_MENU_ID {
+                let _ = app.emit(menu::MENU_OPEN_REPOSITORY_EVENT, ());
+            } else if id == menu::CLOSE_TAB_MENU_ID {
+                let _ = app.emit(menu::MENU_CLOSE_TAB_EVENT, ());
             }
         })
         .setup(move |app| {
             let log_dir = app.path().app_log_dir().ok();
-            app.state::<commands::BackendState>()
-                .start_startup_detection(log_dir);
+            let backend_state = app.state::<commands::BackendState>();
+            match app.path().app_data_dir() {
+                Ok(data_dir) => backend_state.configure_tab_persistence(data_dir.join("tabs.json")),
+                Err(error) => backend_state.set_tab_persistence_unavailable(format!(
+                    "Failed to resolve application data directory for tab persistence: {error}"
+                )),
+            }
+            backend_state.start_startup_detection(log_dir);
             updater::request_check(app.handle().clone(), false);
             Ok(())
         })
@@ -57,6 +78,12 @@ pub fn run() {
             commands::repositories::open_repository,
             commands::repositories::close_repository,
             commands::repositories::list_repositories,
+            commands::tabs::get_selection_session,
+            commands::tabs::restore_tabs,
+            commands::tabs::open_tab,
+            commands::tabs::close_tab,
+            commands::tabs::set_active_tab,
+            commands::tabs::get_running_operations,
             commands::graph::get_graph_snapshot,
             commands::graph::get_graph_history_page,
         ]);
@@ -70,7 +97,15 @@ pub fn run() {
     #[cfg(all(feature = "macos-smoke", target_os = "macos", debug_assertions))]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
 
-    builder
-        .run(context)
-        .expect("error while running tauri application");
+    let app = builder
+        .build(context)
+        .expect("error while building tauri application");
+
+    app.run(|app_handle, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            tauri::async_runtime::block_on(
+                app_handle.state::<commands::BackendState>().tabs().flush(),
+            );
+        }
+    });
 }

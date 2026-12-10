@@ -1,6 +1,7 @@
 pub mod environment;
 pub mod graph;
 pub mod repositories;
+pub mod tabs;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -10,6 +11,7 @@ use tauri::async_runtime::spawn_blocking;
 use crate::git::error::CommandError;
 use crate::git::runner::ProcessRunner;
 use crate::repositories::registry::RepositoryRegistry;
+use crate::repositories::tabs::TabManager;
 use crate::shell_env::{self, ShellEnv};
 
 enum RunnerSlotState {
@@ -146,6 +148,7 @@ impl Drop for RunnerInitGuard {
 pub(crate) struct BackendState {
     runner_slot: Arc<RunnerSlot>,
     repositories: Arc<RepositoryRegistry>,
+    tabs: Arc<TabManager>,
 }
 
 impl BackendState {
@@ -153,6 +156,7 @@ impl BackendState {
         Self {
             runner_slot: Arc::new(RunnerSlot::new_pending()),
             repositories: Arc::new(RepositoryRegistry::new()),
+            tabs: Arc::new(TabManager::new()),
         }
     }
 
@@ -183,6 +187,18 @@ impl BackendState {
 
     pub(crate) fn repositories(&self) -> &Arc<RepositoryRegistry> {
         &self.repositories
+    }
+
+    pub(crate) fn configure_tab_persistence(&self, path: PathBuf) {
+        self.tabs.set_persistence_path(path);
+    }
+
+    pub(crate) fn set_tab_persistence_unavailable(&self, message: String) {
+        self.tabs.set_persistence_error(message);
+    }
+
+    pub(crate) fn tabs(&self) -> &Arc<TabManager> {
+        &self.tabs
     }
 }
 
