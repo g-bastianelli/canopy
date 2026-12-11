@@ -94,6 +94,7 @@ export function openCommitMenuTransition(
 	return {
 		patch: {
 			contextMenu: { target, x: args.x, y: args.y },
+			stashContextMenu: null,
 			openOverflowRowId: null,
 			hoverOverflowRowId: null,
 			suppressedHoverOverflowRowId: null,
@@ -126,6 +127,7 @@ export function openBranchMenuTransition(
 	return {
 		patch: {
 			contextMenu: { target, x: args.x, y: args.y },
+			stashContextMenu: null,
 			openOverflowRowId: null,
 			hoverOverflowRowId: null,
 			suppressedHoverOverflowRowId: null,
@@ -183,11 +185,18 @@ export function requestDeleteBranchPatch(
 }
 
 function resolveEscapeMessage(model: GraphViewModel): GraphViewMessage | null {
-	if (model.branchDialog !== null || model.workingCopyDialogOpen) {
+	if (
+		model.branchDialog !== null ||
+		model.dropStashDialog !== null ||
+		model.workingCopyDialogOpen
+	) {
 		return null;
 	}
 	if (model.contextMenu !== null) {
 		return GraphViewMessage.ClosedContextMenu();
+	}
+	if (model.stashContextMenu !== null) {
+		return GraphViewMessage.ClosedStashContextMenu();
 	}
 	if (model.openOverflowRowId !== null || model.hoverOverflowRowId !== null) {
 		return GraphViewMessage.ClosedOverflow();

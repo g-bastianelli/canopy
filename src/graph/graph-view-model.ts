@@ -1,12 +1,20 @@
 import { Schema } from "effect";
-import { UiSchema } from "effect/ui";
+import { type Component, UiSchema } from "effect/ui";
 import {
 	BranchContextMenuState,
 	CreateBranchResultSchema,
 	DeleteLocalBranchResultSchema,
 } from "../branches";
+import type { OperationStateKey } from "../components";
 import { CommandErrorSchema } from "../ipc/command-error";
-import { WorkingCopyStatusSchema } from "../working-copy";
+import {
+	ApplyStashResultSchema,
+	CreateStashResultSchema,
+	DropStashResultSchema,
+	StashContextMenuFocusTargetSchema,
+	StashContextMenuState,
+	WorkingCopyStatusSchema,
+} from "../working-copy";
 import { WorktreeActivation } from "../worktrees";
 import {
 	BranchContextMenuFocusTargetSchema,
@@ -17,9 +25,22 @@ import {
 import { GraphDataSchema } from "./graph-data";
 import { GraphSnapshotSchema, HistoryPageSchema } from "./graph-ipc-schemas";
 import { RowNavDirection } from "./graph-selection";
+import {
+	DropStashDialogState,
+	StashContextMenuOpener,
+	StashErrorSchema,
+} from "./graph-stash-state";
 import { DEFAULT_VIEWPORT_HEIGHT } from "./graph-viewport";
 
 const GraphPhase = Schema.Literals(["loading", "ready", "error"]);
+
+export const GraphViewEvents = UiSchema.TaggedEnum({
+	WorktreeActivated: {
+		repositoryId: Schema.String,
+		worktree: WorktreeActivation,
+	},
+});
+export type GraphViewEvents = typeof GraphViewEvents.Type;
 
 export const GraphViewModel = Schema.Struct({
 	phase: GraphPhase,
@@ -53,6 +74,11 @@ export const GraphViewModel = Schema.Struct({
 	branchDialogRevision: Schema.Finite,
 	branchError: Schema.NullOr(BranchErrorSchema),
 	workingCopyDialogOpen: Schema.Boolean,
+	stashContextMenu: Schema.NullOr(StashContextMenuState),
+	lastStashContextMenuOpener: Schema.NullOr(StashContextMenuOpener),
+	dropStashDialog: Schema.NullOr(DropStashDialogState),
+	dropStashDialogRevision: Schema.Finite,
+	stashError: Schema.NullOr(StashErrorSchema),
 });
 export type GraphViewModel = typeof GraphViewModel.Type;
 
@@ -149,9 +175,74 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 	RequestedOpenWorktreeFromDialog: { worktree: WorktreeActivation },
 	DismissedBranchError: {},
 	WorkingCopyDialogOpenChanged: { open: Schema.Boolean },
+	OpenedWorkingCopyMenu: {
+		changedFileCount: Schema.Finite,
+		x: Schema.Finite,
+		y: Schema.Finite,
+	},
+	OpenedStashMenu: {
+		stashRowId: Schema.String,
+		stashHash: Schema.String,
+		stashSelector: Schema.NullOr(Schema.String),
+		stashMessage: Schema.String,
+		x: Schema.Finite,
+		y: Schema.Finite,
+	},
+	ClosedStashContextMenu: {},
+	NavigatedStashContextMenu: { target: StashContextMenuFocusTargetSchema },
+	RequestedCreateStash: {},
+	SucceededCreateStash: { result: CreateStashResultSchema },
+	FailedCreateStash: { error: CommandErrorSchema },
+	RequestedApplyStash: {
+		stashHash: Schema.String,
+		stashSelector: Schema.NullOr(Schema.String),
+		stashMessage: Schema.String,
+	},
+	RequestedPopStash: {
+		stashHash: Schema.String,
+		stashSelector: Schema.NullOr(Schema.String),
+		stashMessage: Schema.String,
+	},
+	SucceededApplyStash: {
+		actionLabel: Schema.String,
+		result: ApplyStashResultSchema,
+	},
+	FailedApplyStash: {
+		actionLabel: Schema.String,
+		error: CommandErrorSchema,
+	},
+	RequestedDropStash: {
+		stashHash: Schema.String,
+		stashSelector: Schema.NullOr(Schema.String),
+		stashMessage: Schema.String,
+	},
+	ClosedDropStashDialog: {},
+	ConfirmedDropStash: {
+		stashHash: Schema.String,
+		stashSelector: Schema.NullOr(Schema.String),
+		stashMessage: Schema.String,
+	},
+	SucceededDropStash: { result: DropStashResultSchema },
+	FailedDropStash: { error: CommandErrorSchema },
+	DismissedStashError: {},
 	ChangedOperationState: {},
 });
 export type GraphViewMessage = typeof GraphViewMessage.Type;
+
+export type GraphViewUpdateCtx = Component.Update<
+	GraphViewModel,
+	GraphViewMessage,
+	GraphViewEvents,
+	{ readonly repositoryId: string; readonly repositoryName: string },
+	{},
+	GraphViewMessage,
+	{
+		readonly operations: {
+			readonly owner: typeof OperationStateKey;
+			readonly onChange: () => GraphViewMessage;
+		};
+	}
+>;
 
 export function createInitialGraphModel(
 	lastSeenCompletedOperationRevision = 0,
@@ -188,5 +279,10 @@ export function createInitialGraphModel(
 		branchDialogRevision: 0,
 		branchError: null,
 		workingCopyDialogOpen: false,
+		stashContextMenu: null,
+		lastStashContextMenuOpener: null,
+		dropStashDialog: null,
+		dropStashDialogRevision: 0,
+		stashError: null,
 	};
 }

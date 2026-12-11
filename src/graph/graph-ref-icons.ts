@@ -60,3 +60,32 @@ export function detachedHeadIcon<Msg>(h: Html.H<Msg>) {
 			}),
 		);
 }
+
+export function stashIcon<Msg>(h: Html.H<Msg>) {
+	return h.svg
+		.class("ref-pill-icon")
+		.attrs({
+			viewBox: "0 0 16 16",
+			width: "11",
+			height: "11",
+			fill: "none",
+			"aria-hidden": "true",
+		})
+		.children(
+			h.rect.attrs({
+				x: "2.5",
+				y: "3",
+				width: "11",
+				height: "3",
+				rx: "1",
+				stroke: "currentColor",
+				"stroke-width": "1.3",
+			}),
+			h.path.attrs({
+				d: "M3.5 6v6.5a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V6M6.5 9h3",
+				stroke: "currentColor",
+				"stroke-width": "1.3",
+				"stroke-linecap": "round",
+			}),
+		);
+}

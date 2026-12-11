@@ -1,34 +1,21 @@
 import { Layer, Schema } from "effect";
-import { Component, Mount, UiSchema } from "effect/ui";
+import { Component, Mount } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { focusBranchContextMenuItemCommand } from "../branches";
 import { OperationStateKey } from "../components";
-import { WorktreeActivation } from "../worktrees";
-import {
-	applyCreateBranchResult,
-	applyDeleteLocalBranchResult,
-	graphSubscriptions,
-	openBranchMenuTransition,
-	openCommitMenuTransition,
-	planConfirmedCreateBranch,
-	planConfirmedDeleteBranch,
-	reloadOnCompletedOperation,
-	reloadOnFailedCreateBranch,
-	requestCreateBranchPatch,
-	requestDeleteBranchPatch,
-} from "./graph-branch-actions";
+import * as branchActions from "./graph-branch-actions";
 import {
 	CreateBranch,
 	DeleteLocalBranch,
 	graphBranchCommandLayers,
 } from "./graph-branch-commands";
 import {
-	buildActionCommand,
+	applyGraphPlan,
+	applySelectionPlan,
 	focusContextMenuOpenerCommand,
 	graphViewIpcLayers,
 	LoadGraphSnapshot,
 	LoadNextHistoryPage,
-	resolveSelectionTransition,
 	withCompletedOperationRevision,
 } from "./graph-commands";
 import { ReloadGraphPages } from "./graph-reload-command";
@@ -37,44 +24,31 @@ import {
 	leaveOverflowPatch,
 	toggleOverflowPatch,
 } from "./graph-row-view";
+import { graphStashCommandLayers } from "./graph-stash-commands";
+import { stashUpdateHandlers } from "./graph-stash-update";
 import {
 	createInitialGraphModel,
+	GraphViewEvents,
 	GraphViewMessage,
 	GraphViewModel,
 } from "./graph-view-model";
 import { renderGraphView } from "./graph-view-render";
-import { pruneVisibleOverflow, selectRowPatch } from "./graph-view-state";
 import {
-	planNextPageTransition,
-	transitionFailedLoadSnapshot,
-	transitionFailedNextPage,
-	transitionFailedReloadGraph,
-	transitionRepositoryChanged,
-	transitionRequestedReload,
-	transitionRetriedNextPage,
-	transitionRowNav,
-	transitionSelectedParentCommit,
-	transitionSucceededLoadSnapshot,
-	transitionSucceededNextPage,
-	transitionSucceededReloadGraph,
-} from "./graph-view-transitions";
+	CLEARED_SELECTION_PATCH,
+	pruneVisibleOverflow,
+	selectRowPatch,
+} from "./graph-view-state";
+import * as transitions from "./graph-view-transitions";
 import { ObserveViewportHeight } from "./graph-viewport-mount";
 
 export {
 	CreateBranch,
 	DeleteLocalBranch,
+	GraphViewEvents,
 	LoadGraphSnapshot,
 	LoadNextHistoryPage,
 	ReloadGraphPages,
 };
-
-export const GraphViewEvents = UiSchema.TaggedEnum({
-	WorktreeActivated: {
-		repositoryId: Schema.String,
-		worktree: WorktreeActivation,
-	},
-});
-export type GraphViewEvents = typeof GraphViewEvents.Type;
 
 export const GraphViewNoDeps = Html.component({
 	name: "GraphView",
@@ -102,80 +76,72 @@ export const GraphViewNoDeps = Html.component({
 		);
 	},
 	update: {
-		RequestedReload: ($) => {
-			const plan = transitionRequestedReload($.model);
-			const cmd = buildActionCommand($.props.repositoryId, plan.action);
-			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
-		},
-		ReceivedRepositoryChanged: ($, { repositoryId }) => {
-			const plan = transitionRepositoryChanged(
-				$.model,
-				$.props.repositoryId,
-				repositoryId,
-			);
-			const cmd = buildActionCommand($.props.repositoryId, plan.action);
-			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
-		},
-		SucceededLoadSnapshot: ($, payload) => {
-			const plan = withCompletedOperationRevision(
-				transitionSucceededLoadSnapshot($.model, payload),
-				$.reads.operations,
-				$.props.repositoryId,
-			);
-			const cmd = buildActionCommand($.props.repositoryId, plan.action);
-			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
-		},
-		FailedLoadSnapshot: ($, { error, generation }) => {
-			const plan = transitionFailedLoadSnapshot($.model, error, generation);
-			const cmd = buildActionCommand($.props.repositoryId, plan.action);
-			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
-		},
-		SucceededReloadGraph: ($, payload) => {
-			const plan = withCompletedOperationRevision(
-				transitionSucceededReloadGraph($.model, payload),
-				$.reads.operations,
-				$.props.repositoryId,
-			);
-			const cmd = buildActionCommand($.props.repositoryId, plan.action);
-			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
-		},
-		FailedReloadGraph: ($, { error, generation }) => {
-			const plan = transitionFailedReloadGraph($.model, error, generation);
-			const cmd = buildActionCommand($.props.repositoryId, plan.action);
-			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
-		},
+		RequestedReload: ($) =>
+			applyGraphPlan($, transitions.transitionRequestedReload($.model)),
+		ReceivedRepositoryChanged: ($, { repositoryId }) =>
+			applyGraphPlan(
+				$,
+				transitions.transitionRepositoryChanged(
+					$.model,
+					$.props.repositoryId,
+					repositoryId,
+				),
+			),
+		SucceededLoadSnapshot: ($, payload) =>
+			applyGraphPlan(
+				$,
+				withCompletedOperationRevision(
+					transitions.transitionSucceededLoadSnapshot($.model, payload),
+					$.reads.operations,
+					$.props.repositoryId,
+				),
+			),
+		FailedLoadSnapshot: ($, { error, generation }) =>
+			applyGraphPlan(
+				$,
+				transitions.transitionFailedLoadSnapshot($.model, error, generation),
+			),
+		SucceededReloadGraph: ($, payload) =>
+			applyGraphPlan(
+				$,
+				withCompletedOperationRevision(
+					transitions.transitionSucceededReloadGraph($.model, payload),
+					$.reads.operations,
+					$.props.repositoryId,
+				),
+			),
+		FailedReloadGraph: ($, { error, generation }) =>
+			applyGraphPlan(
+				$,
+				transitions.transitionFailedReloadGraph($.model, error, generation),
+			),
 		DismissedReloadError: ($) => $.evolve({ reloadError: null }),
 		DismissedWorkingCopyError: ($) => $.evolve({ workingCopyError: null }),
-		Scrolled: ($, { top }) => {
-			const plan = planNextPageTransition(
-				pruneVisibleOverflow({ ...$.model, scrollTop: Math.max(0, top) }),
-			);
-			const cmd = buildActionCommand($.props.repositoryId, plan.action);
-			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
-		},
-		ResizedViewport: ($, { height }) => {
-			if (height <= 0 || height === $.model.viewportHeight) return $.model;
-			const plan = planNextPageTransition(
-				pruneVisibleOverflow({ ...$.model, viewportHeight: height }),
-			);
-			const cmd = buildActionCommand($.props.repositoryId, plan.action);
-			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
-		},
+		Scrolled: ($, { top }) =>
+			applyGraphPlan(
+				$,
+				transitions.planNextPageTransition(
+					pruneVisibleOverflow({ ...$.model, scrollTop: Math.max(0, top) }),
+				),
+			),
+		ResizedViewport: ($, { height }) =>
+			height <= 0 || height === $.model.viewportHeight
+				? $.model
+				: applyGraphPlan(
+						$,
+						transitions.planNextPageTransition(
+							pruneVisibleOverflow({ ...$.model, viewportHeight: height }),
+						),
+					),
 		ClickedRow: ($, { rowId }) => $.evolve(selectRowPatch($.model, rowId)),
-		ClearedSelection: ($) =>
-			$.evolve({
-				selectedRowId: null,
-				selectedCommitHash: null,
-				selectedWorkingCopyEntryKey: null,
-				workingCopyDialogOpen: false,
-			}),
+		ClearedSelection: ($) => $.evolve(CLEARED_SELECTION_PATCH),
 		SelectedWorkingCopyEntry: ($, { entryKey }) =>
 			$.evolve({ selectedWorkingCopyEntryKey: entryKey }),
-		SelectedParentCommit: ($, { hash }) => {
-			const plan = transitionSelectedParentCommit($.model, hash);
-			const next = resolveSelectionTransition($.props.repositoryId, plan);
-			return next !== null ? $.set(next.model).run(...next.cmds) : plan.model;
-		},
+		SelectedParentCommit: ($, { hash }) =>
+			applySelectionPlan(
+				$,
+				transitions.transitionSelectedParentCommit($.model, hash),
+			),
 		ClickedWorktree: ($, { worktree }) =>
 			$.evolve({
 				openOverflowRowId: null,
@@ -201,26 +167,20 @@ export const GraphViewNoDeps = Html.component({
 				hoverOverflowRowId: null,
 				suppressedHoverOverflowRowId: $.model.hoverOverflowRowId,
 			}),
-		PressedRowNav: ($, { direction }) => {
-			const plan = transitionRowNav($.model, direction);
-			const next = resolveSelectionTransition($.props.repositoryId, plan);
-			return next !== null ? $.set(next.model).run(...next.cmds) : plan.model;
-		},
-		SucceededLoadNextPage: ($, { page, generation }) => {
-			const plan = transitionSucceededNextPage($.model, page, generation);
-			const cmd = buildActionCommand($.props.repositoryId, plan.action);
-			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
-		},
+		PressedRowNav: ($, { direction }) =>
+			applySelectionPlan($, transitions.transitionRowNav($.model, direction)),
+		SucceededLoadNextPage: ($, { page, generation }) =>
+			applyGraphPlan(
+				$,
+				transitions.transitionSucceededNextPage($.model, page, generation),
+			),
 		FailedLoadNextPage: ($, { error, generation }) =>
-			transitionFailedNextPage($.model, error, generation),
-		RetriedNextPage: ($) => {
-			const plan = transitionRetriedNextPage($.model);
-			const cmd = buildActionCommand($.props.repositoryId, plan.action);
-			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
-		},
+			transitions.transitionFailedNextPage($.model, error, generation),
+		RetriedNextPage: ($) =>
+			applyGraphPlan($, transitions.transitionRetriedNextPage($.model)),
 		DismissedNextPageError: ($) => $.evolve({ nextPageError: null }),
 		OpenedCommitMenu: ($, args) => {
-			const next = openCommitMenuTransition(
+			const next = branchActions.openCommitMenuTransition(
 				$.reads.operations,
 				$.props.repositoryId,
 				args,
@@ -228,7 +188,7 @@ export const GraphViewNoDeps = Html.component({
 			return $.evolve(next.patch).run(next.cmd);
 		},
 		OpenedBranchMenu: ($, args) => {
-			const next = openBranchMenuTransition(
+			const next = branchActions.openBranchMenuTransition(
 				$.reads.operations,
 				$.props.repositoryId,
 				args,
@@ -244,7 +204,7 @@ export const GraphViewNoDeps = Html.component({
 			$.set($.model).run(focusBranchContextMenuItemCommand(target)),
 		RequestedCreateBranch: ($, args) =>
 			$.evolve(
-				requestCreateBranchPatch(
+				branchActions.requestCreateBranchPatch(
 					$.model,
 					$.reads.operations,
 					$.props.repositoryId,
@@ -253,7 +213,7 @@ export const GraphViewNoDeps = Html.component({
 			),
 		RequestedDeleteBranch: ($, args) =>
 			$.evolve(
-				requestDeleteBranchPatch(
+				branchActions.requestDeleteBranchPatch(
 					$.model,
 					$.reads.operations,
 					$.props.repositoryId,
@@ -262,7 +222,7 @@ export const GraphViewNoDeps = Html.component({
 			),
 		ClosedBranchDialog: ($) => $.evolve({ branchDialog: null }),
 		ConfirmedCreateBranch: ($, args) => {
-			const cmd = planConfirmedCreateBranch(
+			const cmd = branchActions.planConfirmedCreateBranch(
 				$.props.repositoryId,
 				$.reads.operations,
 				$.model.branchDialog,
@@ -272,18 +232,15 @@ export const GraphViewNoDeps = Html.component({
 				? $.model
 				: $.evolve({ branchDialog: null, branchError: null }).run(cmd);
 		},
-		SucceededCreateBranch: ($, args) => {
-			const plan = applyCreateBranchResult($.model, args);
-			const cmd = buildActionCommand($.props.repositoryId, plan.action);
-			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
-		},
-		FailedCreateBranch: ($, { error }) => {
-			const plan = reloadOnFailedCreateBranch($.model, error);
-			const cmd = buildActionCommand($.props.repositoryId, plan.action);
-			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
-		},
+		SucceededCreateBranch: ($, args) =>
+			applyGraphPlan($, branchActions.applyCreateBranchResult($.model, args)),
+		FailedCreateBranch: ($, { error }) =>
+			applyGraphPlan(
+				$,
+				branchActions.reloadOnFailedCreateBranch($.model, error),
+			),
 		ConfirmedDeleteBranch: ($, args) => {
-			const cmd = planConfirmedDeleteBranch(
+			const cmd = branchActions.planConfirmedDeleteBranch(
 				$.props.repositoryId,
 				$.reads.operations,
 				args,
@@ -292,11 +249,11 @@ export const GraphViewNoDeps = Html.component({
 				? $.model
 				: $.evolve({ branchDialog: null, branchError: null }).run(cmd);
 		},
-		SucceededDeleteBranch: ($, { result }) => {
-			const plan = applyDeleteLocalBranchResult($.model, result);
-			const cmd = buildActionCommand($.props.repositoryId, plan.action);
-			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
-		},
+		SucceededDeleteBranch: ($, { result }) =>
+			applyGraphPlan(
+				$,
+				branchActions.applyDeleteLocalBranchResult($.model, result),
+			),
 		FailedDeleteBranch: ($, { error }) =>
 			$.evolve({ branchError: { action: "Delete branch", error } }),
 		RequestedOpenWorktreeFromDialog: ($, { worktree }) =>
@@ -309,18 +266,17 @@ export const GraphViewNoDeps = Html.component({
 		DismissedBranchError: ($) => $.evolve({ branchError: null }),
 		WorkingCopyDialogOpenChanged: ($, { open }) =>
 			$.evolve({ workingCopyDialogOpen: open }),
+		...stashUpdateHandlers,
 		ChangedOperationState: ($) => {
-			const plan = reloadOnCompletedOperation(
+			const plan = branchActions.reloadOnCompletedOperation(
 				$.props.repositoryId,
 				$.reads.operations,
 				$.model,
 			);
-			if (plan === null) return $.model;
-			const cmd = buildActionCommand($.props.repositoryId, plan.action);
-			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
+			return plan !== null ? applyGraphPlan($, plan) : $.model;
 		},
 	},
-	subscriptions: ({ model }) => graphSubscriptions(model),
+	subscriptions: ({ model }) => branchActions.graphSubscriptions(model),
 	view: (h, model) =>
 		renderGraphView(
 			h,
@@ -341,6 +297,10 @@ export const GraphViewNoDeps = Html.component({
 
 export const GraphView = GraphViewNoDeps.pipe(
 	Component.provide(
-		Layer.mergeAll(graphViewIpcLayers, graphBranchCommandLayers),
+		Layer.mergeAll(
+			graphViewIpcLayers,
+			graphBranchCommandLayers,
+			graphStashCommandLayers,
+		),
 	),
 );

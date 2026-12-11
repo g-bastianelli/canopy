@@ -5,7 +5,12 @@ import type {
 	WorkingCopyStatus,
 } from "../ipc/bindings";
 import { WORKING_COPY_ROW_ID, workingCopyEntryKey } from "../working-copy";
-import { applyNextPageLoaded, buildInitialGraphData } from "./graph-data";
+import {
+	applyNextPageLoaded,
+	buildInitialGraphData,
+	type GraphData,
+	stashNodeId,
+} from "./graph-data";
 import {
 	resolveCommitHashForRowId,
 	ROW_HEIGHT_PX,
@@ -81,6 +86,43 @@ export function applySnapshotLoaded(
 	};
 }
 
+function resolveReloadedRowSelection(
+	model: GraphViewModel,
+	data: GraphData,
+	effectiveWorkingCopy: WorkingCopyStatus,
+): {
+	readonly selectedRowId: string | null;
+	readonly selectedCommitHash: string | null;
+} {
+	const selectedRowId = model.selectedRowId;
+	if (selectedRowId === null) {
+		return { selectedRowId: null, selectedCommitHash: null };
+	}
+	const inLoadedRows = data.rows.some((row) => row.id === selectedRowId);
+	const workingCopyStillDirty =
+		selectedRowId !== WORKING_COPY_ROW_ID ||
+		(effectiveWorkingCopy.changedFileCount > 0 &&
+			effectiveWorkingCopy.entries.length > 0);
+	const stashStillExists =
+		!selectedRowId.startsWith("stash:") ||
+		data.stashes.some(
+			(stash) => `stash:${stashNodeId(stash)}` === selectedRowId,
+		);
+	const nextSelectedRowId =
+		inLoadedRows || (data.hasMore && workingCopyStillDirty && stashStillExists)
+			? selectedRowId
+			: null;
+	const nextSelectedCommitHash =
+		nextSelectedRowId === null
+			? null
+			: (resolveCommitHashForRowId(data.rows, nextSelectedRowId) ??
+				model.selectedCommitHash);
+	return {
+		selectedRowId: nextSelectedRowId,
+		selectedCommitHash: nextSelectedCommitHash,
+	};
+}
+
 export function applyReloadedGraph(
 	model: GraphViewModel,
 	snapshot: GraphSnapshot,
@@ -96,24 +138,10 @@ export function applyReloadedGraph(
 	for (const page of extraPages) {
 		data = applyNextPageLoaded(data, page);
 	}
-	const selectionInLoadedRows =
-		model.selectedRowId !== null &&
-		data.rows.some((row) => row.id === model.selectedRowId);
-	const workingCopyStillDirty =
-		model.selectedRowId !== WORKING_COPY_ROW_ID ||
-		(effectiveWorkingCopy.changedFileCount > 0 &&
-			effectiveWorkingCopy.entries.length > 0);
-	// If the commit was pushed past the loaded pages while more history exists,
-	// retain its ID and commit hash until remaining pages load or history ends.
-	const nextSelectedRowId =
-		selectionInLoadedRows || (data.hasMore && workingCopyStillDirty)
-			? model.selectedRowId
-			: null;
-	const nextSelectedCommitHash =
-		nextSelectedRowId === null
-			? null
-			: (resolveCommitHashForRowId(data.rows, nextSelectedRowId) ??
-				model.selectedCommitHash);
+	const {
+		selectedRowId: nextSelectedRowId,
+		selectedCommitHash: nextSelectedCommitHash,
+	} = resolveReloadedRowSelection(model, data, effectiveWorkingCopy);
 	const visibleContentHeight = Math.max(
 		0,
 		model.viewportHeight - STICKY_HEADER_HEIGHT,
@@ -238,6 +266,13 @@ export function pruneVisibleOverflow(model: GraphViewModel): GraphViewModel {
 		suppressedHoverOverflowRowId,
 	};
 }
+
+export const CLEARED_SELECTION_PATCH = {
+	selectedRowId: null,
+	selectedCommitHash: null,
+	selectedWorkingCopyEntryKey: null,
+	workingCopyDialogOpen: false,
+} as const;
 
 export function selectRowPatch(model: GraphViewModel, rowId: string) {
 	return {

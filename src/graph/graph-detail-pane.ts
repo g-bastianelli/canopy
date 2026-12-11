@@ -3,8 +3,12 @@ import type { Html } from "effect/ui/html";
 import { CommitDetailPanel } from "../commit-detail";
 import { renderCommandErrorNotice } from "../components";
 import type { CommandError } from "../ipc/bindings";
-import { WORKING_COPY_ROW_ID, WorkingCopyPanel } from "../working-copy";
-import type { GraphData } from "./graph-data";
+import {
+	StashDetailPanel,
+	WORKING_COPY_ROW_ID,
+	WorkingCopyPanel,
+} from "../working-copy";
+import { type GraphData, stashNodeId } from "./graph-data";
 import { resolveSelectedCommitHash } from "./graph-selection";
 import { GraphViewMessage, type GraphViewModel } from "./graph-view-model";
 
@@ -52,6 +56,7 @@ export function renderGraphDetailPane(
 					GraphViewMessage.SelectedWorkingCopyEntry({ entryKey }),
 				// Mutating commands already trigger reloadOnCompletedOperation via OperationStateKey.
 				MutatedWorkingCopy: () => undefined,
+				RequestedStash: () => GraphViewMessage.RequestedCreateStash(),
 				RequestedClose: () => GraphViewMessage.ClearedSelection(),
 				DialogOpenChanged: ({ open }) =>
 					GraphViewMessage.WorkingCopyDialogOpenChanged({ open }),
@@ -59,6 +64,46 @@ export function renderGraphDetailPane(
 				RequestedReload: () => GraphViewMessage.RequestedReload(),
 			},
 		});
+	}
+
+	if (model.selectedRowId?.startsWith("stash:") === true) {
+		const selectedStashNodeId = model.selectedRowId.slice("stash:".length);
+		const stash = data.stashes.find(
+			(candidate) => stashNodeId(candidate) === selectedStashNodeId,
+		);
+		if (stash !== undefined) {
+			return StashDetailPanel(h, {
+				key: `${repositoryId}:stash:${stashNodeId(stash)}`,
+				props: {
+					repositoryId,
+					stash,
+					hasBaseCommit: data.commitHashes.has(stash.baseCommit),
+				},
+				onEmit: {
+					RequestedApply: ({ stashHash, stashSelector, stashMessage }) =>
+						GraphViewMessage.RequestedApplyStash({
+							stashHash,
+							stashSelector,
+							stashMessage,
+						}),
+					RequestedPop: ({ stashHash, stashSelector, stashMessage }) =>
+						GraphViewMessage.RequestedPopStash({
+							stashHash,
+							stashSelector,
+							stashMessage,
+						}),
+					RequestedDrop: ({ stashHash, stashSelector, stashMessage }) =>
+						GraphViewMessage.RequestedDropStash({
+							stashHash,
+							stashSelector,
+							stashMessage,
+						}),
+					SelectedBaseCommit: ({ hash }) =>
+						GraphViewMessage.SelectedParentCommit({ hash }),
+					RequestedClose: () => GraphViewMessage.ClearedSelection(),
+				},
+			});
+		}
 	}
 
 	const selectedCommitHash = resolveSelectedCommitHash(model);

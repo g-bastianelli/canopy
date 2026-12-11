@@ -82,6 +82,7 @@ export type WorkingCopyPanelModel = typeof WorkingCopyPanelModel.Type;
 export const WorkingCopyPanelMessage = UiSchema.TaggedEnum({
 	ClickedEntry: { entryKey: Schema.String },
 	ClickedShowMore: { section: WorkingCopySectionId },
+	ClickedStash: {},
 	ClickedClose: {},
 	ToggledDiscardSelection: { entryKey: Schema.String },
 	RequestedDiscardSingle: { entryKey: Schema.String },
@@ -143,6 +144,7 @@ export type WorkingCopyPanelMessage = typeof WorkingCopyPanelMessage.Type;
 export const WorkingCopyPanelEvents = UiSchema.TaggedEnum({
 	SelectedEntry: { entryKey: Schema.String },
 	MutatedWorkingCopy: {},
+	RequestedStash: {},
 	RequestedClose: {},
 	DialogOpenChanged: { open: Schema.Boolean },
 	Committed: { hash: Schema.String, amended: Schema.Boolean },

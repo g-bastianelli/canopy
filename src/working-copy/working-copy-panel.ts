@@ -1,7 +1,6 @@
 import { Schema } from "effect";
-import { Component, Mount } from "effect/ui";
+import { Component } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { ObserveDiffViewport } from "../commit-detail";
 import {
 	OperationStateKey,
 	readCompletedOperationRevision,
@@ -18,6 +17,7 @@ import {
 } from "./working-copy-commands";
 import { WorkingCopyStatusSchema } from "./working-copy-ipc-schemas";
 import {
+	canStashWorkingCopy,
 	isPanelBusy,
 	planConfirmedDiscardCommand,
 	planRequestedDiscard,
@@ -33,6 +33,7 @@ import {
 } from "./working-copy-panel-model";
 import {
 	ObserveWorkingCopySync,
+	buildWorkingCopyMounts,
 	planEntryClickTransition,
 	planFileMutationCommand,
 	planInitialPanelTransition,
@@ -52,6 +53,12 @@ export {
 	UnstageWorkingCopyFile,
 	UnstageWorkingCopyLines,
 };
+
+const clearedLinesPatch = {
+	mutationError: null,
+	selectedLineKeys: [],
+	selectionAnchorKey: null,
+} as const;
 
 export const WorkingCopyPanelNoDeps = Html.component({
 	name: "WorkingCopyPanel",
@@ -103,6 +110,15 @@ export const WorkingCopyPanelNoDeps = Html.component({
 			const plan = planShowMoreTransition($.model, section);
 			return $.evolve(plan.patch).run(plan.cmd);
 		},
+		ClickedStash: ($) =>
+			canStashWorkingCopy(
+				$.reads.operations,
+				$.props.repositoryId,
+				$.model.discarding,
+				$.props.status,
+			)
+				? $.emit(WorkingCopyPanelEvents.RequestedStash())
+				: $.model,
 		ClickedClose: ($) => $.emit(WorkingCopyPanelEvents.RequestedClose()),
 		ToggledDiscardSelection: ($, { entryKey }) => {
 			const nextKeys = toggleDiscardSelectionKeys(
@@ -118,10 +134,8 @@ export const WorkingCopyPanelNoDeps = Html.component({
 			const pendingDiscard = planRequestedDiscard(
 				"single",
 				$.reads.operations,
-				$.props.repositoryId,
-				$.props.status.entries,
-				$.model.selectedForDiscardKeys,
-				$.model.discarding,
+				$.props,
+				$.model,
 				entryKey,
 			);
 			return pendingDiscard === null
@@ -134,10 +148,8 @@ export const WorkingCopyPanelNoDeps = Html.component({
 			const pendingDiscard = planRequestedDiscard(
 				"selected",
 				$.reads.operations,
-				$.props.repositoryId,
-				$.props.status.entries,
-				$.model.selectedForDiscardKeys,
-				$.model.discarding,
+				$.props,
+				$.model,
 			);
 			return pendingDiscard === null
 				? $.model
@@ -149,10 +161,8 @@ export const WorkingCopyPanelNoDeps = Html.component({
 			const pendingDiscard = planRequestedDiscard(
 				"all",
 				$.reads.operations,
-				$.props.repositoryId,
-				$.props.status.entries,
-				$.model.selectedForDiscardKeys,
-				$.model.discarding,
+				$.props,
+				$.model,
 			);
 			return pendingDiscard === null
 				? $.model
@@ -300,25 +310,26 @@ export const WorkingCopyPanelNoDeps = Html.component({
 		FailedUnstageFile: ($, { error }) =>
 			$.evolve({ mutationError: { action: "Unstage file", error } }),
 		SucceededStageLines: ($) =>
-			$.evolve({
-				mutationError: null,
-				selectedLineKeys: [],
-				selectionAnchorKey: null,
-			}).emit(WorkingCopyPanelEvents.MutatedWorkingCopy()),
+			$.evolve(clearedLinesPatch).emit(
+				WorkingCopyPanelEvents.MutatedWorkingCopy(),
+			),
 		FailedStageLines: ($, { error }) =>
 			$.evolve({ mutationError: { action: "Stage lines", error } }),
 		SucceededUnstageLines: ($) =>
-			$.evolve({
-				mutationError: null,
-				selectedLineKeys: [],
-				selectionAnchorKey: null,
-			}).emit(WorkingCopyPanelEvents.MutatedWorkingCopy()),
+			$.evolve(clearedLinesPatch).emit(
+				WorkingCopyPanelEvents.MutatedWorkingCopy(),
+			),
 		FailedUnstageLines: ($, { error }) =>
 			$.evolve({ mutationError: { action: "Unstage lines", error } }),
 		DismissedMutationError: ($) => $.evolve({ mutationError: null }),
 	},
 	view: (h, model) => {
 		const gate = readOperationGate(h.reads.operations, h.props.repositoryId);
+		const { syncMount, diffMount } = buildWorkingCopyMounts(
+			h.props.selectedEntryKey,
+			h.props.statusRevision,
+			model.diffScrollResetToken,
+		);
 		return renderWorkingCopyPanel(
 			h,
 			h.props.repositoryId,
@@ -328,22 +339,8 @@ export const WorkingCopyPanelNoDeps = Html.component({
 			model,
 			gate,
 			isPanelBusy(h.reads.operations, h.props.repositoryId, model.discarding),
-			ObserveWorkingCopySync({
-				selectedEntryKey: h.props.selectedEntryKey,
-				statusRevision: h.props.statusRevision ?? 0,
-			}).pipe(
-				Mount.map(({ selectedEntryKey, statusRevision }) =>
-					WorkingCopyPanelMessage.ObservedWorkingCopySync({
-						selectedEntryKey,
-						statusRevision,
-					}),
-				),
-			),
-			ObserveDiffViewport({ diffGeneration: model.diffScrollResetToken }).pipe(
-				Mount.map((height) =>
-					WorkingCopyPanelMessage.ResizedDiffViewport({ height }),
-				),
-			),
+			syncMount,
+			diffMount,
 		);
 	},
 });

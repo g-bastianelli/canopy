@@ -171,7 +171,7 @@ pub(crate) fn read_stash_base_commits(
     Ok(parse_stash_base_commits(&tip_stdout))
 }
 
-fn run_stash_log_allowing_missing<const N: usize>(
+pub(crate) fn run_stash_log_allowing_missing<const N: usize>(
     runner: &ProcessRunner,
     repo_path: &Path,
     args: [&str; N],
