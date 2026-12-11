@@ -36,7 +36,11 @@ import type {
 	HistoryPage,
 	LocalBranchDeletePlan,
 	OpenWorktreeResult,
+	PullResult,
+	PullStrategy,
+	PullTarget,
 	RepositoryOperation,
+	RepositoryPullTarget,
 	RepositorySession,
 	ResolveConflictResult,
 	StashAndSwitchResult,
@@ -60,6 +64,9 @@ function formatFailureClass(failure: FailureClass): string {
 		}
 		case "CheckoutBlockedByLocalChanges": {
 			return "checkoutBlocked";
+		}
+		case "DivergentPullWithoutStrategy": {
+			return `divergent:${failure.branch}:${failure.upstream}:${failure.ahead}:${failure.behind}`;
 		}
 		case "Other": {
 			return "other";
@@ -1129,5 +1136,44 @@ describe("generated IPC bindings", () => {
 			"could not read",
 		);
 		expect(syncEvent.trigger).toBe("manualFetch");
+	});
+
+	it("exposes pull IPC contract types", () => {
+		const strategies: ReadonlyArray<PullStrategy> = [
+			"default",
+			"rebase",
+			"merge",
+		];
+		const target: PullTarget = {
+			kind: "available",
+			branch: "main",
+			upstream: "origin/main",
+		};
+		const repoTarget: RepositoryPullTarget = {
+			repositoryId: "repo-1",
+			target,
+		};
+		const pullResult: PullResult = {
+			branch: "main",
+			upstream: "origin/main",
+			command: "git pull --rebase",
+			strategy: "rebase",
+			stoppedWithConflicts: false,
+			operation: "none",
+		};
+		const divergent: FailureClass = {
+			kind: "DivergentPullWithoutStrategy",
+			branch: "main",
+			upstream: "origin/main",
+			ahead: 2,
+			behind: 3,
+		};
+
+		expect(strategies).toHaveLength(3);
+		expect(repoTarget.target.kind).toBe("available");
+		expect(pullResult.command).toBe("git pull --rebase");
+		expect(formatFailureClass(divergent)).toBe(
+			"divergent:main:origin/main:2:3",
+		);
 	});
 });

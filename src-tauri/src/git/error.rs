@@ -8,6 +8,16 @@ use ts_rs::TS;
 
 use crate::shell_env::PathSource;
 
+/// Details of a divergent pull detected before running `git pull` (D8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DivergentPullInfo {
+    pub branch: String,
+    pub upstream: String,
+    pub ahead: u32,
+    pub behind: u32,
+}
+
 /// Machine-detectable failure classification returned to the UI without
 /// parsing localized git error messages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -18,6 +28,7 @@ pub enum FailureClass {
         lock_path: String,
     },
     CheckoutBlockedByLocalChanges,
+    DivergentPullWithoutStrategy(#[ts(inline)] Box<DivergentPullInfo>),
     Other,
 }
 
@@ -51,6 +62,12 @@ impl CommandError {
                 } else {
                     output.clone()
                 }
+            }
+            FailureClass::DivergentPullWithoutStrategy(info) => {
+                format!(
+                    "Branch `{}` and upstream `{}` have diverged ({} local, {} upstream) and no pull strategy is configured.",
+                    info.branch, info.upstream, info.ahead, info.behind
+                )
             }
             FailureClass::Other => {
                 if output.is_empty() {
@@ -140,6 +157,32 @@ impl CommandError {
             command: None,
             exit_code: None,
             failure_class: FailureClass::Other,
+        }
+    }
+
+    pub(crate) fn divergent_pull_without_strategy(
+        branch: String,
+        upstream: String,
+        ahead: u32,
+        behind: u32,
+        command: String,
+    ) -> Self {
+        let message = format!(
+            "Branch `{branch}` and upstream `{upstream}` have diverged ({ahead} local, {behind} upstream) and no pull strategy is configured."
+        );
+        Self {
+            message,
+            output: String::new(),
+            command: Some(command),
+            exit_code: None,
+            failure_class: FailureClass::DivergentPullWithoutStrategy(Box::new(
+                DivergentPullInfo {
+                    branch,
+                    upstream,
+                    ahead,
+                    behind,
+                },
+            )),
         }
     }
 
@@ -325,6 +368,34 @@ mod tests {
             value["message"]
                 .as_str()
                 .is_some_and(|m| m.contains("file.txt"))
+        );
+    }
+
+    #[test]
+    fn serializes_divergent_pull_without_strategy_failure_class() {
+        let error = CommandError::divergent_pull_without_strategy(
+            "main".to_owned(),
+            "origin/main".to_owned(),
+            2,
+            3,
+            "git pull".to_owned(),
+        );
+        let value = serde_json::to_value(&error).expect("serialize CommandError");
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "message": "Branch `main` and upstream `origin/main` have diverged (2 local, 3 upstream) and no pull strategy is configured.",
+                "output": "",
+                "command": "git pull",
+                "exitCode": null,
+                "failureClass": {
+                    "kind": "DivergentPullWithoutStrategy",
+                    "branch": "main",
+                    "upstream": "origin/main",
+                    "ahead": 2,
+                    "behind": 3,
+                }
+            })
         );
     }
 }

@@ -6,13 +6,31 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isFailureClass(value: unknown): value is FailureClass {
-	return (
-		isRecord(value) &&
-		(value["kind"] === "Other" ||
-			value["kind"] === "CheckoutBlockedByLocalChanges" ||
-			(value["kind"] === "IndexLocked" &&
-				typeof value["lockPath"] === "string"))
-	);
+	if (!isRecord(value) || typeof value["kind"] !== "string") {
+		return false;
+	}
+	switch (value["kind"]) {
+		case "Other":
+		case "CheckoutBlockedByLocalChanges": {
+			return true;
+		}
+		case "IndexLocked": {
+			return typeof value["lockPath"] === "string";
+		}
+		case "DivergentPullWithoutStrategy": {
+			return (
+				typeof value["branch"] === "string" &&
+				typeof value["upstream"] === "string" &&
+				typeof value["ahead"] === "number" &&
+				Number.isFinite(value["ahead"]) &&
+				typeof value["behind"] === "number" &&
+				Number.isFinite(value["behind"])
+			);
+		}
+		default: {
+			return false;
+		}
+	}
 }
 
 export function isCommandError(value: unknown): value is CommandError {

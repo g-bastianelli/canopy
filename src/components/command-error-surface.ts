@@ -56,6 +56,20 @@ export function describeCommandError(
 				command,
 			};
 		}
+		case "DivergentPullWithoutStrategy": {
+			const summary =
+				nonEmptyOrNull(error.message) ??
+				`Branch ${error.failureClass.branch} and ${error.failureClass.upstream} have diverged and no pull strategy is configured.`;
+			const output =
+				rawOutput !== null && rawOutput !== summary ? rawOutput : null;
+			return {
+				action,
+				summary,
+				lockPath: null,
+				output,
+				command,
+			};
+		}
 		case "Other": {
 			const summary = nonEmptyOrNull(error.message) ?? `${action} failed.`;
 			const output =

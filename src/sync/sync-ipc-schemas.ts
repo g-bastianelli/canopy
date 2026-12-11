@@ -4,6 +4,11 @@ import type {
 	AutoFetchState,
 	AutoFetchStatusEvent,
 	FetchResult,
+	PullResult,
+	PullStrategy,
+	PullTarget,
+	RepositoryOperation,
+	RepositoryPullTarget,
 	SyncTrigger,
 	SyncTriggeredEvent,
 } from "../ipc/bindings";
@@ -21,6 +26,80 @@ function isFetchResult(value: unknown): value is FetchResult {
 }
 
 export const FetchResultSchema = Schema.declare<FetchResult>(isFetchResult);
+
+function isPullStrategy(value: unknown): value is PullStrategy {
+	return value === "default" || value === "rebase" || value === "merge";
+}
+
+export const PullStrategySchema = Schema.declare<PullStrategy>(isPullStrategy);
+
+export const PullStrategyChoiceSchema = Schema.Literals(["rebase", "merge"]);
+export type PullStrategyChoice = typeof PullStrategyChoiceSchema.Type;
+
+export function isPullTarget(value: unknown): value is PullTarget {
+	if (!isRecord(value) || typeof value["kind"] !== "string") {
+		return false;
+	}
+	switch (value["kind"]) {
+		case "available": {
+			return (
+				typeof value["branch"] === "string" &&
+				typeof value["upstream"] === "string"
+			);
+		}
+		case "noUpstream":
+		case "unborn": {
+			return typeof value["branch"] === "string";
+		}
+		case "detached": {
+			return true;
+		}
+		default: {
+			return false;
+		}
+	}
+}
+
+export const PullTargetSchema = Schema.declare<PullTarget>(isPullTarget);
+
+export function isRepositoryPullTarget(
+	value: unknown,
+): value is RepositoryPullTarget {
+	return (
+		isRecord(value) &&
+		typeof value["repositoryId"] === "string" &&
+		isPullTarget(value["target"])
+	);
+}
+
+function isRepositoryOperation(value: unknown): value is RepositoryOperation {
+	return (
+		value === "none" ||
+		value === "merge" ||
+		value === "rebase" ||
+		value === "cherryPick"
+	);
+}
+
+function isPullResult(value: unknown): value is PullResult {
+	return (
+		isRecord(value) &&
+		typeof value["branch"] === "string" &&
+		typeof value["upstream"] === "string" &&
+		typeof value["command"] === "string" &&
+		isPullStrategy(value["strategy"]) &&
+		typeof value["stoppedWithConflicts"] === "boolean" &&
+		isRepositoryOperation(value["operation"])
+	);
+}
+
+export const PullResultSchema = Schema.declare<PullResult>(isPullResult);
+
+export function extractRepositoryIdEvent(value: unknown): string | null {
+	return isRecord(value) && typeof value["repositoryId"] === "string"
+		? value["repositoryId"]
+		: null;
+}
 
 function isAutoFetchState(value: unknown): value is AutoFetchState {
 	if (!isRecord(value) || typeof value["state"] !== "string") {
@@ -84,6 +163,11 @@ export const SyncEvent = UiSchema.TaggedEnum({
 	SyncTriggered: {
 		repositoryId: Schema.String,
 		trigger: SyncTriggerSchema,
+		revision: Schema.Finite,
+	},
+	PullTargetUpdated: {
+		repositoryId: Schema.String,
+		target: PullTargetSchema,
 		revision: Schema.Finite,
 	},
 });

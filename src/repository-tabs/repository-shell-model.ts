@@ -1,12 +1,18 @@
 import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import type { CommandError, TabEntry, TabsSnapshot } from "../ipc/bindings";
-import { pruneRepositoryFetchErrors } from "../sync";
+import { PullStrategyChoiceSchema, PullStrategySchema } from "../sync";
 import {
 	OpenWorktreeResultSchema,
 	WorktreeActivation,
 	WorktreeNotice,
 } from "../worktrees";
+import {
+	DivergentPullStateSchema,
+	PendingSyncActionSchema,
+	pruneSyncShellForTabs,
+	SyncErrorEntrySchema,
+} from "./sync-shell";
 import { planTabNavUpdate, TabNavDirection } from "./tab-navigation";
 import {
 	CommandErrorSchema,
@@ -33,8 +39,15 @@ export const RepositoryShellModel = Schema.Struct({
 	selectionRevision: Schema.Finite,
 	pendingSelection: Schema.Boolean,
 	shellError: Schema.NullOr(ShellErrorSchema),
-	fetchErrorsByRepository: Schema.Record(Schema.String, CommandErrorSchema),
-	pendingFetchRepositoryIds: Schema.Array(Schema.String),
+	syncErrorsByRepository: Schema.Record(Schema.String, SyncErrorEntrySchema),
+	divergentPullByRepository: Schema.Record(
+		Schema.String,
+		DivergentPullStateSchema,
+	),
+	pendingSyncByRepository: Schema.Record(
+		Schema.String,
+		PendingSyncActionSchema,
+	),
 	expandedAutoFetchErrorRepositoryId: Schema.NullOr(Schema.String),
 	worktreeNotice: Schema.NullOr(WorktreeNotice),
 	openingWorktreePath: Schema.NullOr(Schema.String),
@@ -95,7 +108,19 @@ export const RepositoryShellMessage = UiSchema.TaggedEnum({
 	ClickedFetch: { repositoryId: Schema.String },
 	SucceededFetch: { repositoryId: Schema.String },
 	FailedFetch: { repositoryId: Schema.String, error: CommandErrorSchema },
-	ClickedDismissFetchError: { repositoryId: Schema.String },
+	ClickedPull: { repositoryId: Schema.String, strategy: PullStrategySchema },
+	SelectedPullStrategy: {
+		repositoryId: Schema.String,
+		strategy: PullStrategyChoiceSchema,
+	},
+	ClosedPullStrategyDialog: { repositoryId: Schema.String },
+	SucceededPull: { repositoryId: Schema.String },
+	FailedPull: {
+		repositoryId: Schema.String,
+		strategy: PullStrategySchema,
+		error: CommandErrorSchema,
+	},
+	ClickedDismissSyncError: { repositoryId: Schema.String },
 	ToggledAutoFetchError: { repositoryId: Schema.String },
 	ClickedDismissAutoFetchError: {},
 	FocusedTabTrigger: { tabId: Schema.String },
@@ -114,8 +139,9 @@ export function createInitialShellModel(): RepositoryShellModel {
 		selectionRevision: 0,
 		pendingSelection: false,
 		shellError: null,
-		fetchErrorsByRepository: {},
-		pendingFetchRepositoryIds: [],
+		syncErrorsByRepository: {},
+		divergentPullByRepository: {},
+		pendingSyncByRepository: {},
 		expandedAutoFetchErrorRepositoryId: null,
 		worktreeNotice: null,
 		openingWorktreePath: null,
@@ -320,16 +346,6 @@ export function applyCloseTabUpdate(
 		model.pendingSelection &&
 		model.activeTabId !== null &&
 		snapshot.tabs.some((tab) => tab.id === model.activeTabId);
-	const openRepositoryIds = new Set(
-		snapshot.tabs.flatMap((tab) =>
-			tab.status === "open" ? [tab.repository.id] : [],
-		),
-	);
-	const expandedAutoFetchErrorRepositoryId =
-		model.expandedAutoFetchErrorRepositoryId !== null &&
-		openRepositoryIds.has(model.expandedAutoFetchErrorRepositoryId)
-			? model.expandedAutoFetchErrorRepositoryId
-			: null;
 	return reconcileSnapshotUpdate(model, snapshot, {
 		tabs: snapshot.tabs,
 		snapshotRevision: snapshot.revision,
@@ -339,13 +355,6 @@ export function applyCloseTabUpdate(
 			: snapshot.activeTabId,
 		pendingSelection: preservePendingSelection,
 		closingTabIds: remainingClosing,
-		fetchErrorsByRepository: pruneRepositoryFetchErrors(
-			model.fetchErrorsByRepository,
-			openRepositoryIds,
-		),
-		pendingFetchRepositoryIds: model.pendingFetchRepositoryIds.filter((id) =>
-			openRepositoryIds.has(id),
-		),
-		expandedAutoFetchErrorRepositoryId,
+		...pruneSyncShellForTabs(model, snapshot.tabs),
 	});
 }

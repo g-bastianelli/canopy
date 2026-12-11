@@ -4,10 +4,10 @@ import { Story } from "effect/ui/testing";
 import type { CommandError } from "../ipc/bindings";
 import { SyncEvent } from "./sync-ipc-schemas";
 import {
-	clearRepositoryFetchError,
-	pruneRepositoryFetchErrors,
+	clearRepositorySyncMapEntry,
+	pruneRepositorySyncMapEntries,
 	readRepositorySyncState,
-	setRepositoryFetchError,
+	setRepositorySyncMapEntry,
 	SyncStateMessage,
 	SyncStateProvider,
 } from "./sync-state";
@@ -30,8 +30,10 @@ describe("SyncStateProvider Story", () => {
 				expect(readRepositorySyncState(story.model, "repo-1")).toEqual({
 					autoFetch: { state: "idle" },
 					lastTrigger: null,
+					pullTarget: null,
 					statusRevision: 0,
 					triggerRevision: 0,
+					pullTargetRevision: 0,
 				});
 
 				story.expectNone().subscription(
@@ -47,8 +49,10 @@ describe("SyncStateProvider Story", () => {
 				expect(readRepositorySyncState(story.model, "repo-1")).toEqual({
 					autoFetch: { state: "idle" },
 					lastTrigger: "tabOpen",
+					pullTarget: null,
 					statusRevision: 0,
 					triggerRevision: 1,
+					pullTargetRevision: 0,
 				});
 
 				story.expectNone().subscription(
@@ -64,8 +68,10 @@ describe("SyncStateProvider Story", () => {
 				expect(readRepositorySyncState(story.model, "repo-1")).toEqual({
 					autoFetch: { state: "running" },
 					lastTrigger: "tabOpen",
+					pullTarget: null,
 					statusRevision: 2,
 					triggerRevision: 1,
+					pullTargetRevision: 0,
 				});
 
 				story.expectNone().subscription(
@@ -81,8 +87,10 @@ describe("SyncStateProvider Story", () => {
 				expect(readRepositorySyncState(story.model, "repo-1")).toEqual({
 					autoFetch: { state: "failed", error: sampleError },
 					lastTrigger: "tabOpen",
+					pullTarget: null,
 					statusRevision: 3,
 					triggerRevision: 1,
+					pullTargetRevision: 0,
 				});
 
 				// Stale hydrated event must not overwrite newer failure state.
@@ -149,8 +157,10 @@ describe("SyncStateProvider Story", () => {
 				expect(readRepositorySyncState(story.model, "repo-1")).toEqual({
 					autoFetch: { state: "running" },
 					lastTrigger: "tabOpen",
+					pullTarget: null,
 					statusRevision: 5,
 					triggerRevision: 2,
+					pullTargetRevision: 0,
 				});
 
 				// Newer trigger arriving before hydrated status must not suppress the status failure.
@@ -177,21 +187,56 @@ describe("SyncStateProvider Story", () => {
 				expect(readRepositorySyncState(story.model, "repo-2")).toEqual({
 					autoFetch: { state: "failed", error: sampleError },
 					lastTrigger: "autoFetch",
+					pullTarget: null,
 					statusRevision: 8,
 					triggerRevision: 9,
+					pullTargetRevision: 0,
+				});
+
+				// Pull targets update monotonically per repository.
+				story.expectNone().subscription(
+					"sync",
+					SyncStateMessage.ReceivedSyncEvent({
+						event: SyncEvent.PullTargetUpdated({
+							repositoryId: "repo-1",
+							target: {
+								kind: "available",
+								branch: "main",
+								upstream: "origin/main",
+							},
+							revision: 3,
+						}),
+					}),
+				);
+				story.expectNone().subscription(
+					"sync",
+					SyncStateMessage.ReceivedSyncEvent({
+						event: SyncEvent.PullTargetUpdated({
+							repositoryId: "repo-1",
+							target: { kind: "detached" },
+							revision: 2,
+						}),
+					}),
+				);
+				expect(
+					readRepositorySyncState(story.model, "repo-1").pullTarget,
+				).toEqual({
+					kind: "available",
+					branch: "main",
+					upstream: "origin/main",
 				});
 			}),
 	);
 
-	it("sets, clears, and prunes per-repository fetch errors", () => {
-		const one = setRepositoryFetchError({}, "repo-1", sampleError);
-		const two = setRepositoryFetchError(one, "repo-2", sampleError);
+	it("sets, clears, and prunes per-repository sync map entries", () => {
+		const one = setRepositorySyncMapEntry({}, "repo-1", sampleError);
+		const two = setRepositorySyncMapEntry(one, "repo-2", sampleError);
 		expect(Object.keys(two)).toEqual(["repo-1", "repo-2"]);
 
-		const cleared = clearRepositoryFetchError(two, "repo-1");
+		const cleared = clearRepositorySyncMapEntry(two, "repo-1");
 		expect(Object.keys(cleared)).toEqual(["repo-2"]);
 
-		const pruned = pruneRepositoryFetchErrors(two, new Set(["repo-1"]));
+		const pruned = pruneRepositorySyncMapEntries(two, new Set(["repo-1"]));
 		expect(Object.keys(pruned)).toEqual(["repo-1"]);
 	});
 });

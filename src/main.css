@@ -300,7 +300,8 @@ body {
 	margin-left: auto;
 }
 
-.sync-fetch-button {
+.sync-fetch-button,
+.sync-pull-button {
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;

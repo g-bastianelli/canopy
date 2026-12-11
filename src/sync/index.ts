@@ -1,15 +1,24 @@
-export { FetchAllRemotes } from "./sync-commands";
+export {
+	PullStrategyDialog,
+	PullStrategyDialogEvents,
+} from "./pull-strategy-dialog";
+export { FetchAllRemotes, PullCurrentBranch } from "./sync-commands";
 export {
 	renderAutoFetchFailureNotice,
 	renderSyncFailureReport,
 } from "./sync-error-report";
 export { SyncIpc } from "./sync-ipc";
 export {
-	clearRepositoryFetchError,
+	type PullStrategyChoice,
+	PullStrategyChoiceSchema,
+	PullStrategySchema,
+} from "./sync-ipc-schemas";
+export {
+	clearRepositorySyncMapEntry,
 	EMPTY_SYNC_STATE,
-	pruneRepositoryFetchErrors,
+	pruneRepositorySyncMapEntries,
 	readRepositorySyncState,
-	setRepositoryFetchError,
+	setRepositorySyncMapEntry,
 	SyncStateKey,
 	SyncStateProvider,
 	SyncStateValue,

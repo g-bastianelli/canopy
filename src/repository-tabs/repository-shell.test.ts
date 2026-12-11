@@ -10,7 +10,14 @@ import type {
 	TabEntry,
 	TabsSnapshot,
 } from "../ipc/bindings";
-import { EMPTY_SYNC_STATE, FetchAllRemotes, SyncStateKey } from "../sync";
+import {
+	EMPTY_SYNC_STATE,
+	FetchAllRemotes,
+	PullCurrentBranch,
+	PullStrategyDialog,
+	PullStrategyDialogEvents,
+	SyncStateKey,
+} from "../sync";
 import { OperationStateKey } from "./operation-gate";
 import {
 	CloseRepositoryTab,
@@ -2102,8 +2109,10 @@ describe("RepositoryShell Scene", () => {
 							"repo-1": {
 								autoFetch: { state: "running" },
 								lastTrigger: "tabOpen",
+								pullTarget: null,
 								statusRevision: 2,
 								triggerRevision: 1,
+								pullTargetRevision: 0,
 							},
 						},
 					})
@@ -2199,8 +2208,10 @@ describe("RepositoryShell Scene", () => {
 							"repo-1": {
 								autoFetch: { state: "failed", error: autoError },
 								lastTrigger: "autoFetch",
+								pullTarget: null,
 								statusRevision: 3,
 								triggerRevision: 2,
+								pullTargetRevision: 0,
 							},
 						},
 					})
@@ -2233,6 +2244,240 @@ describe("RepositoryShell Scene", () => {
 					.click(HtmlLocator.role("button", { name: "Dismiss" }))
 					.expectNone()
 					.expect(HtmlLocator.role("status"))
+					.toBeAbsent();
+			}),
+	);
+
+	it.effect(
+		"enables Pull only when current branch has upstream, handles divergent pull strategy choice, and respects operation gate (AC-041, AC-042, AC-087, AC-071)",
+		() =>
+			Effect.gen(function* () {
+				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: twoTabsSnapshot,
+						}),
+					);
+
+				const pullBtn = HtmlLocator.role("button", { name: "Pull" });
+				const fetchBtn = HtmlLocator.role("button", { name: "Fetch" });
+				scene.expect(pullBtn).toBeDisabled(true);
+
+				// Branch without upstream keeps Pull disabled.
+				scene
+					.shared(SyncStateKey, {
+						byRepository: {
+							"repo-1": {
+								autoFetch: { state: "idle" },
+								lastTrigger: "tabOpen",
+								pullTarget: { kind: "noUpstream", branch: "topic" },
+								statusRevision: 1,
+								triggerRevision: 1,
+								pullTargetRevision: 1,
+							},
+						},
+					})
+					.expect(pullBtn)
+					.toBeDisabled(true);
+
+				// Branch with upstream enables Pull and runs default pull.
+				scene
+					.shared(SyncStateKey, {
+						byRepository: {
+							"repo-1": {
+								autoFetch: { state: "idle" },
+								lastTrigger: "tabOpen",
+								pullTarget: {
+									kind: "available",
+									branch: "main",
+									upstream: "origin/main",
+								},
+								statusRevision: 1,
+								triggerRevision: 1,
+								pullTargetRevision: 2,
+							},
+						},
+					})
+					.expect(pullBtn)
+					.toBeDisabled(false)
+					.click(pullBtn)
+					.expectExact(PullCurrentBranch)
+					.expect(HtmlLocator.role("button", { name: "Pulling\u2026" }))
+					.toBeDisabled()
+					.expect(fetchBtn)
+					.toBeDisabled()
+					.resolve(PullCurrentBranch, {
+						branch: "main",
+						upstream: "origin/main",
+						command: "git pull",
+						strategy: "default",
+						stoppedWithConflicts: false,
+						operation: "none",
+					})
+					.expectNone();
+
+				// Divergent pull without strategy opens PullStrategyDialog with no error alert.
+				const divergentError: CommandError = {
+					message:
+						"Branch `main` and upstream `origin/main` have diverged (1 local, 2 upstream) and no pull strategy is configured.",
+					output: "",
+					command: "git pull",
+					exitCode: null,
+					failureClass: {
+						kind: "DivergentPullWithoutStrategy",
+						branch: "main",
+						upstream: "origin/main",
+						ahead: 1,
+						behind: 2,
+					},
+				};
+				scene
+					.click(pullBtn)
+					.expectExact(PullCurrentBranch)
+					.fail(PullCurrentBranch, divergentError)
+					.expectNone()
+					.expect(HtmlLocator.role("alert"))
+					.toBeAbsent();
+
+				// While another operation holds the tab lock, Pull is disabled and SelectedPullStrategy is gated (AC-071).
+				scene
+					.shared(OperationStateKey, {
+						runningByRepository: { "repo-1": "commit" },
+					})
+					.expect(pullBtn)
+					.toBeDisabled(true)
+					.childEmit(
+						PullStrategyDialog,
+						"pull-strategy-repo-1-main-1-2",
+						PullStrategyDialogEvents.SelectedStrategy({ strategy: "rebase" }),
+					)
+					.expectNone()
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expect(pullBtn)
+					.toBeDisabled(false)
+					.childEmit(
+						PullStrategyDialog,
+						"pull-strategy-repo-1-main-1-2",
+						PullStrategyDialogEvents.SelectedStrategy({ strategy: "rebase" }),
+					)
+					.expectExact(PullCurrentBranch)
+					.expect(HtmlLocator.role("button", { name: "Pulling\u2026" }))
+					.toBeDisabled()
+					.resolve(PullCurrentBranch, {
+						branch: "main",
+						upstream: "origin/main",
+						command: "git pull --rebase",
+						strategy: "rebase",
+						stoppedWithConflicts: false,
+						operation: "none",
+					})
+					.expectNone();
+
+				// Verify Pull with merge and Cancel closing dialog.
+				scene
+					.click(pullBtn)
+					.expectExact(PullCurrentBranch)
+					.fail(PullCurrentBranch, divergentError)
+					.expectNone()
+					.childEmit(
+						PullStrategyDialog,
+						"pull-strategy-repo-1-main-1-2",
+						PullStrategyDialogEvents.Closed(),
+					)
+					.expectNone();
+
+				scene
+					.click(pullBtn)
+					.expectExact(PullCurrentBranch)
+					.fail(PullCurrentBranch, divergentError)
+					.expectNone()
+					.childEmit(
+						PullStrategyDialog,
+						"pull-strategy-repo-1-main-1-2",
+						PullStrategyDialogEvents.SelectedStrategy({ strategy: "merge" }),
+					)
+					.expectExact(PullCurrentBranch)
+					.resolve(PullCurrentBranch, {
+						branch: "main",
+						upstream: "origin/main",
+						command: "git pull --no-rebase",
+						strategy: "merge",
+						stoppedWithConflicts: false,
+						operation: "none",
+					})
+					.expectNone();
+			}),
+	);
+
+	it.effect(
+		"shows git's message and equivalent terminal command on failed pull without auto-retrying (AC-046, AC-093)",
+		() =>
+			Effect.gen(function* () {
+				const pullError: CommandError = {
+					message: "fatal: 'origin' does not appear to be a git repository",
+					output: "fatal: 'origin' does not appear to be a git repository",
+					command: "git pull",
+					exitCode: 1,
+					failureClass: { kind: "Other" },
+				};
+				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, {
+						byRepository: {
+							"repo-1": {
+								autoFetch: { state: "idle" },
+								lastTrigger: "tabOpen",
+								pullTarget: {
+									kind: "available",
+									branch: "main",
+									upstream: "origin/main",
+								},
+								statusRevision: 1,
+								triggerRevision: 1,
+								pullTargetRevision: 1,
+							},
+						},
+					})
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: twoTabsSnapshot,
+						}),
+					)
+					.click(HtmlLocator.role("button", { name: "Pull" }))
+					.expectExact(PullCurrentBranch)
+					.fail(PullCurrentBranch, pullError)
+					.expectNone()
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/Pull failed/u)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/does not appear to be a git repository/u)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/Run in terminal: git pull/u)
+					.click(HtmlLocator.role("button", { name: "Dismiss" }))
+					.expectNone()
+					.expect(HtmlLocator.role("alert"))
 					.toBeAbsent();
 			}),
 	);

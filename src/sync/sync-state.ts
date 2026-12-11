@@ -3,13 +3,14 @@ import { Component, Subscription, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import type {
 	AutoFetchState,
-	CommandError,
+	PullTarget,
 	RepositoryId,
 	SyncTrigger,
 } from "../ipc/bindings";
 import { SyncIpc } from "./sync-ipc";
 import {
 	AutoFetchStateSchema,
+	PullTargetSchema,
 	SyncEvent,
 	SyncTriggerSchema,
 } from "./sync-ipc-schemas";
@@ -17,8 +18,10 @@ import {
 const RepositorySyncEntrySchema = Schema.Struct({
 	autoFetch: AutoFetchStateSchema,
 	lastTrigger: Schema.NullOr(SyncTriggerSchema),
+	pullTarget: Schema.NullOr(PullTargetSchema),
 	statusRevision: Schema.Finite,
 	triggerRevision: Schema.Finite,
+	pullTargetRevision: Schema.Finite,
 });
 type RepositorySyncEntry = typeof RepositorySyncEntrySchema.Type;
 
@@ -34,8 +37,10 @@ export const EMPTY_SYNC_STATE: SyncStateValue = {
 const DEFAULT_REPOSITORY_SYNC_STATE: RepositorySyncEntry = {
 	autoFetch: { state: "idle" },
 	lastTrigger: null,
+	pullTarget: null,
 	statusRevision: 0,
 	triggerRevision: 0,
+	pullTargetRevision: 0,
 };
 
 /**
@@ -54,26 +59,26 @@ export function readRepositorySyncState(
 	return state.byRepository[repositoryId] ?? DEFAULT_REPOSITORY_SYNC_STATE;
 }
 
-export function setRepositoryFetchError(
-	errors: Readonly<Record<string, CommandError>>,
+export function setRepositorySyncMapEntry<T>(
+	entries: Readonly<Record<string, T>>,
 	repositoryId: RepositoryId,
-	error: CommandError,
-): Record<string, CommandError> {
+	value: T,
+): Record<string, T> {
 	return {
-		...errors,
-		[repositoryId]: error,
+		...entries,
+		[repositoryId]: value,
 	};
 }
 
-export function clearRepositoryFetchError(
-	errors: Readonly<Record<string, CommandError>>,
+export function clearRepositorySyncMapEntry<T>(
+	entries: Readonly<Record<string, T>>,
 	repositoryId: RepositoryId,
-): Record<string, CommandError> {
-	if (!(repositoryId in errors)) {
-		return { ...errors };
+): Record<string, T> {
+	if (!(repositoryId in entries)) {
+		return { ...entries };
 	}
-	const next: Record<string, CommandError> = {};
-	for (const [id, value] of Object.entries(errors)) {
+	const next: Record<string, T> = {};
+	for (const [id, value] of Object.entries(entries)) {
 		if (id !== repositoryId) {
 			next[id] = value;
 		}
@@ -81,12 +86,12 @@ export function clearRepositoryFetchError(
 	return next;
 }
 
-export function pruneRepositoryFetchErrors(
-	errors: Readonly<Record<string, CommandError>>,
+export function pruneRepositorySyncMapEntries<T>(
+	entries: Readonly<Record<string, T>>,
 	openRepositoryIds: ReadonlySet<string>,
-): Record<string, CommandError> {
-	const next: Record<string, CommandError> = {};
-	for (const [id, value] of Object.entries(errors)) {
+): Record<string, T> {
+	const next: Record<string, T> = {};
+	for (const [id, value] of Object.entries(entries)) {
 		if (openRepositoryIds.has(id)) {
 			next[id] = value;
 		}
@@ -148,6 +153,26 @@ function applyTriggerEvent(
 	};
 }
 
+function applyPullTargetEvent(
+	byRepository: Readonly<Record<string, RepositorySyncEntry>>,
+	repositoryId: RepositoryId,
+	target: PullTarget,
+	revision: number,
+): Record<string, RepositorySyncEntry> {
+	const existing = byRepository[repositoryId] ?? DEFAULT_REPOSITORY_SYNC_STATE;
+	if (revision <= existing.pullTargetRevision) {
+		return { ...byRepository };
+	}
+	return {
+		...byRepository,
+		[repositoryId]: {
+			...existing,
+			pullTarget: target,
+			pullTargetRevision: revision,
+		},
+	};
+}
+
 export const SyncStateProvider = Html.component({
 	name: "SyncState",
 	model: SyncStateValue,
@@ -176,6 +201,14 @@ export const SyncStateProvider = Html.component({
 						$.model.byRepository,
 						repositoryId,
 						trigger,
+						revision,
+					),
+				}),
+				PullTargetUpdated: ({ repositoryId, target, revision }) => ({
+					byRepository: applyPullTargetEvent(
+						$.model.byRepository,
+						repositoryId,
+						target,
 						revision,
 					),
 				}),

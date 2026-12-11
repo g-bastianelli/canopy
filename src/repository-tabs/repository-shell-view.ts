@@ -1,20 +1,13 @@
 import { View } from "effect/ui";
 import { Html, HtmlKeyboard } from "effect/ui/html";
-import {
-	type OperationGate,
-	renderCloseIcon,
-	renderCommandErrorNotice,
-} from "../components";
-import type { TabEntry } from "../ipc/bindings";
+import { type OperationGate, renderCloseIcon } from "../components";
+import type { PullTarget, TabEntry } from "../ipc/bindings";
 import {
 	readRepositorySyncState,
-	renderAutoFetchFailureNotice,
 	renderAutoFetchTabIndicator,
-	renderSyncFailureReport,
 	renderSyncToolbar,
 	type SyncStateValue,
 } from "../sync";
-import { renderWorktreeNotice } from "../worktrees";
 import { renderMissingGitScreen, warningIcon } from "./missing-git-screen";
 import { type OperationStateValue, readOperationGate } from "./operation-gate";
 import {
@@ -23,11 +16,16 @@ import {
 	type RepositoryShellModel,
 } from "./repository-shell-model";
 import {
+	renderShellFeedbackBanners,
+	renderShellPullDialog,
+} from "./repository-shell-sync";
+import {
 	openRepositoryButtonRef,
 	plusIcon,
 	renderShellWorkspace,
 	tabPanelId,
 } from "./repository-shell-workspace";
+import type { PendingSyncAction } from "./sync-shell";
 
 export { openRepositoryButtonRef };
 
@@ -193,7 +191,8 @@ function renderTabBar(
 	sync: SyncStateValue,
 	activeTab: TabEntry | null,
 	activeGate: OperationGate,
-	isActiveFetchPending: boolean,
+	activePullTarget: PullTarget | null,
+	activePendingSync: PendingSyncAction | null,
 ) {
 	return h.header.class("tab-bar").children(
 		h.div
@@ -227,34 +226,18 @@ function renderTabBar(
 		activeTab !== null && activeTab.status === "open"
 			? renderSyncToolbar(h, {
 					gate: activeGate,
-					pending: isActiveFetchPending,
+					pullTarget: activePullTarget,
+					pendingAction: activePendingSync,
 					onFetch: RepositoryShellMessage.ClickedFetch({
 						repositoryId: activeTab.repository.id,
+					}),
+					onPull: RepositoryShellMessage.ClickedPull({
+						repositoryId: activeTab.repository.id,
+						strategy: "default",
 					}),
 				})
 			: View.text(""),
 	);
-}
-
-function findExpandedAutoFetchError(
-	tabs: ReadonlyArray<TabEntry>,
-	sync: SyncStateValue,
-	expandedRepositoryId: string | null,
-) {
-	if (expandedRepositoryId === null) {
-		return null;
-	}
-	const tab = tabs.find(
-		(entry) =>
-			entry.status === "open" && entry.repository.id === expandedRepositoryId,
-	);
-	if (tab === undefined || tab.status !== "open") {
-		return null;
-	}
-	const state = readRepositorySyncState(sync, tab.repository.id);
-	return state.autoFetch.state === "failed"
-		? { repositoryName: tab.repository.name, error: state.autoFetch.error }
-		: null;
 }
 
 export function renderRepositoryShell(
@@ -268,23 +251,22 @@ export function renderRepositoryShell(
 	}
 
 	const activeTab = findActiveTab(model.tabs, model.activeTabId);
-	const activeGate =
+	const activeRepoId =
 		activeTab !== null && activeTab.status === "open"
-			? readOperationGate(operations, activeTab.repository.id)
-			: { busy: false, operation: null };
-	const activeFetchError =
-		activeTab !== null && activeTab.status === "open"
-			? (model.fetchErrorsByRepository[activeTab.repository.id] ?? null)
+			? activeTab.repository.id
 			: null;
-	const isActiveFetchPending =
-		activeTab !== null &&
-		activeTab.status === "open" &&
-		model.pendingFetchRepositoryIds.includes(activeTab.repository.id);
-	const expandedAutoFetchError = findExpandedAutoFetchError(
-		model.tabs,
-		sync,
-		model.expandedAutoFetchErrorRepositoryId,
-	);
+	const activeGate =
+		activeRepoId !== null
+			? readOperationGate(operations, activeRepoId)
+			: { busy: false, operation: null };
+	const activePendingSync =
+		activeRepoId !== null
+			? (model.pendingSyncByRepository[activeRepoId] ?? null)
+			: null;
+	const activePullTarget =
+		activeRepoId !== null
+			? readRepositorySyncState(sync, activeRepoId).pullTarget
+			: null;
 
 	return h.div.class("app-shell").children(
 		model.phase === "ready" && model.tabs.length > 0
@@ -295,48 +277,18 @@ export function renderRepositoryShell(
 					sync,
 					activeTab,
 					activeGate,
-					isActiveFetchPending,
+					activePullTarget,
+					activePendingSync,
 				)
 			: View.text(""),
-		model.shellError !== null
-			? renderCommandErrorNotice(h, {
-					action: model.shellError.action,
-					error: model.shellError.error,
-					onDismiss: RepositoryShellMessage.ClickedDismissError(),
-				})
-			: View.text(""),
-		activeTab !== null &&
-			activeTab.status === "open" &&
-			activeFetchError !== null
-			? renderSyncFailureReport(h, {
-					action: "Fetch",
-					error: activeFetchError,
-					onDismiss: RepositoryShellMessage.ClickedDismissFetchError({
-						repositoryId: activeTab.repository.id,
-					}),
-					retry: {
-						label: "Retry",
-						onRetry: RepositoryShellMessage.ClickedFetch({
-							repositoryId: activeTab.repository.id,
-						}),
-						disabled: activeGate.busy || isActiveFetchPending,
-					},
-				})
-			: View.text(""),
-		expandedAutoFetchError !== null
-			? renderAutoFetchFailureNotice(h, {
-					repositoryName: expandedAutoFetchError.repositoryName,
-					error: expandedAutoFetchError.error,
-					onDismiss: RepositoryShellMessage.ClickedDismissAutoFetchError(),
-				})
-			: View.text(""),
-		model.worktreeNotice !== null
-			? renderWorktreeNotice(
-					h,
-					model.worktreeNotice,
-					RepositoryShellMessage.ClickedDismissWorktreeNotice(),
-				)
-			: View.text(""),
+		...renderShellFeedbackBanners(
+			h,
+			model,
+			sync,
+			activeRepoId,
+			activeGate,
+			activePullTarget,
+		),
 		activeGate.busy
 			? h.div
 					.class("operation-status-strip")
@@ -350,5 +302,6 @@ export function renderRepositoryShell(
 					)
 			: View.text(""),
 		renderShellWorkspace(h, model, activeTab),
+		renderShellPullDialog(h, model, activeRepoId),
 	);
 }
