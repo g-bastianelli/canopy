@@ -13,7 +13,9 @@ use crate::shell_env::PathSource;
 #[serde(rename_all = "camelCase")]
 pub struct DivergentPullInfo {
     pub branch: String,
+    pub branch_identity: String,
     pub upstream: String,
+    pub upstream_identity: String,
     pub ahead: u32,
     pub behind: u32,
 }
@@ -162,7 +164,9 @@ impl CommandError {
 
     pub(crate) fn divergent_pull_without_strategy(
         branch: String,
+        branch_identity: String,
         upstream: String,
+        upstream_identity: String,
         ahead: u32,
         behind: u32,
         command: String,
@@ -178,7 +182,9 @@ impl CommandError {
             failure_class: FailureClass::DivergentPullWithoutStrategy(Box::new(
                 DivergentPullInfo {
                     branch,
+                    branch_identity,
                     upstream,
+                    upstream_identity,
                     ahead,
                     behind,
                 },
@@ -375,7 +381,9 @@ mod tests {
     fn serializes_divergent_pull_without_strategy_failure_class() {
         let error = CommandError::divergent_pull_without_strategy(
             "main".to_owned(),
+            "6d61696e".to_owned(),
             "origin/main".to_owned(),
+            "6f726967696e:726566732f68656164732f6d61696e".to_owned(),
             2,
             3,
             "git pull".to_owned(),
@@ -391,7 +399,9 @@ mod tests {
                 "failureClass": {
                     "kind": "DivergentPullWithoutStrategy",
                     "branch": "main",
+                    "branchIdentity": "6d61696e",
                     "upstream": "origin/main",
+                    "upstreamIdentity": "6f726967696e:726566732f68656164732f6d61696e",
                     "ahead": 2,
                     "behind": 3,
                 }

@@ -31,13 +31,17 @@ const SyncActionLabelSchema = Schema.Literals([
 export const SyncErrorEntrySchema = Schema.Struct({
 	action: SyncActionLabelSchema,
 	strategy: Schema.NullOr(PullStrategySchema),
+	expectedBranchIdentity: Schema.NullOr(Schema.String),
+	expectedUpstreamIdentity: Schema.NullOr(Schema.String),
 	error: CommandErrorSchema,
 });
 export type SyncErrorEntry = typeof SyncErrorEntrySchema.Type;
 
 export const DivergentPullStateSchema = Schema.Struct({
 	branch: Schema.String,
+	branchIdentity: Schema.String,
 	upstream: Schema.String,
+	upstreamIdentity: Schema.String,
 	ahead: Schema.Finite,
 	behind: Schema.Finite,
 });
@@ -154,7 +158,13 @@ export function applyFetchFailure(
 		syncErrorsByRepository: setRepositorySyncMapEntry(
 			slice.syncErrorsByRepository,
 			repositoryId,
-			{ action: "Fetch" as const, strategy: null, error },
+			{
+				action: "Fetch" as const,
+				strategy: null,
+				expectedBranchIdentity: null,
+				expectedUpstreamIdentity: null,
+				error,
+			},
 		),
 		pendingSyncByRepository: clearRepositorySyncMapEntry(
 			slice.pendingSyncByRepository,
@@ -218,6 +228,8 @@ export function applyPullFailure(
 	slice: SyncModelSlice,
 	repositoryId: string,
 	strategy: PullStrategy,
+	expectedBranchIdentity: string | null,
+	expectedUpstreamIdentity: string | null,
 	error: CommandError,
 ) {
 	const pendingSyncByRepository = clearRepositorySyncMapEntry(
@@ -236,7 +248,9 @@ export function applyPullFailure(
 				repositoryId,
 				{
 					branch: error.failureClass.branch,
+					branchIdentity: error.failureClass.branchIdentity,
 					upstream: error.failureClass.upstream,
+					upstreamIdentity: error.failureClass.upstreamIdentity,
 					ahead: error.failureClass.ahead,
 					behind: error.failureClass.behind,
 				},
@@ -251,6 +265,8 @@ export function applyPullFailure(
 			{
 				action: pullActionLabel(strategy),
 				strategy,
+				expectedBranchIdentity,
+				expectedUpstreamIdentity,
 				error,
 			},
 		),
@@ -265,7 +281,11 @@ export function renderActiveSyncErrorBanner<Msg>(
 		readonly pendingAction: PendingSyncAction | null;
 		readonly pullTarget: PullTarget | null;
 		readonly onRetryFetch: Msg;
-		readonly onRetryPull: (strategy: PullStrategy) => Msg;
+		readonly onRetryPull: (
+			strategy: PullStrategy,
+			expectedBranchIdentity: string | null,
+			expectedUpstreamIdentity: string | null,
+		) => Msg;
 		readonly onDismiss: Msg;
 	},
 ): View.Content<Msg> {
@@ -293,7 +313,11 @@ export function renderActiveSyncErrorBanner<Msg>(
 		onDismiss: options.onDismiss,
 		retry: {
 			label: "Retry",
-			onRetry: options.onRetryPull(entry.strategy),
+			onRetry: options.onRetryPull(
+				entry.strategy,
+				entry.expectedBranchIdentity,
+				entry.expectedUpstreamIdentity,
+			),
 			disabled: retryDisabled,
 		},
 	});
@@ -307,8 +331,8 @@ export function renderActivePullStrategyDialog<Msg>(
 		readonly pendingAction: PendingSyncAction | null;
 		readonly onSelectStrategy: (
 			strategy: PullStrategyChoice,
-			branch: string,
-			upstream: string,
+			branchIdentity: string,
+			upstreamIdentity: string,
 		) => Msg;
 		readonly onClose: Msg;
 	},
@@ -318,18 +342,20 @@ export function renderActivePullStrategyDialog<Msg>(
 		return View.text("");
 	}
 	return PullStrategyDialog(h, {
-		key: `pull-strategy-${options.repositoryId}-${divergent.branch}-${divergent.ahead}-${divergent.behind}`,
+		key: `pull-strategy-${options.repositoryId}-${divergent.branchIdentity}-${divergent.upstreamIdentity}-${divergent.ahead}-${divergent.behind}`,
 		props: {
 			repositoryId: options.repositoryId,
 			branch: divergent.branch,
+			branchIdentity: divergent.branchIdentity,
 			upstream: divergent.upstream,
+			upstreamIdentity: divergent.upstreamIdentity,
 			ahead: divergent.ahead,
 			behind: divergent.behind,
 			pending: options.pendingAction !== null,
 		},
 		onEmit: {
-			SelectedStrategy: ({ strategy, branch, upstream }) =>
-				options.onSelectStrategy(strategy, branch, upstream),
+			SelectedStrategy: ({ strategy, branchIdentity, upstreamIdentity }) =>
+				options.onSelectStrategy(strategy, branchIdentity, upstreamIdentity),
 			Closed: () => options.onClose,
 		},
 	});

@@ -41,8 +41,8 @@ export interface SyncService {
 	readonly pullCurrentBranch: (
 		repositoryId: RepositoryId,
 		strategy: PullStrategy,
-		expectedBranch?: string | null,
-		expectedUpstream?: string | null,
+		expectedBranchIdentity?: string | null,
+		expectedUpstreamIdentity?: string | null,
 	) => Effect.Effect<PullResult, CommandError>;
 	readonly getPullTarget: (
 		repositoryId: RepositoryId,
@@ -263,8 +263,8 @@ export function makeSyncService(transport: SyncTransport): SyncService {
 		pullCurrentBranch: (
 			repositoryId,
 			strategy,
-			expectedBranch = null,
-			expectedUpstream = null,
+			expectedBranchIdentity = null,
+			expectedUpstreamIdentity = null,
 		) =>
 			invokeAndDecode(
 				"pull_current_branch",
@@ -273,8 +273,8 @@ export function makeSyncService(transport: SyncTransport): SyncService {
 				{
 					repositoryId,
 					strategy,
-					expectedBranch,
-					expectedUpstream,
+					expectedBranchIdentity,
+					expectedUpstreamIdentity,
 				},
 			),
 		getPullTarget: (repositoryId) =>

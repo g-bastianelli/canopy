@@ -20,7 +20,7 @@ export type PathSource = "loginShell" | "inheritedFallback";
 
 export type ExecutablesInfo = { git: string | null, gh: string | null, paradev: string | null, pathSource: PathSource, };
 
-export type DivergentPullInfo = { branch: string, upstream: string, ahead: number, behind: number, };
+export type DivergentPullInfo = { branch: string, branchIdentity: string, upstream: string, upstreamIdentity: string, ahead: number, behind: number, };
 
 export type FailureClass = { "kind": "IndexLocked", lockPath: string, } | { "kind": "CheckoutBlockedByLocalChanges" } | { "kind": "DivergentPullWithoutStrategy" } & DivergentPullInfo | { "kind": "Other" };
 

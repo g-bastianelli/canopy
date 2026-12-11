@@ -16,7 +16,9 @@ describe("PullStrategyDialog (AC-042, AC-087, AC-071)", () => {
 				const scene = yield* HtmlScene.make(PullStrategyDialog, {
 					repositoryId: "repo-1",
 					branch: "main",
+					branchIdentity: "6d61696e",
 					upstream: "origin/main",
+					upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
 					ahead: 2,
 					behind: 1,
 					pending: false,
@@ -38,16 +40,16 @@ describe("PullStrategyDialog (AC-042, AC-087, AC-071)", () => {
 					.emitted(
 						PullStrategyDialogEvents.SelectedStrategy({
 							strategy: "rebase",
-							branch: "main",
-							upstream: "origin/main",
+							branchIdentity: "6d61696e",
+							upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
 						}),
 					)
 					.click(HtmlLocator.role("button", { name: "Pull with merge" }))
 					.emitted(
 						PullStrategyDialogEvents.SelectedStrategy({
 							strategy: "merge",
-							branch: "main",
-							upstream: "origin/main",
+							branchIdentity: "6d61696e",
+							upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
 						}),
 					);
 			}),
@@ -60,7 +62,9 @@ describe("PullStrategyDialog (AC-042, AC-087, AC-071)", () => {
 				const scene = yield* HtmlScene.make(PullStrategyDialog, {
 					repositoryId: "repo-1",
 					branch: "main",
+					branchIdentity: "6d61696e",
 					upstream: "origin/main",
+					upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
 					ahead: 1,
 					behind: 1,
 					pending: false,

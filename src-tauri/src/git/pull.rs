@@ -311,6 +311,50 @@ fn failure_with_equivalent_command(
     CommandError::from_git_failure(command.to_owned(), exit_code, stdout, stderr, failure_class)
 }
 
+fn encode_bytes_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn encode_upstream_identity(remote: &[u8], merge: &[u8]) -> String {
+    format!("{}:{}", encode_bytes_hex(remote), encode_bytes_hex(merge))
+}
+
+fn validate_merge_source_ref(merge: &[u8]) -> Result<(), CommandError> {
+    let invalid_bytes = merge.is_empty()
+        || merge.starts_with(b"+")
+        || merge.starts_with(b"^")
+        || merge.starts_with(b"-")
+        || merge.windows(2).any(|pair| pair == b"..")
+        || merge.iter().any(|&byte| {
+            byte == 0
+                || byte == b':'
+                || byte == b'*'
+                || byte == b'?'
+                || byte == b'['
+                || byte <= 0x20
+                || byte == 0x7f
+        });
+    if invalid_bytes {
+        let message = format!(
+            "Refused pull because configured upstream merge ref `{}` is not a safe single source reference.",
+            String::from_utf8_lossy(merge)
+        );
+        return Err(CommandError {
+            message: message.clone(),
+            output: message,
+            command: None,
+            exit_code: None,
+            failure_class: FailureClass::Other,
+        });
+    }
+    Ok(())
+}
+
 fn count_ahead_behind(
     runner: &ProcessRunner,
     repo_path: &Path,
@@ -328,43 +372,49 @@ fn count_ahead_behind(
     }
 }
 
+struct DivergencePreflightTarget<'a> {
+    branch_name: &'a str,
+    branch_bytes: &'a [u8],
+    remote: &'a [u8],
+    merge: &'a [u8],
+    config_stdout: &'a [u8],
+    equivalent_command: &'a str,
+}
+
 fn fetch_and_check_divergence(
     runner: &ProcessRunner,
     repo_path: &Path,
-    branch_name: &str,
-    remote: &[u8],
-    merge: &[u8],
-    config_stdout: &[u8],
-    equivalent_command: &str,
+    target: &DivergencePreflightTarget<'_>,
 ) -> Result<String, CommandError> {
-    if remote != b"." {
-        crate::git::fetch::validate_remote_fetch_config(config_stdout, remote)?;
+    let upstream = resolve_upstream_display_name(runner, repo_path, target.remote, target.merge);
+    let counts = if target.remote == b"." {
+        count_ahead_behind(runner, repo_path, "HEAD...@{upstream}")?
+    } else {
+        crate::git::fetch::validate_remote_fetch_config(target.config_stdout, target.remote)?;
+        validate_merge_source_ref(target.merge)?;
         let fetch_args = [
             OsStr::new("fetch"),
             OsStr::new("--no-prune"),
             OsStr::new("--no-prune-tags"),
             OsStr::new("--no-recurse-submodules"),
             OsStr::new("--"),
-            OsStr::from_bytes(remote),
+            OsStr::from_bytes(target.remote),
         ];
         let fetch_output = runner.run_git_output(repo_path, GitRunMode::Mutation, fetch_args)?;
         if !fetch_output.success {
             return Err(failure_with_equivalent_command(
                 runner,
                 repo_path,
-                equivalent_command,
+                target.equivalent_command,
                 fetch_output.exit_code,
                 &fetch_output.stdout,
                 &fetch_output.stderr,
             ));
         }
-    }
 
-    let upstream = resolve_upstream_display_name(runner, repo_path, remote, merge);
-    let mut counts = count_ahead_behind(runner, repo_path, "HEAD...@{upstream}")?;
-    if counts.is_none() && remote != b"." {
-        // Single-branch clones may not populate `@{upstream}` under `refs/remotes/<remote>`;
-        // fetch the configured upstream ref into `FETCH_HEAD` without modifying tags or refs.
+        // Fetch only the configured source ref into `FETCH_HEAD` (no tags, no refspec
+        // destination) so deleted upstreams fail immediately instead of matching a
+        // stale non-pruned `@{upstream}` ref, and single-branch clones work too.
         let ref_fetch_args = [
             OsStr::new("fetch"),
             OsStr::new("--no-tags"),
@@ -372,33 +422,35 @@ fn fetch_and_check_divergence(
             OsStr::new("--no-prune-tags"),
             OsStr::new("--no-recurse-submodules"),
             OsStr::new("--"),
-            OsStr::from_bytes(remote),
-            OsStr::from_bytes(merge),
+            OsStr::from_bytes(target.remote),
+            OsStr::from_bytes(target.merge),
         ];
         let ref_fetch = runner.run_git_output(repo_path, GitRunMode::Mutation, ref_fetch_args)?;
         if !ref_fetch.success {
             return Err(failure_with_equivalent_command(
                 runner,
                 repo_path,
-                equivalent_command,
+                target.equivalent_command,
                 ref_fetch.exit_code,
                 &ref_fetch.stdout,
                 &ref_fetch.stderr,
             ));
         }
-        counts = count_ahead_behind(runner, repo_path, "HEAD...FETCH_HEAD")?;
-    }
+        count_ahead_behind(runner, repo_path, "HEAD...FETCH_HEAD")?
+    };
 
     if let Some((ahead, behind)) = counts
         && ahead > 0
         && behind > 0
     {
         return Err(CommandError::divergent_pull_without_strategy(
-            branch_name.to_owned(),
+            target.branch_name.to_owned(),
+            encode_bytes_hex(target.branch_bytes),
             upstream,
+            encode_upstream_identity(target.remote, target.merge),
             ahead,
             behind,
-            equivalent_command.to_owned(),
+            target.equivalent_command.to_owned(),
         ));
     }
 
@@ -413,8 +465,8 @@ pub(crate) fn run_pull(
     runner: &ProcessRunner,
     repo_path: &Path,
     strategy: PullStrategy,
-    expected_branch: Option<&str>,
-    expected_upstream: Option<&str>,
+    expected_branch_identity: Option<&str>,
+    expected_upstream_identity: Option<&str>,
 ) -> Result<PullResult, CommandError> {
     let CurrentHeadBranch::Branch {
         name: branch_name,
@@ -426,11 +478,12 @@ pub(crate) fn run_pull(
         ));
     };
 
-    if let Some(exp_branch) = expected_branch
-        && branch_name != exp_branch
+    let branch_identity = encode_bytes_hex(&branch_bytes);
+    if let Some(exp_branch_identity) = expected_branch_identity
+        && branch_identity != exp_branch_identity
     {
         return Err(CommandError::internal(format!(
-            "Checked-out branch changed from `{exp_branch}` to `{branch_name}` before pull started."
+            "Checked-out branch changed before pull started (current branch: `{branch_name}`)."
         )));
     }
 
@@ -441,27 +494,33 @@ pub(crate) fn run_pull(
         )));
     };
 
-    let mut upstream = resolve_upstream_display_name(runner, repo_path, remote, merge);
-    if let Some(exp_upstream) = expected_upstream
-        && upstream != exp_upstream
+    let upstream_identity = encode_upstream_identity(remote, merge);
+    if let Some(exp_upstream_identity) = expected_upstream_identity
+        && upstream_identity != exp_upstream_identity
     {
+        let current_upstream = resolve_upstream_display_name(runner, repo_path, remote, merge);
         return Err(CommandError::internal(format!(
-            "Upstream for branch `{branch_name}` changed from `{exp_upstream}` to `{upstream}` before pull started."
+            "Upstream for branch `{branch_name}` changed before pull started (current upstream: `{current_upstream}`)."
         )));
     }
 
     let equivalent_command = strategy.equivalent_command();
-    if strategy == PullStrategy::Default && !config.has_strategy {
-        upstream = fetch_and_check_divergence(
+    let upstream = if strategy == PullStrategy::Default && !config.has_strategy {
+        fetch_and_check_divergence(
             runner,
             repo_path,
-            &branch_name,
-            remote,
-            merge,
-            &config_stdout,
-            equivalent_command,
-        )?;
-    }
+            &DivergencePreflightTarget {
+                branch_name: &branch_name,
+                branch_bytes: &branch_bytes,
+                remote,
+                merge,
+                config_stdout: &config_stdout,
+                equivalent_command,
+            },
+        )?
+    } else {
+        resolve_upstream_display_name(runner, repo_path, remote, merge)
+    };
 
     let before_status = read_working_copy_status(runner, repo_path).ok();
     let before_operation = before_status
@@ -859,7 +918,9 @@ mod tests {
             err.failure_class,
             FailureClass::DivergentPullWithoutStrategy(Box::new(DivergentPullInfo {
                 branch: "main".to_owned(),
+                branch_identity: encode_bytes_hex(b"main"),
                 upstream: "origin/main".to_owned(),
+                upstream_identity: encode_upstream_identity(b"origin", b"refs/heads/main"),
                 ahead: 1,
                 behind: 1,
             }))
@@ -1120,8 +1181,8 @@ mod tests {
             &runner,
             &local,
             PullStrategy::Default,
-            Some("other-branch"),
-            Some("origin/main"),
+            Some(&encode_bytes_hex(b"other-branch")),
+            Some(&encode_upstream_identity(b"origin", b"refs/heads/main")),
         )
         .expect_err("branch mismatch must cancel before fetching");
         assert_eq!(branch_err.failure_class, FailureClass::Other);
@@ -1140,8 +1201,8 @@ mod tests {
             &runner,
             &local,
             PullStrategy::Rebase,
-            Some("main"),
-            Some("origin/other"),
+            Some(&encode_bytes_hex(b"main")),
+            Some(&encode_upstream_identity(b"origin", b"refs/heads/other")),
         )
         .expect_err("upstream mismatch must cancel before pulling");
         assert!(
@@ -1150,6 +1211,50 @@ mod tests {
                 .contains("Upstream for branch `main` changed")
         );
         assert_eq!(head_oid(&runner, &local), head_before);
+    }
+
+    #[test]
+    fn non_utf8_branch_collision_is_blocked_by_lossless_branch_identity() {
+        let temp = TempDir::new().expect("temp dir");
+        let runner = isolated_git_runner(temp.path());
+        let (_bare, seed, local) = setup_bare_and_two_clones(&runner, &temp);
+
+        git_commit(&runner, &seed, "r.txt", "r\n", "remote advance");
+        runner
+            .run_git(&seed, GitRunMode::Mutation, ["push", "origin", "main"])
+            .expect("push remote");
+        let head_b = head_oid(&runner, &local);
+
+        // Construct two distinct non-UTF-8 branch identities whose lossy UTF-8 display
+        // names collide (`topic-\u{FFFD}`) using packed-refs + HEAD + config so APFS filename
+        // restrictions do not apply.
+        let mut packed_refs = head_b.as_bytes().to_vec();
+        packed_refs.extend_from_slice(b" refs/heads/topic-\x80\n");
+        packed_refs.extend_from_slice(head_b.as_bytes());
+        packed_refs.extend_from_slice(b" refs/heads/topic-\xff\n");
+        fs::write(local.join(".git/packed-refs"), &packed_refs).expect("write packed-refs");
+        fs::write(local.join(".git/HEAD"), b"ref: refs/heads/topic-\xff\n").expect("write HEAD");
+
+        let mut git_config = fs::read(local.join(".git/config")).expect("read .git/config");
+        git_config.extend_from_slice(
+            b"\n[branch \"topic-\xff\"]\n\tremote = origin\n\tmerge = refs/heads/main\n",
+        );
+        fs::write(local.join(".git/config"), &git_config).expect("write .git/config");
+
+        assert_ne!(
+            encode_bytes_hex(b"topic-\x80"),
+            encode_bytes_hex(b"topic-\xff")
+        );
+        let err = run_pull(
+            &runner,
+            &local,
+            PullStrategy::Merge,
+            Some(&encode_bytes_hex(b"topic-\x80")),
+            Some(&encode_upstream_identity(b"origin", b"refs/heads/main")),
+        )
+        .expect_err("colliding lossy UTF-8 branch names must still mismatch by raw bytes");
+        assert!(err.message.contains("Checked-out branch changed"));
+        assert_eq!(head_oid(&runner, &local), head_b);
     }
 
     #[test]
@@ -1374,11 +1479,101 @@ mod tests {
             err.failure_class,
             FailureClass::DivergentPullWithoutStrategy(Box::new(DivergentPullInfo {
                 branch: "main".to_owned(),
+                branch_identity: encode_bytes_hex(b"main"),
                 upstream: "origin/feature".to_owned(),
+                upstream_identity: encode_upstream_identity(b"origin", b"refs/heads/feature"),
                 ahead: 1,
                 behind: 1,
             }))
         );
         assert_eq!(head_oid(&runner, &local), head_before);
+    }
+
+    #[test]
+    fn deleted_upstream_with_fetch_prune_and_refspec_merge_ref_fail_safely() {
+        let temp = TempDir::new().expect("temp dir");
+        let runner = isolated_git_runner(temp.path());
+        let (_bare, seed, local) = setup_bare_and_two_clones(&runner, &temp);
+
+        // Diverge branch `topic` against `origin/topic`, then delete `topic` on remote while
+        // `fetch.prune = true` in `local`. Non-pruning preflight must still verify live remote ref.
+        runner
+            .run_git(&seed, GitRunMode::Mutation, ["checkout", "-b", "topic"])
+            .expect("create topic in seed");
+        git_commit(&runner, &seed, "t1.txt", "1\n", "topic seed 1");
+        runner
+            .run_git(&seed, GitRunMode::Mutation, ["push", "origin", "topic"])
+            .expect("push topic");
+
+        runner
+            .run_git(&local, GitRunMode::Mutation, ["fetch", "origin"])
+            .expect("fetch topic");
+        runner
+            .run_git(
+                &local,
+                GitRunMode::Mutation,
+                ["checkout", "-b", "topic", "origin/topic"],
+            )
+            .expect("checkout topic");
+        git_commit(&runner, &local, "local.txt", "l\n", "local diverge");
+
+        runner
+            .run_git(&seed, GitRunMode::Mutation, ["push", "origin", ":topic"])
+            .expect("delete remote topic");
+        runner
+            .run_git(
+                &local,
+                GitRunMode::Mutation,
+                ["config", "fetch.prune", "true"],
+            )
+            .expect("set fetch.prune");
+
+        let deleted_err = run_pull(&runner, &local, PullStrategy::Default, None, None)
+            .expect_err("deleted upstream must fail without offering divergent strategy");
+        assert_eq!(deleted_err.failure_class, FailureClass::Other);
+        assert_eq!(deleted_err.command.as_deref(), Some("git pull"));
+        assert!(
+            runner
+                .run_git_output(
+                    &local,
+                    GitRunMode::Read,
+                    [
+                        "rev-parse",
+                        "--verify",
+                        "--quiet",
+                        "refs/remotes/origin/topic"
+                    ],
+                )
+                .expect("verify tracking ref")
+                .success,
+            "preflight fetch must remain non-pruning"
+        );
+
+        // Malformed `branch.<name>.merge` containing `:dst` refspec must be refused before fetch.
+        runner
+            .run_git(
+                &local,
+                GitRunMode::Mutation,
+                [
+                    "config",
+                    "branch.topic.merge",
+                    "+refs/heads/main:refs/heads/hijack",
+                ],
+            )
+            .expect("set malformed merge refspec");
+        let hijack_err = run_pull(&runner, &local, PullStrategy::Default, None, None)
+            .expect_err("refspec in branch.merge must be refused");
+        assert_eq!(hijack_err.failure_class, FailureClass::Other);
+        assert!(hijack_err.message.contains("safe single source reference"));
+        assert!(
+            !runner
+                .run_git_output(
+                    &local,
+                    GitRunMode::Read,
+                    ["rev-parse", "--verify", "--quiet", "refs/heads/hijack"],
+                )
+                .expect("verify hijack absent")
+                .success
+        );
     }
 }

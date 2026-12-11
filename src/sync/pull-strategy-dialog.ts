@@ -13,8 +13,8 @@ const PullStrategyDialogMessage = UiSchema.TaggedEnum({
 export const PullStrategyDialogEvents = UiSchema.TaggedEnum({
 	SelectedStrategy: {
 		strategy: PullStrategyChoiceSchema,
-		branch: Schema.String,
-		upstream: Schema.String,
+		branchIdentity: Schema.String,
+		upstreamIdentity: Schema.String,
 	},
 	Closed: {},
 });
@@ -34,7 +34,9 @@ export const PullStrategyDialog = Html.component({
 	props: Schema.Struct({
 		repositoryId: Schema.String,
 		branch: Schema.String,
+		branchIdentity: Schema.String,
 		upstream: Schema.String,
+		upstreamIdentity: Schema.String,
 		ahead: Schema.Finite,
 		behind: Schema.Finite,
 		pending: Schema.Boolean,
@@ -56,8 +58,8 @@ export const PullStrategyDialog = Html.component({
 			return $.emit(
 				PullStrategyDialogEvents.SelectedStrategy({
 					strategy: "rebase",
-					branch: $.props.branch,
-					upstream: $.props.upstream,
+					branchIdentity: $.props.branchIdentity,
+					upstreamIdentity: $.props.upstreamIdentity,
 				}),
 			);
 		},
@@ -71,8 +73,8 @@ export const PullStrategyDialog = Html.component({
 			return $.emit(
 				PullStrategyDialogEvents.SelectedStrategy({
 					strategy: "merge",
-					branch: $.props.branch,
-					upstream: $.props.upstream,
+					branchIdentity: $.props.branchIdentity,
+					upstreamIdentity: $.props.upstreamIdentity,
 				}),
 			);
 		},

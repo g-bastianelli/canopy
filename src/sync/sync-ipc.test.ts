@@ -70,7 +70,9 @@ describe("SyncIpc", () => {
 					failureClass: {
 						kind: "DivergentPullWithoutStrategy",
 						branch: "main",
+						branchIdentity: "6d61696e",
 						upstream: "origin/main",
+						upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
 						ahead: 1,
 						behind: 2,
 					},
@@ -106,8 +108,8 @@ describe("SyncIpc", () => {
 				const pulled = yield* service.pullCurrentBranch(
 					"repo-1",
 					"rebase",
-					"main",
-					"origin/main",
+					"6d61696e",
+					"6f726967696e:726566732f68656164732f6d61696e",
 				);
 				expect(pulled).toEqual(successResult);
 
@@ -118,8 +120,8 @@ describe("SyncIpc", () => {
 						args: {
 							repositoryId: "repo-1",
 							strategy: "default",
-							expectedBranch: null,
-							expectedUpstream: null,
+							expectedBranchIdentity: null,
+							expectedUpstreamIdentity: null,
 						},
 					},
 					{
@@ -127,8 +129,9 @@ describe("SyncIpc", () => {
 						args: {
 							repositoryId: "repo-1",
 							strategy: "rebase",
-							expectedBranch: "main",
-							expectedUpstream: "origin/main",
+							expectedBranchIdentity: "6d61696e",
+							expectedUpstreamIdentity:
+								"6f726967696e:726566732f68656164732f6d61696e",
 						},
 					},
 				]);

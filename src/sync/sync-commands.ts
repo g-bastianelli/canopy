@@ -32,8 +32,8 @@ export class PullCurrentBranch extends Command.Service<PullCurrentBranch>()(
 		args: {
 			repositoryId: Schema.String,
 			strategy: PullStrategySchema,
-			expectedBranch: Schema.NullOr(Schema.String),
-			expectedUpstream: Schema.NullOr(Schema.String),
+			expectedBranchIdentity: Schema.NullOr(Schema.String),
+			expectedUpstreamIdentity: Schema.NullOr(Schema.String),
 		},
 		success: PullResultSchema,
 		error: CommandErrorSchema,
@@ -45,14 +45,14 @@ export class PullCurrentBranch extends Command.Service<PullCurrentBranch>()(
 			return (args: {
 				readonly repositoryId: string;
 				readonly strategy: PullStrategy;
-				readonly expectedBranch: string | null;
-				readonly expectedUpstream: string | null;
+				readonly expectedBranchIdentity: string | null;
+				readonly expectedUpstreamIdentity: string | null;
 			}) =>
 				ipc.pullCurrentBranch(
 					args.repositoryId,
 					args.strategy,
-					args.expectedBranch,
-					args.expectedUpstream,
+					args.expectedBranchIdentity,
+					args.expectedUpstreamIdentity,
 				);
 		}),
 	);

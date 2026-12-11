@@ -20,7 +20,9 @@ function isFailureClass(value: unknown): value is FailureClass {
 		case "DivergentPullWithoutStrategy": {
 			return (
 				typeof value["branch"] === "string" &&
+				typeof value["branchIdentity"] === "string" &&
 				typeof value["upstream"] === "string" &&
+				typeof value["upstreamIdentity"] === "string" &&
 				typeof value["ahead"] === "number" &&
 				Number.isFinite(value["ahead"]) &&
 				typeof value["behind"] === "number" &&

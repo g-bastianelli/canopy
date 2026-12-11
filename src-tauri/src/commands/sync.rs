@@ -65,8 +65,8 @@ pub(crate) async fn pull_current_branch_inner(
     repositories: &Arc<RepositoryRegistry>,
     repository_id: &RepositoryId,
     strategy: PullStrategy,
-    expected_branch: Option<String>,
-    expected_upstream: Option<String>,
+    expected_branch_identity: Option<String>,
+    expected_upstream_identity: Option<String>,
     events: &Arc<dyn RepositoryEventSink>,
 ) -> Result<PullResult, CommandError> {
     let runner = Arc::clone(runner);
@@ -80,8 +80,8 @@ pub(crate) async fn pull_current_branch_inner(
                     &runner,
                     &repo_path,
                     strategy,
-                    expected_branch.as_deref(),
-                    expected_upstream.as_deref(),
+                    expected_branch_identity.as_deref(),
+                    expected_upstream_identity.as_deref(),
                 )
             },
         )
@@ -95,8 +95,8 @@ pub(crate) async fn pull_current_branch_inner(
 pub(crate) async fn pull_current_branch(
     repository_id: RepositoryId,
     strategy: PullStrategy,
-    expected_branch: Option<String>,
-    expected_upstream: Option<String>,
+    expected_branch_identity: Option<String>,
+    expected_upstream_identity: Option<String>,
     app_handle: AppHandle,
     state: State<'_, BackendState>,
 ) -> Result<PullResult, CommandError> {
@@ -107,8 +107,8 @@ pub(crate) async fn pull_current_branch(
         state.repositories(),
         &repository_id,
         strategy,
-        expected_branch,
-        expected_upstream,
+        expected_branch_identity,
+        expected_upstream_identity,
         &events,
     )
     .await
@@ -1066,19 +1066,23 @@ sleep 30
             )
             .await
             .expect_err("divergent pull without strategy fails");
-            assert!(matches!(
-                &div_err.failure_class,
-                crate::git::error::FailureClass::DivergentPullWithoutStrategy(info)
-                    if info.ahead == 1 && info.behind == 1
-            ));
+            let info = match &div_err.failure_class {
+                crate::git::error::FailureClass::DivergentPullWithoutStrategy(info) => Some(info),
+                _ => None,
+            }
+            .expect("expected DivergentPullWithoutStrategy");
+            assert_eq!(info.ahead, 1);
+            assert_eq!(info.behind, 1);
+            let (branch_id, upstream_id) =
+                (info.branch_identity.clone(), info.upstream_identity.clone());
 
             let rebase_res = pull_current_branch_inner(
                 &runner,
                 &registries,
                 &session.id,
                 PullStrategy::Rebase,
-                Some("main".to_owned()),
-                Some("origin/main".to_owned()),
+                Some(branch_id),
+                Some(upstream_id),
                 &sink,
             )
             .await

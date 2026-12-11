@@ -1174,7 +1174,9 @@ describe("generated IPC bindings", () => {
 		const divergent: FailureClass = {
 			kind: "DivergentPullWithoutStrategy",
 			branch: "main",
+			branchIdentity: "6d61696e",
 			upstream: "origin/main",
+			upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
 			ahead: 2,
 			behind: 3,
 		};

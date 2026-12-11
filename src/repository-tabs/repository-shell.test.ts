@@ -30,6 +30,7 @@ import {
 	SetActiveTab,
 } from "./repository-shell";
 import { RepositoryShellMessage } from "./repository-shell-model";
+import { applyPullFailure } from "./sync-shell";
 import { openRepositoryButtonRef } from "./repository-shell-view";
 
 const installedEnv: ExecutablesInfo = {
@@ -2338,11 +2339,15 @@ describe("RepositoryShell Scene", () => {
 					failureClass: {
 						kind: "DivergentPullWithoutStrategy",
 						branch: "main",
+						branchIdentity: "6d61696e",
 						upstream: "origin/main",
+						upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
 						ahead: 1,
 						behind: 2,
 					},
 				};
+				const dialogKey =
+					"pull-strategy-repo-1-6d61696e-6f726967696e:726566732f68656164732f6d61696e-1-2";
 				scene
 					.click(pullBtn)
 					.expectExact(PullCurrentBranch)
@@ -2360,11 +2365,11 @@ describe("RepositoryShell Scene", () => {
 					.toBeDisabled(true)
 					.childEmit(
 						PullStrategyDialog,
-						"pull-strategy-repo-1-main-1-2",
+						dialogKey,
 						PullStrategyDialogEvents.SelectedStrategy({
 							strategy: "rebase",
-							branch: "main",
-							upstream: "origin/main",
+							branchIdentity: "6d61696e",
+							upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
 						}),
 					)
 					.expectNone()
@@ -2373,11 +2378,11 @@ describe("RepositoryShell Scene", () => {
 					.toBeDisabled(false)
 					.childEmit(
 						PullStrategyDialog,
-						"pull-strategy-repo-1-main-1-2",
+						dialogKey,
 						PullStrategyDialogEvents.SelectedStrategy({
 							strategy: "rebase",
-							branch: "main",
-							upstream: "origin/main",
+							branchIdentity: "6d61696e",
+							upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
 						}),
 					)
 					.expectExact(PullCurrentBranch)
@@ -2393,6 +2398,62 @@ describe("RepositoryShell Scene", () => {
 					})
 					.expectNone();
 
+				// Retrying a failed strategy pull preserves the bound branch/upstream identities.
+				const guardError: CommandError = {
+					message: "Checked-out branch changed before pull started.",
+					output: "Checked-out branch changed before pull started.",
+					command: null,
+					exitCode: null,
+					failureClass: { kind: "Other" },
+				};
+				expect(
+					applyPullFailure(
+						{
+							syncErrorsByRepository: {},
+							divergentPullByRepository: {},
+							pendingSyncByRepository: { "repo-1": "pull" },
+							expandedAutoFetchErrorRepositoryId: null,
+						},
+						"repo-1",
+						"rebase",
+						"6d61696e",
+						"6f726967696e:726566732f68656164732f6d61696e",
+						guardError,
+					).syncErrorsByRepository["repo-1"],
+				).toMatchObject({
+					action: "Pull with rebase",
+					strategy: "rebase",
+					expectedBranchIdentity: "6d61696e",
+					expectedUpstreamIdentity:
+						"6f726967696e:726566732f68656164732f6d61696e",
+				});
+
+				scene
+					.click(pullBtn)
+					.expectExact(PullCurrentBranch)
+					.fail(PullCurrentBranch, divergentError)
+					.expectNone()
+					.childEmit(
+						PullStrategyDialog,
+						dialogKey,
+						PullStrategyDialogEvents.SelectedStrategy({
+							strategy: "rebase",
+							branchIdentity: "6d61696e",
+							upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
+						}),
+					)
+					.expectExact(PullCurrentBranch)
+					.fail(PullCurrentBranch, guardError)
+					.expectNone()
+					.click(HtmlLocator.role("button", { name: "Retry" }))
+					.expectExact(PullCurrentBranch)
+					.fail(PullCurrentBranch, guardError)
+					.expectNone()
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/Pull with rebase failed/u)
+					.click(HtmlLocator.role("button", { name: "Dismiss" }))
+					.expectNone();
+
 				// Verify Pull with merge and Cancel closing dialog.
 				scene
 					.click(pullBtn)
@@ -2401,7 +2462,7 @@ describe("RepositoryShell Scene", () => {
 					.expectNone()
 					.childEmit(
 						PullStrategyDialog,
-						"pull-strategy-repo-1-main-1-2",
+						dialogKey,
 						PullStrategyDialogEvents.Closed(),
 					)
 					.expectNone();
@@ -2413,11 +2474,11 @@ describe("RepositoryShell Scene", () => {
 					.expectNone()
 					.childEmit(
 						PullStrategyDialog,
-						"pull-strategy-repo-1-main-1-2",
+						dialogKey,
 						PullStrategyDialogEvents.SelectedStrategy({
 							strategy: "merge",
-							branch: "main",
-							upstream: "origin/main",
+							branchIdentity: "6d61696e",
+							upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
 						}),
 					)
 					.expectExact(PullCurrentBranch)
