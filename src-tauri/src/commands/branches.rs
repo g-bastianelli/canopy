@@ -8,6 +8,9 @@ use crate::git::branches::{
 };
 use crate::git::checkout::{self, CheckoutBranchResult, CheckoutTarget, StashAndSwitchResult};
 use crate::git::error::CommandError;
+use crate::git::remote_branches::{
+    self, DeleteRemoteBranchResult, RemoteBranchDeleteExpectation, RemoteBranchDeletePlan,
+};
 use crate::git::runner::ProcessRunner;
 use crate::repositories::events::{RepositoryEventSink, TauriEventSink};
 use crate::repositories::registry::{RepositoryId, RepositoryRegistry};
@@ -109,6 +112,56 @@ pub(crate) async fn stash_and_switch_inner(
     repositories
         .run_mutating_operation(repository_id, operation, events, move |repo_path| {
             checkout::stash_and_switch(&runner, &repo_path, &target)
+        })
+        .await
+}
+
+pub(crate) async fn inspect_remote_branch_delete_inner(
+    runner: &Arc<ProcessRunner>,
+    repositories: &Arc<RepositoryRegistry>,
+    repository_id: &RepositoryId,
+    remote: String,
+    branch: String,
+) -> Result<RemoteBranchDeletePlan, CommandError> {
+    let runner = Arc::clone(runner);
+    repositories
+        .run_read_operation(repository_id, move |repo_path| {
+            remote_branches::inspect_remote_branch_delete(&runner, &repo_path, &remote, &branch)
+        })
+        .await
+}
+
+pub(crate) struct DeleteRemoteBranchArgs {
+    pub(crate) remote: String,
+    pub(crate) branch: String,
+    pub(crate) expected_remote_branch: String,
+    pub(crate) expected_tip_hash: String,
+    pub(crate) expected_unreachable_commit_count: u32,
+}
+
+pub(crate) async fn delete_remote_branch_inner(
+    runner: &Arc<ProcessRunner>,
+    repositories: &Arc<RepositoryRegistry>,
+    repository_id: &RepositoryId,
+    args: DeleteRemoteBranchArgs,
+    events: &Arc<dyn RepositoryEventSink>,
+) -> Result<DeleteRemoteBranchResult, CommandError> {
+    let runner = Arc::clone(runner);
+    let operation = format!("delete remote branch {}/{}", args.remote, args.branch);
+    let expected = RemoteBranchDeleteExpectation {
+        remote_branch: args.expected_remote_branch,
+        tip_hash: args.expected_tip_hash,
+        unreachable_commit_count: args.expected_unreachable_commit_count,
+    };
+    repositories
+        .run_mutating_operation(repository_id, operation, events, move |repo_path| {
+            remote_branches::delete_remote_branch(
+                &runner,
+                &repo_path,
+                &args.remote,
+                &args.branch,
+                &expected,
+            )
         })
         .await
 }
@@ -229,6 +282,61 @@ pub(crate) async fn stash_and_switch(
     .await
 }
 
+/// Inspects a remote branch for default-branch refusal and unreachable commit
+/// count before confirmation (AC-104, AC-106).
+#[tauri::command]
+pub(crate) async fn inspect_remote_branch_delete(
+    repository_id: RepositoryId,
+    remote: String,
+    branch: String,
+    state: State<'_, BackendState>,
+) -> Result<RemoteBranchDeletePlan, CommandError> {
+    let runner = state.runner().await?;
+    inspect_remote_branch_delete_inner(
+        &runner,
+        state.repositories(),
+        &repository_id,
+        remote,
+        branch,
+    )
+    .await
+}
+
+/// Deletes a remote branch after confirmation via the per-repository
+/// mutating-operation entry point (AC-105, AC-106, AC-071).
+#[tauri::command]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri command arguments mirror the flat IPC invocation fields"
+)]
+pub(crate) async fn delete_remote_branch(
+    repository_id: RepositoryId,
+    remote: String,
+    branch: String,
+    expected_remote_branch: String,
+    expected_tip_hash: String,
+    expected_unreachable_commit_count: u32,
+    app_handle: AppHandle,
+    state: State<'_, BackendState>,
+) -> Result<DeleteRemoteBranchResult, CommandError> {
+    let runner = state.runner().await?;
+    let events: Arc<dyn RepositoryEventSink> = Arc::new(TauriEventSink::new(app_handle));
+    delete_remote_branch_inner(
+        &runner,
+        state.repositories(),
+        &repository_id,
+        DeleteRemoteBranchArgs {
+            remote,
+            branch,
+            expected_remote_branch,
+            expected_tip_hash,
+            expected_unreachable_commit_count,
+        },
+        &events,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,7 +347,7 @@ mod tests {
     use crate::shell_env::{ExecutableKind, ShellEnv};
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::{Mutex, PoisonError};
     use std::time::{Duration, Instant};
     use tempfile::TempDir;
@@ -632,6 +740,157 @@ exit 0
             );
             assert!(!repositories.is_operation_locked(&session.id));
             assert_ordered_checkout_op_events(&test_sink.snapshot(), &session.id);
+        });
+    }
+
+    fn setup_blocking_repo_with_remote(
+        runner: &ProcessRunner,
+        temp: &TempDir,
+    ) -> (PathBuf, String, PathBuf, PathBuf) {
+        let bare_dir = temp.path().join("remote.git");
+        fs::create_dir_all(&bare_dir).expect("create bare dir");
+        runner
+            .run_git(
+                &bare_dir,
+                GitRunMode::Mutation,
+                ["init", "--bare", "-b", "main"],
+            )
+            .expect("bare init");
+
+        let (repo_dir, head_commit, started_marker, release_marker) =
+            setup_blocking_repo(runner, temp);
+        let bare_arg = bare_dir.to_string_lossy().into_owned();
+        runner
+            .run_git(
+                &repo_dir,
+                GitRunMode::Mutation,
+                ["remote", "add", "origin", &bare_arg],
+            )
+            .expect("add remote");
+        runner
+            .run_git(
+                &repo_dir,
+                GitRunMode::Mutation,
+                ["push", "-u", "origin", "main"],
+            )
+            .expect("push main");
+        runner
+            .run_git(
+                &repo_dir,
+                GitRunMode::Mutation,
+                ["push", "origin", "to-delete"],
+            )
+            .expect("push to-delete");
+        (repo_dir, head_commit, started_marker, release_marker)
+    }
+
+    fn assert_ordered_remote_delete_op_events(events: &[RecordedOpEvent], repo_id: &RepositoryId) {
+        assert_eq!(
+            events,
+            [
+                RecordedOpEvent::Started(repo_id.clone(), "create branch feat/hooked".to_owned()),
+                RecordedOpEvent::Finished(
+                    repo_id.clone(),
+                    "create branch feat/hooked".to_owned(),
+                    true,
+                ),
+                RecordedOpEvent::Started(
+                    repo_id.clone(),
+                    "delete remote branch origin/to-delete".to_owned(),
+                ),
+                RecordedOpEvent::Finished(
+                    repo_id.clone(),
+                    "delete remote branch origin/to-delete".to_owned(),
+                    true,
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn slow_post_checkout_hook_serializes_delete_remote_branch_under_operation_lock() {
+        tauri::async_runtime::block_on(async {
+            let runner = real_git_runner();
+            let repositories = Arc::new(RepositoryRegistry::new());
+            let temp = TempDir::new().expect("temp dir");
+            let (repo_dir, head_commit, started_marker, release_marker) =
+                setup_blocking_repo_with_remote(&runner, &temp);
+
+            let session = repositories
+                .open(&runner, repo_dir)
+                .await
+                .expect("open repo");
+            let test_sink = Arc::new(TestEventSink::default());
+            let sink: Arc<dyn RepositoryEventSink> = test_sink.clone();
+
+            let (cr, crep, csink, cid, ctip) = (
+                Arc::clone(&runner),
+                Arc::clone(&repositories),
+                Arc::clone(&sink),
+                session.id.clone(),
+                head_commit.clone(),
+            );
+            let create_handle = tauri::async_runtime::spawn(async move {
+                create_branch_inner(&cr, &crep, &cid, "feat/hooked".to_owned(), ctip, &csink).await
+            });
+            wait_for_marker(&started_marker);
+
+            assert!(repositories.is_operation_locked(&session.id));
+
+            let (dr, drep, dsink, did) = (
+                Arc::clone(&runner),
+                Arc::clone(&repositories),
+                Arc::clone(&sink),
+                session.id.clone(),
+            );
+            let delete_handle = tauri::async_runtime::spawn(async move {
+                delete_remote_branch_inner(
+                    &dr,
+                    &drep,
+                    &did,
+                    DeleteRemoteBranchArgs {
+                        remote: "origin".to_owned(),
+                        branch: "to-delete".to_owned(),
+                        expected_remote_branch: "to-delete".to_owned(),
+                        expected_tip_hash: head_commit,
+                        expected_unreachable_commit_count: 0,
+                    },
+                    &dsink,
+                )
+                .await
+            });
+
+            // Concurrent read inspection stays unblocked while the mutation lock is held.
+            let plan = inspect_remote_branch_delete_inner(
+                &runner,
+                &repositories,
+                &session.id,
+                "origin".to_owned(),
+                "to-delete".to_owned(),
+            )
+            .await
+            .expect("concurrent remote inspect succeeds");
+            assert!(matches!(plan, RemoteBranchDeletePlan::Confirm { .. }));
+
+            fs::write(&release_marker, b"go").expect("write release marker");
+            let created = create_handle
+                .await
+                .expect("join create")
+                .expect("create succeeds");
+            assert!(matches!(created, CreateBranchResult::Created { .. }));
+            let deleted = delete_handle
+                .await
+                .expect("join remote delete")
+                .expect("remote delete succeeds");
+            assert_eq!(
+                deleted,
+                DeleteRemoteBranchResult::Deleted {
+                    remote: "origin".to_owned(),
+                    branch: "to-delete".to_owned(),
+                }
+            );
+            assert!(!repositories.is_operation_locked(&session.id));
+            assert_ordered_remote_delete_op_events(&test_sink.snapshot(), &session.id);
         });
     }
 }

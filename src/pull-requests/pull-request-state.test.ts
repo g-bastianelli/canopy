@@ -19,6 +19,7 @@ import {
 	PullRequestStateKey,
 	PullRequestStateMessage,
 	PullRequestStateProvider,
+	readOpenOrDraftPullRequestForRemoteBranch,
 	readPullRequestForBranch,
 	readRepositoryPullRequestState,
 	resolveBadgeForBranchLabel,
@@ -478,4 +479,131 @@ describe("PullRequestStateProvider Story", () => {
 					.toHaveText("none");
 			}).pipe(Effect.provide(TestHost.layer())),
 	);
+});
+
+describe("readOpenOrDraftPullRequestForRemoteBranch", () => {
+	it("returns open and draft PRs for the matching remote only (AC-104)", () => {
+		const baseReady: PullRequestLookupResult = {
+			status: "ready",
+			remoteName: "origin",
+			owner: "g-bastianelli",
+			repo: "canopy",
+			byBranch: {
+				"feat/open": {
+					number: 10,
+					state: "open",
+					headRefOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+					updatedAt: "2026-12-10T10:00:00Z",
+					url: "https://github.com/g-bastianelli/canopy/pull/10",
+				},
+				"feat/draft": {
+					number: 11,
+					state: "draft",
+					headRefOid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+					updatedAt: "2026-12-10T10:00:00Z",
+					url: "https://github.com/g-bastianelli/canopy/pull/11",
+				},
+				"feat/merged": {
+					number: 12,
+					state: "merged",
+					headRefOid: "cccccccccccccccccccccccccccccccccccccccc",
+					updatedAt: "2026-12-10T10:00:00Z",
+					url: "https://github.com/g-bastianelli/canopy/pull/12",
+				},
+				"feat/closed": {
+					number: 13,
+					state: "closed",
+					headRefOid: "dddddddddddddddddddddddddddddddddddddddd",
+					updatedAt: "2026-12-10T10:00:00Z",
+					url: "https://github.com/g-bastianelli/canopy/pull/13",
+				},
+			},
+			badgesByRef: {},
+		};
+		const state = {
+			byRepository: {
+				"repo-1": {
+					result: baseReady,
+					requestedRevision: 1,
+					appliedRevision: 1,
+				},
+				"repo-unavail": {
+					result: {
+						status: "unavailable" as const,
+						reason: "ghMissing" as const,
+						message: "missing",
+						fixCommand: "gh auth login",
+						details: null,
+					},
+					requestedRevision: 1,
+					appliedRevision: 1,
+				},
+			},
+		};
+
+		expect(
+			readOpenOrDraftPullRequestForRemoteBranch(
+				state,
+				"repo-1",
+				"origin",
+				"feat/open",
+			)?.number,
+		).toBe(10);
+		expect(
+			readOpenOrDraftPullRequestForRemoteBranch(
+				state,
+				"repo-1",
+				"origin",
+				"feat/draft",
+			)?.number,
+		).toBe(11);
+		expect(
+			readOpenOrDraftPullRequestForRemoteBranch(
+				state,
+				"repo-1",
+				"origin",
+				"feat/merged",
+			),
+		).toBeNull();
+		expect(
+			readOpenOrDraftPullRequestForRemoteBranch(
+				state,
+				"repo-1",
+				"origin",
+				"feat/closed",
+			),
+		).toBeNull();
+		expect(
+			readOpenOrDraftPullRequestForRemoteBranch(
+				state,
+				"repo-1",
+				"upstream",
+				"feat/open",
+			),
+		).toBeNull();
+		expect(
+			readOpenOrDraftPullRequestForRemoteBranch(
+				state,
+				"repo-1",
+				"origin",
+				"constructor",
+			),
+		).toBeNull();
+		expect(
+			readOpenOrDraftPullRequestForRemoteBranch(
+				state,
+				"repo-unavail",
+				"origin",
+				"feat/open",
+			),
+		).toBeNull();
+		expect(
+			readOpenOrDraftPullRequestForRemoteBranch(
+				state,
+				"repo-missing",
+				"origin",
+				"feat/open",
+			),
+		).toBeNull();
+	});
 });

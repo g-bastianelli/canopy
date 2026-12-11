@@ -16,6 +16,7 @@ export const checkoutUpdateHandlers = {
 			readonly branch: string;
 			readonly displayName: string;
 			readonly hasLocalBranch: boolean;
+			readonly isDefault: boolean;
 			readonly isLossyName: boolean;
 			readonly commitHash: string;
 			readonly commitSubject: string;

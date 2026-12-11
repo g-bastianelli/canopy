@@ -32,6 +32,7 @@ export function openRemoteBranchMenuTransition(
 		readonly branch: string;
 		readonly displayName: string;
 		readonly hasLocalBranch: boolean;
+		readonly isDefault: boolean;
 		readonly isLossyName: boolean;
 		readonly commitHash: string;
 		readonly commitSubject: string;
@@ -44,6 +45,7 @@ export function openRemoteBranchMenuTransition(
 		branch: args.branch,
 		displayName: args.displayName,
 		hasLocalBranch: args.hasLocalBranch,
+		isDefault: args.isDefault,
 		isLossyName: args.isLossyName,
 		commitHash: args.commitHash,
 		commitSubject: args.commitSubject,

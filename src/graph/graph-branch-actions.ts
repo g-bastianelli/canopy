@@ -3,18 +3,15 @@ import { HtmlSubscription } from "effect/ui/html";
 import {
 	BranchContextMenuTarget,
 	focusBranchContextMenuCommand,
+	type RemoteBranchMenuEntry,
 } from "../branches";
 import {
 	type OperationStateValue,
 	readCompletedOperationRevision,
 	readOperationGate,
 } from "../components";
-import type {
-	CommandError,
-	CreateBranchResult,
-	DeleteLocalBranchResult,
-} from "../ipc/bindings";
-import { CreateBranch, DeleteLocalBranch } from "./graph-branch-commands";
+import type { CommandError, CreateBranchResult } from "../ipc/bindings";
+import { CreateBranch } from "./graph-branch-commands";
 import {
 	BranchContextMenuOpener,
 	BranchDialogState,
@@ -25,10 +22,6 @@ import { transitionRequestedReload } from "./graph-view-transitions";
 
 function assertNeverCreateResult(value: never): never {
 	throw new Error(`Unexpected create branch result: ${JSON.stringify(value)}`);
-}
-
-function assertNeverDeleteResult(value: never): never {
-	throw new Error(`Unexpected delete branch result: ${JSON.stringify(value)}`);
 }
 
 export function reloadOnCompletedOperation(
@@ -113,6 +106,7 @@ export function openBranchMenuTransition(
 		readonly branchName: string;
 		readonly isCurrentHead: boolean;
 		readonly isLossyName: boolean;
+		readonly remoteBranches: ReadonlyArray<RemoteBranchMenuEntry>;
 		readonly commitHash: string;
 		readonly commitSubject: string;
 		readonly x: number;
@@ -123,6 +117,7 @@ export function openBranchMenuTransition(
 		branchName: args.branchName,
 		isCurrentHead: args.isCurrentHead,
 		isLossyName: args.isLossyName,
+		remoteBranches: args.remoteBranches,
 		commitHash: args.commitHash,
 		commitSubject: args.commitSubject,
 	});
@@ -161,27 +156,6 @@ export function requestCreateBranchPatch(
 			commitSubject: args.commitSubject,
 			initialName: "",
 			initialError: null,
-		}),
-	};
-}
-
-export function requestDeleteBranchPatch(
-	model: GraphViewModel,
-	operations: OperationStateValue,
-	repositoryId: string,
-	args: { readonly branchName: string; readonly isLossyName: boolean },
-) {
-	if (readOperationGate(operations, repositoryId).busy || args.isLossyName) {
-		return { contextMenu: null };
-	}
-	return {
-		contextMenu: null,
-		branchError: null,
-		branchDialogRevision: model.branchDialogRevision + 1,
-		branchDialog: BranchDialogState.DeleteBranch({
-			branchName: args.branchName,
-			initialPlan: null,
-			confirmationChanged: false,
 		}),
 	};
 }
@@ -226,6 +200,7 @@ function extractCreateBranchSubject(dialog: BranchDialogState | null): string {
 	return BranchDialogState.match(dialog, {
 		CreateBranch: ({ commitSubject }) => commitSubject,
 		DeleteBranch: () => "",
+		DeleteRemoteBranch: () => "",
 		CheckoutBlocked: () => "",
 	});
 }
@@ -244,26 +219,6 @@ export function planConfirmedCreateBranch(
 		branchName: args.branchName,
 		commitHash: args.commitHash,
 		commitSubject: extractCreateBranchSubject(dialog),
-	});
-}
-
-export function planConfirmedDeleteBranch(
-	repositoryId: string,
-	operations: OperationStateValue,
-	args: {
-		readonly branchName: string;
-		readonly expectedTipHash: string;
-		readonly expectedUnreachableCommitCount: number;
-	},
-) {
-	if (readOperationGate(operations, repositoryId).busy) {
-		return null;
-	}
-	return DeleteLocalBranch.make({
-		repositoryId,
-		branchName: args.branchName,
-		expectedTipHash: args.expectedTipHash,
-		expectedUnreachableCommitCount: args.expectedUnreachableCommitCount,
 	});
 }
 
@@ -298,67 +253,6 @@ export function applyCreateBranchResult(
 		}
 		default: {
 			return assertNeverCreateResult(result);
-		}
-	}
-}
-
-export function applyDeleteLocalBranchResult(
-	model: GraphViewModel,
-	result: DeleteLocalBranchResult,
-) {
-	switch (result.kind) {
-		case "deleted": {
-			const next = transitionRequestedReload(model);
-			return result.configCleanupError === null
-				? next
-				: {
-						model: {
-							...next.model,
-							branchError: {
-								action: "Delete branch",
-								error: result.configCleanupError,
-								note: null,
-							},
-						},
-						action: next.action,
-					};
-		}
-		case "confirmationChanged": {
-			return {
-				model: {
-					...model,
-					branchDialog: BranchDialogState.DeleteBranch({
-						branchName: result.branch,
-						initialPlan: {
-							kind: "confirm",
-							branch: result.branch,
-							tipHash: result.tipHash,
-							unreachableCommitCount: result.unreachableCommitCount,
-						},
-						confirmationChanged: true,
-					}),
-					branchDialogRevision: model.branchDialogRevision + 1,
-				},
-				action: null,
-			};
-		}
-		case "refusedCurrentBranch":
-		case "refusedCheckedOutInWorktree": {
-			return {
-				model: {
-					...model,
-					branchDialog: BranchDialogState.DeleteBranch({
-						branchName: result.branch,
-						initialPlan: result,
-						confirmationChanged: false,
-					}),
-					branchDialogRevision: model.branchDialogRevision + 1,
-				},
-				action: null,
-			};
-		}
-		default: {
-			return assertNeverDeleteResult(result);
 		}
 	}
 }

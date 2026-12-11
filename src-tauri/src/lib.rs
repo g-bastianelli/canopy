@@ -125,6 +125,8 @@ pub fn run() {
             commands::branches::create_branch,
             commands::branches::inspect_local_branch_delete,
             commands::branches::delete_local_branch,
+            commands::branches::inspect_remote_branch_delete,
+            commands::branches::delete_remote_branch,
             commands::branches::checkout_branch,
             commands::branches::stash_and_switch,
             commands::commit::get_amend_context,

@@ -1,5 +1,6 @@
 import { View } from "effect/ui";
 import { type Html, HtmlKeyboard } from "effect/ui/html";
+import type { RemoteBranchMenuEntry } from "../branches";
 import { branchContextMenuPillOpenerRef } from "./graph-branch-state";
 import { cloudIcon } from "./graph-ref-icons";
 import { GraphViewMessage } from "./graph-view-model";
@@ -86,6 +87,7 @@ export function renderBranchPillWithMenu(
 		readonly labelName: string;
 		readonly isLossyName: boolean;
 		readonly hasRemote: boolean;
+		readonly remoteBranches: ReadonlyArray<RemoteBranchMenuEntry>;
 		readonly isMergedPr?: boolean;
 		readonly title: string;
 	},
@@ -134,6 +136,7 @@ export function renderBranchPillWithMenu(
 		branchName: options.labelName,
 		isCurrentHead: options.isCurrentHead,
 		isLossyName: options.isLossyName,
+		remoteBranches: options.remoteBranches,
 		commitHash: commitContext.commitHash,
 		commitSubject: commitContext.commitSubject,
 		x: 24,
@@ -147,6 +150,7 @@ export function renderBranchPillWithMenu(
 					branchName: options.labelName,
 					isCurrentHead: options.isCurrentHead,
 					isLossyName: options.isLossyName,
+					remoteBranches: options.remoteBranches,
 					commitHash: commitContext.commitHash,
 					commitSubject: commitContext.commitSubject,
 					x,
@@ -195,6 +199,7 @@ export function renderRemoteBranchPillWithMenu(
 		branch,
 		displayName: label.name,
 		hasLocalBranch: label.hasLocalBranch,
+		isDefault: label.remoteBranch.isDefault,
 		isLossyName,
 		commitHash: commitContext.commitHash,
 		commitSubject: commitContext.commitSubject,
@@ -221,6 +226,7 @@ export function renderRemoteBranchPillWithMenu(
 					branch,
 					displayName: label.name,
 					hasLocalBranch: label.hasLocalBranch,
+					isDefault: label.remoteBranch.isDefault,
 					isLossyName,
 					commitHash: commitContext.commitHash,
 					commitSubject: commitContext.commitSubject,

@@ -10,6 +10,8 @@ import {
 	CreateBranchDialogEvents,
 	DeleteBranchDialog,
 	DeleteBranchDialogEvents,
+	DeleteRemoteBranchDialog,
+	DeleteRemoteBranchDialogEvents,
 } from "../branches";
 import { CommitDetailEvents, CommitDetailPanel } from "../commit-detail";
 import { ConflictView, ConflictViewEvents } from "../conflicts";
@@ -56,6 +58,7 @@ import {
 	CheckoutBranch,
 	CreateBranch,
 	DeleteLocalBranch,
+	DeleteRemoteBranch,
 	GraphViewEvents,
 	GraphViewNoDeps,
 	LoadGraphSnapshot,
@@ -5505,6 +5508,519 @@ describe("GraphView HtmlScene", () => {
 					.toBeAbsent()
 					.expect(Locator.attr("data-branch-name", "main"))
 					.toExist();
+			}),
+	);
+
+	it.effect(
+		"deletes remote branches from shared and remote-only labels, refuses default branches, gates while busy, and surfaces errors without fetch or retry (AC-104, AC-105, AC-106, AC-071, AC-093)",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(3, 0);
+				const mainCommit = commits[0]!;
+				const sharedCommit = commits[1]!;
+				const remoteOnlyCommit = commits[2]!;
+				const initialSnapshot: GraphSnapshot = {
+					...makeSnapshot(commits),
+					refs: {
+						head: {
+							kind: "branch",
+							name: "main",
+							refName: "refs/heads/main",
+							commit: mainCommit.hash,
+							isLossyName: false,
+						},
+						localBranches: [
+							{
+								name: "main",
+								refName: "refs/heads/main",
+								target: mainCommit.hash,
+								upstream: {
+									refName: "refs/remotes/origin/main",
+									shortName: "origin/main",
+									remoteName: "origin",
+									remoteRef: "refs/heads/main",
+								},
+								isLossyName: false,
+							},
+							{
+								name: "feat/shared",
+								refName: "refs/heads/feat/shared",
+								target: sharedCommit.hash,
+								upstream: {
+									refName: "refs/remotes/origin/feat/shared",
+									shortName: "origin/feat/shared",
+									remoteName: "origin",
+									remoteRef: "refs/heads/feat/shared",
+								},
+								isLossyName: false,
+							},
+						],
+						remoteBranches: [
+							{
+								name: "origin/main",
+								refName: "refs/remotes/origin/main",
+								remote: "origin",
+								branch: "main",
+								target: mainCommit.hash,
+								isDefault: true,
+								isLossyName: false,
+							},
+							{
+								name: "origin/feat/shared",
+								refName: "refs/remotes/origin/feat/shared",
+								remote: "origin",
+								branch: "feat/shared",
+								target: sharedCommit.hash,
+								isDefault: false,
+								isLossyName: false,
+							},
+							{
+								name: "origin/feat/remote",
+								refName: "refs/remotes/origin/feat/remote",
+								remote: "origin",
+								branch: "feat/remote",
+								target: remoteOnlyCommit.hash,
+								isDefault: false,
+								isLossyName: false,
+							},
+							{
+								name: "upstream/main",
+								refName: "refs/remotes/upstream/main",
+								remote: "upstream",
+								branch: "main",
+								target: remoteOnlyCommit.hash,
+								isDefault: true,
+								isLossyName: false,
+							},
+						],
+						tags: [],
+					},
+				};
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-remote-del",
+					repositoryName: "canopy",
+				});
+
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-remote-del",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: initialSnapshot,
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					// 1. Default branch `origin/main` shared with `main` is not offered for deletion and states why (AC-106).
+					.fire(Locator.attr("data-branch-name", "main"), "contextmenu", {
+						x: 40,
+						y: 40,
+					})
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(HtmlLocator.role("menuitem", { name: "Delete main" }))
+					.toExist()
+					.expect(HtmlLocator.role("menuitem", { name: "Delete origin/main" }))
+					.toBeAbsent()
+					.expect(
+						Locator.attr(
+							"data-branch-action",
+							"delete-remote-branch-refused-default",
+						),
+					)
+					.toHaveText(
+						"origin/main is the default branch of origin and cannot be deleted.",
+					)
+					// 2. Shared label `feat/shared` offers both `Delete feat/shared` and `Delete origin/feat/shared`;
+					//    busy operation in this tab disables remote delete (AC-071).
+					.fire(
+						Locator.attr("data-branch-name", "feat/shared"),
+						"contextmenu",
+						{ x: 40, y: 70 },
+					)
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(HtmlLocator.role("menuitem", { name: "Delete feat/shared" }))
+					.toBeDisabled(false)
+					.expect(
+						HtmlLocator.role("menuitem", {
+							name: "Delete origin/feat/shared",
+						}),
+					)
+					.toBeDisabled(false)
+					.shared(OperationStateKey, {
+						runningByRepository: { "repo-remote-del": "commit" },
+					})
+					.expect(
+						HtmlLocator.role("menuitem", {
+							name: "Delete origin/feat/shared",
+						}),
+					)
+					.toBeDisabled(true)
+					.shared(OperationStateKey, {
+						runningByRepository: { "repo-other": "commit" },
+					})
+					.expect(
+						HtmlLocator.role("menuitem", {
+							name: "Delete origin/feat/shared",
+						}),
+					)
+					.toBeDisabled(false)
+					.shared(OperationStateKey, { runningByRepository: {} })
+					// Keyboard navigation reaches Delete origin/feat/shared from Delete feat/shared.
+					.keydown(
+						HtmlLocator.role("menuitem", { name: "Delete feat/shared" }),
+						"ArrowDown",
+					)
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.keydown(
+						HtmlLocator.role("menuitem", {
+							name: "Delete origin/feat/shared",
+						}),
+						"ArrowUp",
+					)
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					// 3. Confirming `Delete origin/feat/shared` deletes the remote branch and removes the remote mark on reload while keeping local `feat/shared` (AC-105).
+					.click(
+						HtmlLocator.role("menuitem", {
+							name: "Delete origin/feat/shared",
+						}),
+					)
+					.expectNone()
+					.childEmit(
+						DeleteRemoteBranchDialog,
+						"branch-dialog-1",
+						DeleteRemoteBranchDialogEvents.Confirmed({
+							remote: "origin",
+							branch: "feat/shared",
+							expectedRemoteBranch: "feat/shared",
+							expectedTipHash: sharedCommit.hash,
+							expectedUnreachableCommitCount: 0,
+						}),
+					)
+					.expectExact(
+						DeleteRemoteBranch.make({
+							repositoryId: "repo-remote-del",
+							remote: "origin",
+							branch: "feat/shared",
+							expectedRemoteBranch: "feat/shared",
+							expectedTipHash: sharedCommit.hash,
+							expectedUnreachableCommitCount: 0,
+						}),
+					)
+					.resolve(
+						DeleteRemoteBranch,
+						GraphViewMessage.SucceededDeleteRemoteBranch({
+							result: {
+								kind: "deleted",
+								remote: "origin",
+								branch: "feat/shared",
+							},
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-remote-del",
+							pageCount: 1,
+							generation: 2,
+						}),
+					);
+
+				const afterSharedDeleteSnapshot: GraphSnapshot = {
+					...initialSnapshot,
+					refs: {
+						...initialSnapshot.refs,
+						remoteBranches: initialSnapshot.refs.remoteBranches.filter(
+							(rb) => rb.refName !== "refs/remotes/origin/feat/shared",
+						),
+					},
+				};
+				scene
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: afterSharedDeleteSnapshot,
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 2,
+						}),
+					)
+					.expect(Locator.attr("data-branch-name", "feat/shared"))
+					.toExist()
+					.expect(
+						Locator.and(
+							Locator.attr("data-branch-name", "feat/shared"),
+							Locator.attr("data-has-remote", "true"),
+						),
+					)
+					.toBeAbsent()
+					// 4. Remote-only branch menu: failure surfaces git output + command without fetch/Pull/Force push/retry (AC-093);
+					//    stale confirmation reopens dialog; confirmed delete removes remote-only label.
+					.fire(
+						Locator.attr("data-remote-branch", "origin/feat/remote"),
+						"contextmenu",
+						{ x: 40, y: 100 },
+					)
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.click(
+						HtmlLocator.role("menuitem", {
+							name: "Delete origin/feat/remote",
+						}),
+					)
+					.expectNone()
+					.childEmit(
+						DeleteRemoteBranchDialog,
+						"branch-dialog-2",
+						DeleteRemoteBranchDialogEvents.Confirmed({
+							remote: "origin",
+							branch: "feat/remote",
+							expectedRemoteBranch: "feat/remote",
+							expectedTipHash: remoteOnlyCommit.hash,
+							expectedUnreachableCommitCount: 1,
+						}),
+					)
+					.expectExact(
+						DeleteRemoteBranch.make({
+							repositoryId: "repo-remote-del",
+							remote: "origin",
+							branch: "feat/remote",
+							expectedRemoteBranch: "feat/remote",
+							expectedTipHash: remoteOnlyCommit.hash,
+							expectedUnreachableCommitCount: 1,
+						}),
+					)
+					.resolve(
+						DeleteRemoteBranch,
+						GraphViewMessage.FailedDeleteRemoteBranch({
+							error: {
+								message: "remote: deletion refused",
+								output: "remote: deletion refused by hook",
+								command: "git push --delete -- origin refs/heads/feat/remote",
+								exitCode: 1,
+								failureClass: { kind: "Other" },
+							},
+						}),
+					)
+					.expectNone()
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/remote: deletion refused by hook/u)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/git push --delete -- origin refs\/heads\/feat\/remote/u)
+					.expect(HtmlLocator.role("button", { name: "Pull" }))
+					.toBeAbsent()
+					.expect(HtmlLocator.role("button", { name: "Force push with lease" }))
+					.toBeAbsent()
+					.click(HtmlLocator.role("button", { name: "Dismiss" }))
+					.expect(HtmlLocator.role("alert"))
+					.toBeAbsent();
+
+				// ConfirmationChanged reopens DeleteRemoteBranchDialog; subsequent confirm removes remote-only label.
+				scene
+					.fire(
+						Locator.attr("data-remote-branch", "origin/feat/remote"),
+						"contextmenu",
+						{ x: 40, y: 100 },
+					)
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.click(
+						HtmlLocator.role("menuitem", {
+							name: "Delete origin/feat/remote",
+						}),
+					)
+					.expectNone()
+					.childEmit(
+						DeleteRemoteBranchDialog,
+						"branch-dialog-3",
+						DeleteRemoteBranchDialogEvents.Confirmed({
+							remote: "origin",
+							branch: "feat/remote",
+							expectedRemoteBranch: "feat/remote",
+							expectedTipHash: remoteOnlyCommit.hash,
+							expectedUnreachableCommitCount: 1,
+						}),
+					)
+					.expectExact(DeleteRemoteBranch)
+					.resolve(
+						DeleteRemoteBranch,
+						GraphViewMessage.SucceededDeleteRemoteBranch({
+							result: {
+								kind: "confirmationChanged",
+								remote: "origin",
+								branch: "feat/remote",
+								remoteBranch: "feat/remote",
+								tipHash: remoteOnlyCommit.hash,
+								unreachableCommitCount: 2,
+							},
+						}),
+					)
+					.expectNone()
+					.childEmit(
+						DeleteRemoteBranchDialog,
+						"branch-dialog-4",
+						DeleteRemoteBranchDialogEvents.Confirmed({
+							remote: "origin",
+							branch: "feat/remote",
+							expectedRemoteBranch: "feat/remote",
+							expectedTipHash: remoteOnlyCommit.hash,
+							expectedUnreachableCommitCount: 2,
+						}),
+					)
+					.expectExact(
+						DeleteRemoteBranch.make({
+							repositoryId: "repo-remote-del",
+							remote: "origin",
+							branch: "feat/remote",
+							expectedRemoteBranch: "feat/remote",
+							expectedTipHash: remoteOnlyCommit.hash,
+							expectedUnreachableCommitCount: 2,
+						}),
+					)
+					.resolve(
+						DeleteRemoteBranch,
+						GraphViewMessage.SucceededDeleteRemoteBranch({
+							result: {
+								kind: "deleted",
+								remote: "origin",
+								branch: "feat/remote",
+							},
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-remote-del",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: {
+								...afterSharedDeleteSnapshot,
+								refs: {
+									...afterSharedDeleteSnapshot.refs,
+									remoteBranches:
+										afterSharedDeleteSnapshot.refs.remoteBranches.filter(
+											(rb) => rb.refName !== "refs/remotes/origin/feat/remote",
+										),
+								},
+							},
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 3,
+						}),
+					)
+					.expect(Locator.attr("data-remote-branch", "origin/feat/remote"))
+					.toBeAbsent()
+					// 5. Remote-only default branch (`upstream/main` now primary) refuses deletion in menu (AC-106).
+					.fire(
+						Locator.attr("data-remote-branch", "upstream/main"),
+						"contextmenu",
+						{ x: 40, y: 120 },
+					)
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(
+						HtmlLocator.role("menuitem", { name: "Delete upstream/main" }),
+					)
+					.toBeAbsent()
+					.expect(
+						Locator.attr(
+							"data-branch-action",
+							"delete-remote-branch-refused-default",
+						),
+					)
+					.toHaveText(
+						"upstream/main is the default branch of upstream and cannot be deleted.",
+					)
+					.fireDocument("keydown", { key: "Escape" })
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true });
+
+				// 6. Backend refusedDefaultBranch reopens DeleteRemoteBranchDialog with refusal state (AC-106).
+				const story = yield* Story.make(GraphViewNoDeps, {
+					repositoryId: "repo-remote-story",
+					repositoryName: "canopy",
+				});
+				story
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
+					.expectExact(LoadGraphSnapshot)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: initialSnapshot,
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.send(
+						GraphViewMessage.ConfirmedDeleteRemoteBranch({
+							remote: "upstream",
+							branch: "main",
+							expectedRemoteBranch: "main",
+							expectedTipHash: remoteOnlyCommit.hash,
+							expectedUnreachableCommitCount: 0,
+						}),
+					)
+					.expectExact(
+						DeleteRemoteBranch.make({
+							repositoryId: "repo-remote-story",
+							remote: "upstream",
+							branch: "main",
+							expectedRemoteBranch: "main",
+							expectedTipHash: remoteOnlyCommit.hash,
+							expectedUnreachableCommitCount: 0,
+						}),
+					)
+					.resolve(
+						DeleteRemoteBranch,
+						GraphViewMessage.SucceededDeleteRemoteBranch({
+							result: {
+								kind: "refusedDefaultBranch",
+								remote: "upstream",
+								branch: "main",
+							},
+						}),
+					)
+					.expectNone();
+
+				expect(story.model.branchDialog).toEqual({
+					_tag: "DeleteRemoteBranch",
+					remote: "upstream",
+					branch: "main",
+					initialPlan: {
+						kind: "refusedDefaultBranch",
+						remote: "upstream",
+						branch: "main",
+					},
+					confirmationChanged: false,
+				});
 			}),
 	);
 });

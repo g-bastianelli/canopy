@@ -22,6 +22,7 @@ import type {
 	CreateBranchResult,
 	CreateStashResult,
 	DeleteLocalBranchResult,
+	DeleteRemoteBranchResult,
 	DiffLineKind,
 	DiffLineRef,
 	DiscardEntryKind,
@@ -44,6 +45,7 @@ import type {
 	PullResult,
 	PullStrategy,
 	PullTarget,
+	RemoteBranchDeletePlan,
 	RepositoryClosedEvent,
 	RepositoryOperation,
 	RepositoryPullTarget,
@@ -351,6 +353,37 @@ function formatDeleteResult(result: DeleteLocalBranchResult): string {
 		}
 		case "refusedCheckedOutInWorktree": {
 			return `worktree:${result.branch}:${result.worktreeName}`;
+		}
+		default: {
+			return assertNever(result);
+		}
+	}
+}
+
+function formatRemoteDeletePlan(plan: RemoteBranchDeletePlan): string {
+	switch (plan.kind) {
+		case "confirm": {
+			return `confirm:${plan.remote}/${plan.branch}:${plan.remoteBranch}:${plan.tipHash}:${plan.unreachableCommitCount}`;
+		}
+		case "refusedDefaultBranch": {
+			return `default:${plan.remote}/${plan.branch}`;
+		}
+		default: {
+			return assertNever(plan);
+		}
+	}
+}
+
+function formatRemoteDeleteResult(result: DeleteRemoteBranchResult): string {
+	switch (result.kind) {
+		case "deleted": {
+			return `deleted:${result.remote}/${result.branch}`;
+		}
+		case "confirmationChanged": {
+			return `changed:${result.remote}/${result.branch}:${result.remoteBranch}:${result.tipHash}:${result.unreachableCommitCount}`;
+		}
+		case "refusedDefaultBranch": {
+			return `default:${result.remote}/${result.branch}`;
 		}
 		default: {
 			return assertNever(result);
@@ -1274,5 +1307,51 @@ describe("generated IPC bindings", () => {
 		expect(formatPullRequestLookupResult(ready)).toBe(
 			"ready:origin:g-bastianelli/canopy:1",
 		);
+	});
+
+	it("exposes remote branch deletion IPC contract types", () => {
+		const confirmPlan: RemoteBranchDeletePlan = {
+			kind: "confirm",
+			remote: "origin",
+			branch: "feat/remote",
+			remoteBranch: "feat/remote",
+			tipHash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			unreachableCommitCount: 2,
+		};
+		const refusedPlan: RemoteBranchDeletePlan = {
+			kind: "refusedDefaultBranch",
+			remote: "origin",
+			branch: "main",
+		};
+		const deletedResult: DeleteRemoteBranchResult = {
+			kind: "deleted",
+			remote: "origin",
+			branch: "feat/remote",
+		};
+		const changedResult: DeleteRemoteBranchResult = {
+			kind: "confirmationChanged",
+			remote: "origin",
+			branch: "feat/remote",
+			remoteBranch: "feat/remote",
+			tipHash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			unreachableCommitCount: 3,
+		};
+		const refusedResult: DeleteRemoteBranchResult = {
+			kind: "refusedDefaultBranch",
+			remote: "origin",
+			branch: "main",
+		};
+
+		expect(formatRemoteDeletePlan(confirmPlan)).toBe(
+			"confirm:origin/feat/remote:feat/remote:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:2",
+		);
+		expect(formatRemoteDeletePlan(refusedPlan)).toBe("default:origin/main");
+		expect(formatRemoteDeleteResult(deletedResult)).toBe(
+			"deleted:origin/feat/remote",
+		);
+		expect(formatRemoteDeleteResult(changedResult)).toBe(
+			"changed:origin/feat/remote:feat/remote:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:3",
+		);
+		expect(formatRemoteDeleteResult(refusedResult)).toBe("default:origin/main");
 	});
 });

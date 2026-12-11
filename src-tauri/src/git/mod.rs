@@ -12,6 +12,7 @@ pub mod history;
 pub(crate) mod patch;
 pub mod pull;
 pub mod refs;
+pub mod remote_branches;
 pub mod runner;
 pub(crate) mod staging;
 pub mod stashes;

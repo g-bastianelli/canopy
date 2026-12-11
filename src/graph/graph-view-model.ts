@@ -1,11 +1,14 @@
 import { Schema } from "effect";
 import { type Component, UiSchema } from "effect/ui";
 import {
+	BranchContextMenuFocusTarget,
 	BranchContextMenuState,
 	CheckoutBranchResultSchema,
 	CheckoutTargetSchema,
 	CreateBranchResultSchema,
 	DeleteLocalBranchResultSchema,
+	DeleteRemoteBranchResultSchema,
+	RemoteBranchMenuEntry,
 	StashAndSwitchResultSchema,
 } from "../branches";
 import type { OperationStateKey } from "../components";
@@ -25,7 +28,6 @@ import {
 } from "../working-copy";
 import { WorktreeActivation } from "../worktrees";
 import {
-	BranchContextMenuFocusTargetSchema,
 	BranchContextMenuOpener,
 	BranchDialogState,
 	BranchErrorSchema,
@@ -150,6 +152,7 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 		branchName: Schema.String,
 		isCurrentHead: Schema.Boolean,
 		isLossyName: Schema.Boolean,
+		remoteBranches: Schema.Array(RemoteBranchMenuEntry),
 		commitHash: Schema.String,
 		commitSubject: Schema.String,
 		x: Schema.Finite,
@@ -160,6 +163,7 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 		branch: Schema.String,
 		displayName: Schema.String,
 		hasLocalBranch: Schema.Boolean,
+		isDefault: Schema.Boolean,
 		isLossyName: Schema.Boolean,
 		commitHash: Schema.String,
 		commitSubject: Schema.String,
@@ -167,7 +171,7 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 		y: Schema.Finite,
 	},
 	ClosedContextMenu: {},
-	NavigatedContextMenu: { target: BranchContextMenuFocusTargetSchema },
+	NavigatedContextMenu: { target: BranchContextMenuFocusTarget },
 	RequestedCheckoutLocalBranch: {
 		branchName: Schema.String,
 		isLossyName: Schema.Boolean,
@@ -205,6 +209,11 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 		branchName: Schema.String,
 		isLossyName: Schema.Boolean,
 	},
+	RequestedDeleteRemoteBranch: {
+		remote: Schema.String,
+		branch: Schema.String,
+		isLossyName: Schema.Boolean,
+	},
 	ClosedBranchDialog: {},
 	ConfirmedCreateBranch: {
 		branchName: Schema.String,
@@ -223,6 +232,15 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 	},
 	SucceededDeleteBranch: { result: DeleteLocalBranchResultSchema },
 	FailedDeleteBranch: { error: CommandErrorSchema },
+	ConfirmedDeleteRemoteBranch: {
+		remote: Schema.String,
+		branch: Schema.String,
+		expectedRemoteBranch: Schema.String,
+		expectedTipHash: Schema.String,
+		expectedUnreachableCommitCount: Schema.Finite,
+	},
+	SucceededDeleteRemoteBranch: { result: DeleteRemoteBranchResultSchema },
+	FailedDeleteRemoteBranch: { error: CommandErrorSchema },
 	RequestedOpenWorktreeFromDialog: { worktree: WorktreeActivation },
 	DismissedBranchError: {},
 	ClickedPullRequestBadge: { url: Schema.String },
