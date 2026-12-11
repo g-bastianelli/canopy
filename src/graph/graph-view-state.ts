@@ -4,14 +4,18 @@ import type {
 	HistoryPage,
 	WorkingCopyStatus,
 } from "../ipc/bindings";
-import { WORKING_COPY_ROW_ID, workingCopyEntryKey } from "../working-copy";
-import { syncConflictStateAfterLoad } from "./graph-conflict-state";
+import { WORKING_COPY_ROW_ID } from "../working-copy";
+import {
+	resolveWorkingCopyEntrySelection,
+	syncConflictStateAfterLoad,
+} from "./graph-conflict-state";
 import {
 	applyNextPageLoaded,
 	buildInitialGraphData,
 	type GraphData,
 	stashNodeId,
 } from "./graph-data";
+import { retainOperationDialog } from "./graph-operation-state";
 import {
 	resolveCommitHashForRowId,
 	ROW_HEIGHT_PX,
@@ -20,18 +24,12 @@ import {
 import type { GraphViewModel } from "./graph-view-model";
 import { computeVisibleRange } from "./graph-viewport";
 
-function resolveWorkingCopyEntrySelection(
-	selectedRowId: string | null,
-	selectedEntryKey: string | null,
-	workingCopy: WorkingCopyStatus,
+function retainExistingRowId(
+	rowId: string | null,
+	data: GraphData,
 ): string | null {
-	if (selectedRowId !== WORKING_COPY_ROW_ID || selectedEntryKey === null) {
-		return null;
-	}
-	return workingCopy.entries.some(
-		(entry) => workingCopyEntryKey(entry) === selectedEntryKey,
-	)
-		? selectedEntryKey
+	return rowId !== null && data.rows.some((row) => row.id === rowId)
+		? rowId
 		: null;
 }
 
@@ -47,12 +45,11 @@ export function applySnapshotLoaded(
 		data.rows.some((row) => row.id === model.selectedRowId)
 			? model.selectedRowId
 			: null;
-	const overflowStillExists =
-		model.openOverflowRowId !== null &&
-		data.rows.some((row) => row.id === model.openOverflowRowId);
-	const hoverOverflowStillExists =
-		model.hoverOverflowRowId !== null &&
-		data.rows.some((row) => row.id === model.hoverOverflowRowId);
+	const openOverflowRowId = retainExistingRowId(model.openOverflowRowId, data);
+	const hoverOverflowRowId = retainExistingRowId(
+		model.hoverOverflowRowId,
+		data,
+	);
 	const conflictSync = syncConflictStateAfterLoad(
 		model,
 		workingCopy,
@@ -80,15 +77,17 @@ export function applySnapshotLoaded(
 		selectedCommitHash: resolveCommitHashForRowId(data.rows, selectedRowId),
 		selectedWorkingCopyEntryKey: conflictSync.selectedWorkingCopyEntryKey,
 		conflictViewOpen: conflictSync.conflictViewOpen,
+		conflictStepRevision: conflictSync.conflictStepRevision,
 		conflictDraftsByKey: conflictSync.conflictDraftsByKey,
+		openConflictViewOnReload: false,
+		reloadingFromCompletedRevision: null,
+		operationDialog: retainOperationDialog(model.operationDialog, workingCopy),
 		workingCopyDialogOpen:
 			selectedRowId === WORKING_COPY_ROW_ID
 				? model.workingCopyDialogOpen
 				: false,
-		openOverflowRowId: overflowStillExists ? model.openOverflowRowId : null,
-		hoverOverflowRowId: hoverOverflowStillExists
-			? model.hoverOverflowRowId
-			: null,
+		openOverflowRowId,
+		hoverOverflowRowId,
 		suppressedHoverOverflowRowId: null,
 		workingCopyRevision: model.workingCopyRevision + 1,
 	};
@@ -168,6 +167,7 @@ export function applyReloadedGraph(
 			model.selectedWorkingCopyEntryKey,
 			effectiveWorkingCopy,
 		),
+		model.data?.workingCopy ?? null,
 	);
 
 	return {
@@ -187,21 +187,22 @@ export function applyReloadedGraph(
 		selectedCommitHash: nextSelectedCommitHash,
 		selectedWorkingCopyEntryKey: conflictSync.selectedWorkingCopyEntryKey,
 		conflictViewOpen: conflictSync.conflictViewOpen,
+		conflictStepRevision: conflictSync.conflictStepRevision,
 		conflictDraftsByKey: conflictSync.conflictDraftsByKey,
+		openConflictViewOnReload: model.pendingReload
+			? model.openConflictViewOnReload
+			: false,
+		reloadingFromCompletedRevision: null,
+		operationDialog: retainOperationDialog(
+			model.operationDialog,
+			effectiveWorkingCopy,
+		),
 		workingCopyDialogOpen:
 			nextSelectedRowId === WORKING_COPY_ROW_ID
 				? model.workingCopyDialogOpen
 				: false,
-		openOverflowRowId:
-			model.openOverflowRowId !== null &&
-			data.rows.some((row) => row.id === model.openOverflowRowId)
-				? model.openOverflowRowId
-				: null,
-		hoverOverflowRowId:
-			model.hoverOverflowRowId !== null &&
-			data.rows.some((row) => row.id === model.hoverOverflowRowId)
-				? model.hoverOverflowRowId
-				: null,
+		openOverflowRowId: retainExistingRowId(model.openOverflowRowId, data),
+		hoverOverflowRowId: retainExistingRowId(model.hoverOverflowRowId, data),
 		suppressedHoverOverflowRowId: null,
 		scrollTop: nextScrollTop,
 		keyboardScrollRevision: scrollAdjusted
@@ -229,6 +230,7 @@ export function applyReloadFailure(
 			snapshotError: error,
 			reloading: false,
 			loadingNextPage: false,
+			reloadingFromCompletedRevision: null,
 		};
 	}
 	return {
@@ -236,6 +238,7 @@ export function applyReloadFailure(
 		phase: "ready",
 		reloadError: error,
 		reloading: false,
+		reloadingFromCompletedRevision: null,
 	};
 }
 

@@ -14,9 +14,11 @@ import {
 import { findConflictedEntries } from "./graph-conflict-state";
 import { stashNodeId } from "./graph-data";
 import {
-	renderConflictsNoticeBar,
+	renderActiveOperationOrConflictsBanner,
 	renderGraphConflictWorkspace,
 	renderGraphDetailPane,
+	renderOperationErrorBanner,
+	renderOperationNoticeBanner,
 	renderWorkingCopyErrorBanner,
 } from "./graph-detail-pane";
 import { renderGraphErrorBanners, renderGraphOverlays } from "./graph-overlays";
@@ -76,6 +78,8 @@ function hasAnyGraphErrorBanner(model: GraphViewModel): boolean {
 	return (
 		model.reloadError !== null ||
 		model.workingCopyError !== null ||
+		model.operationError !== null ||
+		model.operationNotice !== null ||
 		model.branchError !== null ||
 		model.stashError !== null ||
 		model.pullRequestError !== null
@@ -135,15 +139,36 @@ export function renderGraphView(
 		h,
 		model.workingCopyError,
 	);
-
+	const operationErrorBanner = renderOperationErrorBanner(
+		h,
+		model.operationError,
+	);
+	const operationNoticeBanner = renderOperationNoticeBanner(
+		h,
+		model.operationNotice,
+	);
+	const gate = readOperationGate(operations, repositoryId);
 	const conflictedEntries = findConflictedEntries(data.workingCopy.entries);
+	const activeOperationBanner = renderActiveOperationOrConflictsBanner(
+		h,
+		data.workingCopy,
+		conflictedEntries.length,
+		gate,
+		model.pendingOperationAction,
+		!model.conflictViewOpen,
+	);
+
 	if (model.conflictViewOpen && conflictedEntries.length > 0) {
 		return h.div
 			.class("graph-conflict-shell")
 			.children(
 				reloadErrorBanner,
 				workingCopyErrorBanner,
+				operationErrorBanner,
+				operationNoticeBanner,
+				activeOperationBanner,
 				renderGraphConflictWorkspace(h, repositoryId, model, conflictedEntries),
+				...renderGraphOverlays(h, repositoryId, model, gate),
 			);
 	}
 
@@ -154,15 +179,23 @@ export function renderGraphView(
 			data.head,
 			model.phase === "loading" || model.reloading,
 		);
-		return hasAnyGraphErrorBanner(model)
+		const showEmptyWrapper =
+			hasAnyGraphErrorBanner(model) ||
+			data.workingCopy.operation !== "none" ||
+			conflictedEntries.length > 0;
+		return showEmptyWrapper
 			? h.div
 					.class("graph-surface")
 					.attrs({ "data-repository-id": repositoryId })
 					.children(
 						reloadErrorBanner,
 						workingCopyErrorBanner,
+						operationErrorBanner,
+						operationNoticeBanner,
 						...renderGraphErrorBanners(h, model),
+						activeOperationBanner,
 						emptyState,
+						...renderGraphOverlays(h, repositoryId, model, gate),
 					)
 			: emptyState;
 	}
@@ -182,7 +215,6 @@ export function renderGraphView(
 			row.id === model.selectedRowId ||
 			(!hasAnySelection && row.rowIndex === 0),
 	);
-	const gate = readOperationGate(operations, repositoryId);
 	const pullRequestResult = readRepositoryPullRequestState(
 		pullRequests,
 		repositoryId,
@@ -200,8 +232,10 @@ export function renderGraphView(
 			.children(
 				reloadErrorBanner,
 				workingCopyErrorBanner,
+				operationErrorBanner,
+				operationNoticeBanner,
 				...renderGraphErrorBanners(h, model),
-				renderConflictsNoticeBar(h, conflictedEntries.length),
+				activeOperationBanner,
 				h.div
 					.ref(graphViewportRef)
 					.class("graph-scroll")

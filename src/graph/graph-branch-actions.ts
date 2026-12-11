@@ -5,11 +5,7 @@ import {
 	focusBranchContextMenuCommand,
 	type RemoteBranchMenuEntry,
 } from "../branches";
-import {
-	type OperationStateValue,
-	readCompletedOperationRevision,
-	readOperationGate,
-} from "../components";
+import { type OperationStateValue, readOperationGate } from "../components";
 import type { CommandError, CreateBranchResult } from "../ipc/bindings";
 import { CreateBranch } from "./graph-branch-commands";
 import {
@@ -22,38 +18,6 @@ import { transitionRequestedReload } from "./graph-view-transitions";
 
 function assertNeverCreateResult(value: never): never {
 	throw new Error(`Unexpected create branch result: ${JSON.stringify(value)}`);
-}
-
-export function reloadOnCompletedOperation(
-	repositoryId: string,
-	operations: OperationStateValue,
-	model: GraphViewModel,
-) {
-	const completedRevision = readCompletedOperationRevision(
-		operations,
-		repositoryId,
-	);
-	if (completedRevision <= model.lastSeenCompletedOperationRevision) {
-		return null;
-	}
-	if (model.data === null && (model.phase === "loading" || model.reloading)) {
-		return {
-			model: {
-				...model,
-				pendingReload: true,
-				lastSeenCompletedOperationRevision: completedRevision,
-			},
-			action: null,
-		};
-	}
-	const next = transitionRequestedReload(model);
-	return {
-		model: {
-			...next.model,
-			lastSeenCompletedOperationRevision: completedRevision,
-		},
-		action: next.action,
-	};
 }
 
 export function reloadOnFailedCreateBranch(
@@ -164,6 +128,7 @@ function resolveEscapeMessage(model: GraphViewModel): GraphViewMessage | null {
 	if (
 		model.branchDialog !== null ||
 		model.dropStashDialog !== null ||
+		model.operationDialog !== null ||
 		model.workingCopyDialogOpen ||
 		model.conflictViewOpen
 	) {

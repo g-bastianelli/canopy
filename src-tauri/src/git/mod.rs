@@ -9,6 +9,7 @@ pub mod error;
 pub mod fetch;
 pub mod graph;
 pub mod history;
+pub mod operations;
 pub(crate) mod patch;
 pub mod pull;
 pub mod push;

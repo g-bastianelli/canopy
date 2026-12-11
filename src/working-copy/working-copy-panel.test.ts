@@ -125,6 +125,8 @@ describe("WorkingCopyPanel Scene", () => {
 					],
 					changedFileCount: 5,
 					operation: "merge",
+					operationIdentity: null,
+					canSkipOperation: false,
 				};
 
 				const scene = yield* HtmlScene.make(WorkingCopyPanelNoDeps, {
@@ -188,6 +190,8 @@ describe("WorkingCopyPanel Scene", () => {
 					entries: [entryA, entryB],
 					changedFileCount: 2,
 					operation: "none",
+					operationIdentity: null,
+					canSkipOperation: false,
 				};
 				const keyA = workingCopyEntryKey(entryA);
 
@@ -280,6 +284,8 @@ describe("WorkingCopyPanel Scene", () => {
 						entries,
 						changedFileCount: total,
 						operation: "none",
+						operationIdentity: null,
+						canSkipOperation: false,
 					},
 					selectedEntryKey: null,
 				});
@@ -346,6 +352,8 @@ describe("WorkingCopyPanel Scene", () => {
 						entries,
 						changedFileCount: total,
 						operation: "none",
+						operationIdentity: null,
+						canSkipOperation: false,
 					},
 					selectedEntryKey: lastKey,
 				});
@@ -398,6 +406,8 @@ describe("WorkingCopyPanel Scene", () => {
 						entries: [makeEntry("only-staged.ts", "staged", "added")],
 						changedFileCount: 1,
 						operation: "none",
+						operationIdentity: null,
+						canSkipOperation: false,
 					},
 					selectedEntryKey: null,
 				});
@@ -429,6 +439,8 @@ describe("WorkingCopyPanel Scene", () => {
 							entries: [makeEntry("only-unstaged.ts", "unstaged", "untracked")],
 							changedFileCount: 1,
 							operation: "none",
+							operationIdentity: null,
+							canSkipOperation: false,
 						},
 						selectedEntryKey: null,
 					})
@@ -474,6 +486,8 @@ describe("WorkingCopyPanel Scene", () => {
 						entries: [tracked, untracked],
 						changedFileCount: 2,
 						operation: "none",
+						operationIdentity: null,
+						canSkipOperation: false,
 					},
 					selectedEntryKey: null,
 				});
@@ -579,6 +593,8 @@ describe("WorkingCopyPanel Scene", () => {
 						entries: [unstaged, unstagedRenamed, renamed, copied],
 						changedFileCount: 4,
 						operation: "none",
+						operationIdentity: null,
+						canSkipOperation: false,
 					},
 					selectedEntryKey: null,
 				});
@@ -661,6 +677,8 @@ describe("WorkingCopyPanel Scene", () => {
 					entries: [unstagedEntry, stagedEntry],
 					changedFileCount: 2,
 					operation: "none",
+					operationIdentity: null,
+					canSkipOperation: false,
 				};
 
 				const scene = yield* HtmlScene.make(WorkingCopyPanelNoDeps, {
@@ -831,6 +849,8 @@ describe("WorkingCopyPanel Scene", () => {
 					entries: [untracked, binary],
 					changedFileCount: 2,
 					operation: "none",
+					operationIdentity: null,
+					canSkipOperation: false,
 				};
 
 				const scene = yield* HtmlScene.make(WorkingCopyPanelNoDeps, {
@@ -978,6 +998,8 @@ describe("WorkingCopyPanel Scene", () => {
 						entries,
 						changedFileCount: entries.length,
 						operation: "none",
+						operationIdentity: null,
+						canSkipOperation: false,
 					},
 					selectedEntryKey: null,
 				});
@@ -1121,6 +1143,8 @@ describe("WorkingCopyPanel Scene", () => {
 						entries: [makeEntry("conflict.txt", "unstaged", "conflicted")],
 						changedFileCount: 1,
 						operation: "merge",
+						operationIdentity: null,
+						canSkipOperation: false,
 					},
 					selectedEntryKey: null,
 				});
@@ -1150,6 +1174,8 @@ describe("WorkingCopyPanel Scene", () => {
 					entries: [entry],
 					changedFileCount: 1,
 					operation: "none",
+					operationIdentity: null,
+					canSkipOperation: false,
 				};
 
 				const story = yield* Story.make(WorkingCopyPanelNoDeps, {
@@ -1262,6 +1288,8 @@ describe("WorkingCopyPanel Scene", () => {
 					entries: [entry],
 					changedFileCount: 1,
 					operation: "none",
+					operationIdentity: null,
+					canSkipOperation: false,
 				};
 
 				const scene = yield* HtmlScene.make(WorkingCopyPanelNoDeps, {
@@ -1375,6 +1403,8 @@ describe("WorkingCopyPanel Scene", () => {
 						entries: [makeEntry("dirty.ts", "unstaged", "modified")],
 						changedFileCount: 1,
 						operation: "none",
+						operationIdentity: null,
+						canSkipOperation: false,
 					},
 					selectedEntryKey: null,
 				});

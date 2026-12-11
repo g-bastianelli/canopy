@@ -16,6 +16,7 @@ import {
 	CachedConflictDraftSchema,
 	TextConflictDraftSchema,
 } from "../conflicts";
+import { OperationActionResultSchema } from "../history";
 import { CommandErrorSchema } from "../ipc/command-error";
 import type { PullRequestStateKey } from "../pull-requests";
 import {
@@ -34,6 +35,12 @@ import {
 } from "./graph-branch-state";
 import { GraphDataSchema } from "./graph-data";
 import { GraphSnapshotSchema, HistoryPageSchema } from "./graph-ipc-schemas";
+import {
+	OperationDialogState,
+	OperationErrorSchema,
+	OperationNoticeSchema,
+	PendingOperationActionSchema,
+} from "./graph-operation-state";
 import { RowNavDirection } from "./graph-selection";
 import {
 	DropStashDialogState,
@@ -90,9 +97,24 @@ export const GraphViewModel = Schema.Struct({
 	dropStashDialogRevision: Schema.Finite,
 	stashError: Schema.NullOr(StashErrorSchema),
 	conflictViewOpen: Schema.Boolean,
+	conflictStepRevision: Schema.Finite,
 	conflictDraftsByKey: Schema.Record(Schema.String, CachedConflictDraftSchema),
+	pendingOperationAction: Schema.NullOr(PendingOperationActionSchema),
+	operationDialog: Schema.NullOr(OperationDialogState),
+	operationDialogRevision: Schema.Finite,
+	operationError: Schema.NullOr(OperationErrorSchema),
+	operationNotice: Schema.NullOr(OperationNoticeSchema),
+	openConflictViewOnReload: Schema.Boolean,
+	autoOpenConflictArmed: Schema.Boolean,
+	reloadingFromCompletedRevision: Schema.NullOr(Schema.Finite),
 });
 export type GraphViewModel = typeof GraphViewModel.Type;
+
+const StashTargetFields = {
+	stashHash: Schema.String,
+	stashSelector: Schema.NullOr(Schema.String),
+	stashMessage: Schema.String,
+};
 
 export const GraphViewMessage = UiSchema.TaggedEnum({
 	RequestedReload: {},
@@ -266,16 +288,8 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 	RequestedCreateStash: {},
 	SucceededCreateStash: { result: CreateStashResultSchema },
 	FailedCreateStash: { error: CommandErrorSchema },
-	RequestedApplyStash: {
-		stashHash: Schema.String,
-		stashSelector: Schema.NullOr(Schema.String),
-		stashMessage: Schema.String,
-	},
-	RequestedPopStash: {
-		stashHash: Schema.String,
-		stashSelector: Schema.NullOr(Schema.String),
-		stashMessage: Schema.String,
-	},
+	RequestedApplyStash: StashTargetFields,
+	RequestedPopStash: StashTargetFields,
 	SucceededApplyStash: {
 		actionLabel: Schema.String,
 		result: ApplyStashResultSchema,
@@ -284,17 +298,9 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 		actionLabel: Schema.String,
 		error: CommandErrorSchema,
 	},
-	RequestedDropStash: {
-		stashHash: Schema.String,
-		stashSelector: Schema.NullOr(Schema.String),
-		stashMessage: Schema.String,
-	},
+	RequestedDropStash: StashTargetFields,
 	ClosedDropStashDialog: {},
-	ConfirmedDropStash: {
-		stashHash: Schema.String,
-		stashSelector: Schema.NullOr(Schema.String),
-		stashMessage: Schema.String,
-	},
+	ConfirmedDropStash: StashTargetFields,
 	SucceededDropStash: { result: DropStashResultSchema },
 	FailedDropStash: { error: CommandErrorSchema },
 	DismissedStashError: {},
@@ -310,6 +316,18 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 		path: Schema.String,
 		remainingConflictCount: Schema.Finite,
 	},
+	RequestedContinueOperation: {},
+	RequestedSkipOperation: {},
+	RequestedAbortOperation: {},
+	ClosedOperationDialog: {},
+	ConfirmedOperationDialog: { dialog: OperationDialogState },
+	SucceededOperationAction: { result: OperationActionResultSchema },
+	FailedOperationAction: {
+		actionLabel: Schema.String,
+		error: CommandErrorSchema,
+	},
+	DismissedOperationError: {},
+	DismissedOperationNotice: {},
 	ChangedOperationState: {},
 });
 export type GraphViewMessage = typeof GraphViewMessage.Type;
@@ -329,10 +347,3 @@ export type GraphViewUpdateCtx = Component.Update<
 		readonly pullRequests: typeof PullRequestStateKey;
 	}
 >;
-
-export function worktreeActivatedEvent(
-	repositoryId: string,
-	worktree: WorktreeActivation,
-) {
-	return GraphViewEvents.WorktreeActivated({ repositoryId, worktree });
-}

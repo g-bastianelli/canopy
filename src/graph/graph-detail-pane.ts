@@ -1,9 +1,19 @@
 import { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
 import { CommitDetailPanel } from "../commit-detail";
-import { renderCommandErrorNotice } from "../components";
+import { type OperationGate, renderCommandErrorNotice } from "../components";
 import { ConflictView } from "../conflicts";
-import type { CommandError, WorkingCopyEntry } from "../ipc/bindings";
+import {
+	isActiveRepositoryOperation,
+	type OperationBannerPendingAction,
+	renderRepositoryOperationBanner,
+} from "../history";
+import type {
+	CommandError,
+	WorkingCopyEntry,
+	WorkingCopyStatus,
+} from "../ipc/bindings";
+import type { OperationError, OperationNotice } from "./graph-operation-state";
 import {
 	StashDetailPanel,
 	WORKING_COPY_ROW_ID,
@@ -32,7 +42,85 @@ export function renderWorkingCopyErrorBanner(
 	});
 }
 
-export function renderConflictsNoticeBar(
+export function renderOperationErrorBanner(
+	h: Html.H<GraphViewMessage>,
+	operationError: OperationError | null,
+) {
+	if (operationError === null) {
+		return View.text("");
+	}
+	return renderCommandErrorNotice(h, {
+		action: operationError.action,
+		error: operationError.error,
+		onDismiss: GraphViewMessage.DismissedOperationError(),
+	});
+}
+
+export function renderOperationNoticeBanner(
+	h: Html.H<GraphViewMessage>,
+	operationNotice: OperationNotice | null,
+) {
+	if (operationNotice === null) {
+		return View.text("");
+	}
+	return h.div
+		.class("operation-banner")
+		.attrs({ role: "status", "aria-live": "polite" })
+		.children(
+			h.div
+				.class("operation-banner-body")
+				.children(
+					h.div
+						.class("operation-banner-copy")
+						.children(
+							h.strong
+								.class("operation-banner-title")
+								.children(operationNotice.action),
+							h.span
+								.class("operation-banner-detail")
+								.children(operationNotice.message),
+						),
+				),
+			h.div
+				.class("operation-banner-actions")
+				.children(
+					h.button
+						.attr("type", "button")
+						.class("shell-button", "shell-button-ghost")
+						.on("click", GraphViewMessage.DismissedOperationNotice())
+						.children("Dismiss"),
+				),
+		);
+}
+
+export function renderActiveOperationOrConflictsBanner(
+	h: Html.H<GraphViewMessage>,
+	workingCopy: WorkingCopyStatus,
+	conflictedCount: number,
+	gate: OperationGate,
+	pendingOperationAction: OperationBannerPendingAction | null,
+	showResolveConflicts: boolean,
+) {
+	if (isActiveRepositoryOperation(workingCopy.operation)) {
+		return renderRepositoryOperationBanner(h, {
+			operation: workingCopy.operation,
+			conflictedCount,
+			canSkipOperation: workingCopy.canSkipOperation,
+			gate,
+			pendingAction: pendingOperationAction,
+			showResolveConflicts,
+			onResolveConflicts: GraphViewMessage.OpenedConflictView(),
+			onContinue: GraphViewMessage.RequestedContinueOperation(),
+			onSkip: GraphViewMessage.RequestedSkipOperation(),
+			onAbort: GraphViewMessage.RequestedAbortOperation(),
+		});
+	}
+	return showResolveConflicts
+		? renderConflictsNoticeBar(h, conflictedCount)
+		: View.text("");
+}
+
+function renderConflictsNoticeBar(
 	h: Html.H<GraphViewMessage>,
 	conflictedCount: number,
 ) {
@@ -66,9 +154,11 @@ export function renderGraphConflictWorkspace(
 		conflictedEntries,
 		model.selectedWorkingCopyEntryKey,
 	);
+	const stepPrefix =
+		model.conflictStepRevision > 0 ? `step-${model.conflictStepRevision}:` : "";
 	return h.div.class("graph-workbench").children(
 		ConflictView(h, {
-			key: `${repositoryId}:conflict:${activeEntryKey ?? "none"}`,
+			key: `${repositoryId}:conflict:${stepPrefix}${activeEntryKey ?? "none"}`,
 			props: {
 				repositoryId,
 				conflictedEntries,

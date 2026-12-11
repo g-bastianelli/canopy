@@ -3,6 +3,21 @@ import type { WorkingCopyEntry, WorkingCopyStatus } from "../ipc/bindings";
 import { WORKING_COPY_ROW_ID, workingCopyEntryKey } from "../working-copy";
 import type { GraphViewModel } from "./graph-view-model";
 
+export function resolveWorkingCopyEntrySelection(
+	selectedRowId: string | null,
+	selectedEntryKey: string | null,
+	workingCopy: WorkingCopyStatus,
+): string | null {
+	if (selectedRowId !== WORKING_COPY_ROW_ID || selectedEntryKey === null) {
+		return null;
+	}
+	return workingCopy.entries.some(
+		(entry) => workingCopyEntryKey(entry) === selectedEntryKey,
+	)
+		? selectedEntryKey
+		: null;
+}
+
 export function findConflictedEntries(
 	entries: ReadonlyArray<WorkingCopyEntry>,
 ): Array<WorkingCopyEntry> {
@@ -70,8 +85,10 @@ export function syncConflictStateAfterLoad(
 	model: GraphViewModel,
 	workingCopy: WorkingCopyStatus,
 	resolvedEntryKey: string | null,
+	previousWorkingCopy: WorkingCopyStatus | null = null,
 ): {
 	readonly conflictViewOpen: boolean;
+	readonly conflictStepRevision: number;
 	readonly selectedWorkingCopyEntryKey: string | null;
 	readonly conflictDraftsByKey: Record<string, CachedConflictDraft>;
 } {
@@ -80,15 +97,42 @@ export function syncConflictStateAfterLoad(
 		model.conflictDraftsByKey,
 		conflicted,
 	);
-	if (!model.conflictViewOpen || conflicted.length === 0) {
+	const hadActiveConflictedOperation =
+		previousWorkingCopy !== null &&
+		previousWorkingCopy.operation !== "none" &&
+		findConflictedEntries(previousWorkingCopy.entries).length > 0;
+	const sameOperation =
+		previousWorkingCopy !== null &&
+		previousWorkingCopy.operation === workingCopy.operation &&
+		previousWorkingCopy.operationIdentity === workingCopy.operationIdentity;
+	const conflictStepRevision =
+		previousWorkingCopy !== null &&
+		workingCopy.operation !== "none" &&
+		hadActiveConflictedOperation &&
+		!sameOperation &&
+		conflicted.length > 0
+			? model.conflictStepRevision + 1
+			: model.conflictStepRevision;
+	const watcherDetectedNewOperationConflicts =
+		previousWorkingCopy !== null &&
+		workingCopy.operation !== "none" &&
+		conflicted.length > 0 &&
+		(!hadActiveConflictedOperation || !sameOperation);
+	const shouldOpen =
+		model.conflictViewOpen ||
+		model.openConflictViewOnReload ||
+		watcherDetectedNewOperationConflicts;
+	if (!shouldOpen || conflicted.length === 0) {
 		return {
 			conflictViewOpen: false,
+			conflictStepRevision,
 			selectedWorkingCopyEntryKey: resolvedEntryKey,
 			conflictDraftsByKey,
 		};
 	}
 	return {
 		conflictViewOpen: true,
+		conflictStepRevision,
 		selectedWorkingCopyEntryKey: resolveActiveConflictEntryKey(
 			conflicted,
 			model.selectedWorkingCopyEntryKey,

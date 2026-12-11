@@ -3053,6 +3053,65 @@ body {
 	font-weight: 500;
 }
 
+/* Operation banner (DESIGN.md § Banners, NOT-1004) */
+.operation-banner {
+	display: flex;
+	flex: none;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+	padding: 7px 14px;
+	border-bottom: 1px solid
+		color-mix(in srgb, var(--color-warning) 40%, var(--color-border));
+	background: color-mix(
+		in srgb,
+		var(--color-warning) 10%,
+		var(--color-surface)
+	);
+	color: var(--color-text-muted);
+}
+
+.operation-banner-body {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.operation-banner-icon {
+	flex: none;
+	color: var(--color-warning);
+}
+
+.operation-banner-copy {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.operation-banner-title {
+	color: var(--color-text);
+	font-size: var(--font-size-row);
+	font-weight: 650;
+}
+
+.operation-banner-detail {
+	color: var(--color-text-muted);
+	font-size: var(--font-size-row);
+	font-variant-numeric: tabular-nums;
+}
+
+.operation-banner-actions {
+	display: flex;
+	flex: none;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+}
+
 .conflict-workspace {
 	display: flex;
 	flex: 1;

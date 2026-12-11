@@ -11,6 +11,8 @@ export const EMPTY_WORKING_COPY_STATUS: WorkingCopyStatus = {
 	entries: [],
 	changedFileCount: 0,
 	operation: "none",
+	canSkipOperation: false,
+	operationIdentity: null,
 };
 
 export interface WorkingCopyNodeSpec {
