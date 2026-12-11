@@ -1,166 +1,28 @@
 import { View } from "effect/ui";
-import { type Html, HtmlKeyboard } from "effect/ui/html";
+import type { Html } from "effect/ui/html";
 import {
 	renderWorktreePill,
 	toWorktreeActivation,
 	type WorktreeLabel,
 } from "../worktrees";
 import {
+	describeLabelTitle,
+	renderBranchPillWithMenu,
+	renderPillName,
+	renderRemoteBranchPillWithMenu,
+} from "./graph-branch-pills";
+import {
 	type BranchContextMenuOpener,
 	branchContextMenuOverflowOpenerRef,
-	branchContextMenuPillOpenerRef,
 	matchesLocalBranchOpener,
+	matchesRemoteBranchOpener,
 } from "./graph-branch-state";
-import { cloudIcon, detachedHeadIcon, tagIcon } from "./graph-ref-icons";
+import { detachedHeadIcon, tagIcon } from "./graph-ref-icons";
 import { GraphViewMessage } from "./graph-view-model";
 import { type GraphRefLabel, splitVisibleRefLabels } from "./ref-labels";
 
 function assertNeverLabel(value: never): never {
 	throw new Error(`Unexpected graph ref label: ${JSON.stringify(value)}`);
-}
-
-function describeLabelTitle(label: GraphRefLabel): string {
-	switch (label.kind) {
-		case "headBranch": {
-			if (!label.hasRemote) {
-				return `Current branch: ${label.name}`;
-			}
-			const remotes = label.remoteBranches.map((r) => r.name).join(", ");
-			return `Current branch: ${label.name} (also on ${remotes})`;
-		}
-		case "detachedHead": {
-			return `Detached HEAD at ${label.commit.slice(0, 7)}`;
-		}
-		case "localBranch": {
-			if (!label.hasRemote) {
-				return `Local branch: ${label.name}`;
-			}
-			const remotes = label.remoteBranches.map((r) => r.name).join(", ");
-			return `Local branch: ${label.name} (also on ${remotes})`;
-		}
-		case "remoteBranch": {
-			return `Remote branch: ${label.name}`;
-		}
-		case "tag": {
-			return `Tag: ${label.name}`;
-		}
-		default: {
-			return assertNeverLabel(label);
-		}
-	}
-}
-
-function renderPillName<Msg>(h: Html.H<Msg>, name: string) {
-	const slashIndex = name.lastIndexOf("/");
-	if (slashIndex <= 0 || slashIndex >= name.length - 1) {
-		return h.span.class("ref-pill-text").children(name);
-	}
-	return h.span
-		.class("ref-pill-text")
-		.children(
-			h.span.class("ref-pill-prefix").children(name.slice(0, slashIndex)),
-			h.span.class("ref-pill-leaf").children(name.slice(slashIndex)),
-		);
-}
-
-function makeBranchMenuShortcuts(
-	branchName: string,
-	isLossyName: boolean,
-	commitContext: {
-		readonly commitHash: string;
-		readonly commitSubject: string;
-	},
-) {
-	const opened = GraphViewMessage.OpenedBranchMenu({
-		branchName,
-		isLossyName,
-		commitHash: commitContext.commitHash,
-		commitSubject: commitContext.commitSubject,
-		x: 24,
-		y: 24,
-	});
-	return HtmlKeyboard.shortcuts([
-		{ key: "ContextMenu", message: opened },
-		{ key: "F10", shift: true, message: opened },
-		{
-			key: "ArrowUp",
-			message: GraphViewMessage.PressedRowNav({ direction: "prev" }),
-		},
-		{
-			key: "ArrowDown",
-			message: GraphViewMessage.PressedRowNav({ direction: "next" }),
-		},
-		{
-			key: "Home",
-			message: GraphViewMessage.PressedRowNav({ direction: "first" }),
-		},
-		{
-			key: "End",
-			message: GraphViewMessage.PressedRowNav({ direction: "last" }),
-		},
-	]);
-}
-
-function renderBranchPillWithMenu(
-	h: Html.H<GraphViewMessage>,
-	options: {
-		readonly key: string;
-		readonly pillClass: "ref-pill-head" | "ref-pill-local";
-		readonly refKind: "head" | "local";
-		readonly labelName: string;
-		readonly isLossyName: boolean;
-		readonly hasRemote: boolean;
-		readonly title: string;
-	},
-	commitContext: {
-		readonly commitHash: string;
-		readonly commitSubject: string;
-	} | null,
-	isOpener = false,
-): View.Content<GraphViewMessage> {
-	const rawBase = h.span
-		.key(options.key)
-		.class("ref-pill", options.pillClass)
-		.attrs({
-			title: options.title,
-			"data-ref-kind": options.refKind,
-			"data-branch-name": options.labelName,
-			...(options.hasRemote ? { "data-has-remote": "true" } : {}),
-			...(commitContext !== null
-				? { tabindex: "0", "aria-haspopup": "menu" as const }
-				: {}),
-		})
-		.children(
-			options.hasRemote ? cloudIcon(h) : View.text(""),
-			renderPillName(h, options.labelName),
-		);
-	const base = isOpener ? rawBase.ref(branchContextMenuPillOpenerRef) : rawBase;
-	if (commitContext === null) {
-		return base;
-	}
-	return base
-		.on(
-			"contextmenu",
-			({ x, y }) =>
-				GraphViewMessage.OpenedBranchMenu({
-					branchName: options.labelName,
-					isLossyName: options.isLossyName,
-					commitHash: commitContext.commitHash,
-					commitSubject: commitContext.commitSubject,
-					x,
-					y,
-				}),
-			{ preventDefault: true },
-		)
-		.on(
-			"keydown",
-			makeBranchMenuShortcuts(
-				options.labelName,
-				options.isLossyName,
-				commitContext,
-			),
-			{ preventDefault: true },
-		);
 }
 
 function renderRefPill(
@@ -181,6 +43,7 @@ function renderRefPill(
 					key: label.key,
 					pillClass: "ref-pill-head",
 					refKind: "head",
+					isCurrentHead: true,
 					labelName: label.name,
 					isLossyName: label.isLossyName,
 					hasRemote: label.hasRemote,
@@ -204,6 +67,7 @@ function renderRefPill(
 					key: label.key,
 					pillClass: "ref-pill-local",
 					refKind: "local",
+					isCurrentHead: false,
 					labelName: label.name,
 					isLossyName: label.isLossyName,
 					hasRemote: label.hasRemote,
@@ -214,11 +78,13 @@ function renderRefPill(
 			);
 		}
 		case "remoteBranch": {
-			return h.span
-				.key(label.key)
-				.class("ref-pill", "ref-pill-remote")
-				.attrs({ title, "data-ref-kind": "remote" })
-				.children(cloudIcon(h), renderPillName(h, label.name));
+			return renderRemoteBranchPillWithMenu(
+				h,
+				label,
+				title,
+				commitContext,
+				isOpener,
+			);
 		}
 		case "tag": {
 			return h.span
@@ -226,6 +92,39 @@ function renderRefPill(
 				.class("ref-pill", "ref-pill-tag")
 				.attrs({ title, "data-ref-kind": "tag" })
 				.children(tagIcon(h), renderPillName(h, label.name));
+		}
+		default: {
+			return assertNeverLabel(label);
+		}
+	}
+}
+
+function matchesBranchLabelOpener(
+	opener: BranchContextMenuOpener | null | undefined,
+	commitHash: string | undefined,
+	label: GraphRefLabel,
+): boolean {
+	switch (label.kind) {
+		case "headBranch":
+		case "localBranch": {
+			return matchesLocalBranchOpener(
+				opener,
+				commitHash,
+				label.name,
+				label.isLossyName,
+			);
+		}
+		case "remoteBranch": {
+			return matchesRemoteBranchOpener(
+				opener,
+				commitHash,
+				label.remoteBranch.remote,
+				label.remoteBranch.branch,
+			);
+		}
+		case "detachedHead":
+		case "tag": {
+			return false;
 		}
 		default: {
 			return assertNeverLabel(label);
@@ -271,24 +170,11 @@ export function renderRefsCell(
 	const commitHash = options.commitContext?.commitHash;
 	const isPrimaryOpener =
 		primary !== null &&
-		(primary.kind === "headBranch" || primary.kind === "localBranch") &&
-		matchesLocalBranchOpener(
-			options.contextMenuOpener,
-			commitHash,
-			primary.name,
-			primary.isLossyName,
-		);
+		matchesBranchLabelOpener(options.contextMenuOpener, commitHash, primary);
 	const isOverflowOpener =
 		!isPrimaryOpener &&
-		overflow.some(
-			(item) =>
-				(item.kind === "headBranch" || item.kind === "localBranch") &&
-				matchesLocalBranchOpener(
-					options.contextMenuOpener,
-					commitHash,
-					item.name,
-					item.isLossyName,
-				),
+		overflow.some((item) =>
+			matchesBranchLabelOpener(options.contextMenuOpener, commitHash, item),
 		);
 	const baseMoreButton = h.button
 		.attr("type", "button")

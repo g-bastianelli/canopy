@@ -161,6 +161,7 @@ export function matchesCommitOpener(
 	return BranchContextMenuOpener.match(opener, {
 		Commit: (target) => target.commitHash === commitHash,
 		LocalBranch: () => false,
+		RemoteBranch: () => false,
 	});
 }
 

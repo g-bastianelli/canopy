@@ -1,11 +1,15 @@
 import { Schema } from "effect";
 import type {
 	BranchNameValidation,
+	CheckoutBranchResult,
+	CheckoutTarget,
 	CreateBranchResult,
 	DeleteLocalBranchResult,
 	LocalBranchDeletePlan,
+	StashAndSwitchResult,
 } from "../ipc/bindings";
 import { isCommandError, isRecord } from "../ipc/command-error";
+import { isStashEntry } from "../working-copy";
 import { isParadevWorkspace } from "../worktrees";
 
 function isStringOrNull(value: unknown): value is string | null {
@@ -97,6 +101,45 @@ function isDeleteLocalBranchResult(
 	);
 }
 
+function isCheckoutTarget(value: unknown): value is CheckoutTarget {
+	if (!isRecord(value)) {
+		return false;
+	}
+	if (value["kind"] === "local") {
+		return typeof value["branch"] === "string";
+	}
+	return (
+		value["kind"] === "remote" &&
+		typeof value["remote"] === "string" &&
+		typeof value["branch"] === "string"
+	);
+}
+
+function isCheckoutBranchResult(value: unknown): value is CheckoutBranchResult {
+	return (
+		isRecord(value) &&
+		typeof value["branch"] === "string" &&
+		isStringOrNull(value["createdTracking"])
+	);
+}
+
+function isStashAndSwitchResult(value: unknown): value is StashAndSwitchResult {
+	if (!isRecord(value) || typeof value["branch"] !== "string") {
+		return false;
+	}
+	if (value["kind"] === "switched") {
+		return (
+			isStringOrNull(value["createdTracking"]) &&
+			(value["stash"] === null || isStashEntry(value["stash"]))
+		);
+	}
+	return (
+		value["kind"] === "switchFailedAfterStash" &&
+		isStashEntry(value["stash"]) &&
+		isCommandError(value["error"])
+	);
+}
+
 export const BranchNameValidationSchema = Schema.declare<BranchNameValidation>(
 	isBranchNameValidation,
 );
@@ -106,3 +149,11 @@ export const LocalBranchDeletePlanSchema =
 	Schema.declare<LocalBranchDeletePlan>(isLocalBranchDeletePlan);
 export const DeleteLocalBranchResultSchema =
 	Schema.declare<DeleteLocalBranchResult>(isDeleteLocalBranchResult);
+export const CheckoutTargetSchema =
+	Schema.declare<CheckoutTarget>(isCheckoutTarget);
+export const CheckoutBranchResultSchema = Schema.declare<CheckoutBranchResult>(
+	isCheckoutBranchResult,
+);
+export const StashAndSwitchResultSchema = Schema.declare<StashAndSwitchResult>(
+	isStashAndSwitchResult,
+);

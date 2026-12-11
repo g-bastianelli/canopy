@@ -2,8 +2,11 @@ import { Schema } from "effect";
 import { type Component, UiSchema } from "effect/ui";
 import {
 	BranchContextMenuState,
+	CheckoutBranchResultSchema,
+	CheckoutTargetSchema,
 	CreateBranchResultSchema,
 	DeleteLocalBranchResultSchema,
+	StashAndSwitchResultSchema,
 } from "../branches";
 import type { OperationStateKey } from "../components";
 import {
@@ -144,7 +147,17 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 	},
 	OpenedBranchMenu: {
 		branchName: Schema.String,
+		isCurrentHead: Schema.Boolean,
 		isLossyName: Schema.Boolean,
+		commitHash: Schema.String,
+		commitSubject: Schema.String,
+		x: Schema.Finite,
+		y: Schema.Finite,
+	},
+	OpenedRemoteBranchMenu: {
+		remote: Schema.String,
+		branch: Schema.String,
+		displayName: Schema.String,
 		commitHash: Schema.String,
 		commitSubject: Schema.String,
 		x: Schema.Finite,
@@ -152,6 +165,33 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 	},
 	ClosedContextMenu: {},
 	NavigatedContextMenu: { target: BranchContextMenuFocusTargetSchema },
+	RequestedCheckoutLocalBranch: {
+		branchName: Schema.String,
+		isLossyName: Schema.Boolean,
+	},
+	RequestedCheckoutRemoteBranch: {
+		remote: Schema.String,
+		branch: Schema.String,
+	},
+	SucceededCheckoutBranch: {
+		target: CheckoutTargetSchema,
+		result: CheckoutBranchResultSchema,
+	},
+	FailedCheckoutBranch: {
+		target: CheckoutTargetSchema,
+		error: CommandErrorSchema,
+	},
+	ConfirmedStashAndSwitch: {
+		target: CheckoutTargetSchema,
+	},
+	SucceededStashAndSwitch: {
+		target: CheckoutTargetSchema,
+		result: StashAndSwitchResultSchema,
+	},
+	FailedStashAndSwitch: {
+		target: CheckoutTargetSchema,
+		error: CommandErrorSchema,
+	},
 	RequestedCreateBranch: {
 		commitHash: Schema.String,
 		commitSubject: Schema.String,

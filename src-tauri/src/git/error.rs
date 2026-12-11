@@ -17,6 +17,7 @@ pub enum FailureClass {
     IndexLocked {
         lock_path: String,
     },
+    CheckoutBlockedByLocalChanges,
     Other,
 }
 
@@ -43,6 +44,13 @@ impl CommandError {
         let message = match &failure_class {
             FailureClass::IndexLocked { lock_path } => {
                 format!("Another git process is running (lock file: {lock_path}).")
+            }
+            FailureClass::CheckoutBlockedByLocalChanges => {
+                if output.is_empty() {
+                    format!("Checkout blocked by uncommitted changes: {command}")
+                } else {
+                    output.clone()
+                }
             }
             FailureClass::Other => {
                 if output.is_empty() {
@@ -296,6 +304,27 @@ mod tests {
                     "lockPath": "/tmp/repo/.git/index.lock",
                 }
             })
+        );
+    }
+
+    #[test]
+    fn serializes_checkout_blocked_failure_class() {
+        let error = CommandError::from_git_failure(
+            "git switch --no-guess topic".to_owned(),
+            Some(1),
+            b"",
+            b"error: Your local changes to the following files would be overwritten by checkout:\n\tfile.txt\n",
+            FailureClass::CheckoutBlockedByLocalChanges,
+        );
+        let value = serde_json::to_value(&error).expect("serialize CommandError");
+        assert_eq!(
+            value["failureClass"],
+            serde_json::json!({ "kind": "CheckoutBlockedByLocalChanges" })
+        );
+        assert!(
+            value["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("file.txt"))
         );
     }
 }

@@ -18,7 +18,7 @@ export type PathSource = "loginShell" | "inheritedFallback";
 
 export type ExecutablesInfo = { git: string | null, gh: string | null, paradev: string | null, pathSource: PathSource, };
 
-export type FailureClass = { "kind": "IndexLocked", lockPath: string, } | { "kind": "Other" };
+export type FailureClass = { "kind": "IndexLocked", lockPath: string, } | { "kind": "CheckoutBlockedByLocalChanges" } | { "kind": "Other" };
 
 export type CommandError = { message: string, output: string, command: string | null, exitCode: number | null, failureClass: FailureClass, };
 
@@ -113,6 +113,12 @@ export type CreateBranchResult = { "kind": "created", branch: string, commit: st
 export type LocalBranchDeletePlan = { "kind": "confirm", branch: string, tipHash: string, unreachableCommitCount: number, } | { "kind": "refusedCurrentBranch", branch: string, } | { "kind": "refusedCheckedOutInWorktree", branch: string, worktreeName: string, worktreePath: string | null, worktreeIsMissing: boolean, paradevWorkspace: ParadevWorkspace | null, };
 
 export type DeleteLocalBranchResult = { "kind": "deleted", branch: string, configCleanupError: CommandError | null, } | { "kind": "confirmationChanged", branch: string, tipHash: string, unreachableCommitCount: number, } | { "kind": "refusedCurrentBranch", branch: string, } | { "kind": "refusedCheckedOutInWorktree", branch: string, worktreeName: string, worktreePath: string | null, worktreeIsMissing: boolean, paradevWorkspace: ParadevWorkspace | null, };
+
+export type CheckoutTarget = { "kind": "local", branch: string, } | { "kind": "remote", remote: string, branch: string, };
+
+export type CheckoutBranchResult = { branch: string, createdTracking: string | null, };
+
+export type StashAndSwitchResult = { "kind": "switched", branch: string, createdTracking: string | null, stash: StashEntry | null, } | { "kind": "switchFailedAfterStash", branch: string, stash: StashEntry, error: CommandError, };
 
 export type AmendUnavailableReason = "noCommit" | "mergeInProgress" | "rebaseInProgress" | "cherryPickInProgress";
 

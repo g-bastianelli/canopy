@@ -21,6 +21,7 @@ const ErrorSurfaceHarness = Html.component({
 	props: Schema.Struct({
 		action: Schema.String,
 		error: CommandErrorSchema,
+		note: Schema.NullOr(Schema.String),
 		showRetry: Schema.Boolean,
 	}),
 	model: Schema.Struct({ dismissed: Schema.Boolean, retries: Schema.Finite }),
@@ -38,6 +39,7 @@ const ErrorSurfaceHarness = Html.component({
 					renderCommandErrorNotice(h, {
 						action: h.props.action,
 						error: h.props.error,
+						...(h.props.note !== null ? { note: h.props.note } : {}),
 						onDismiss: TestHarnessMessage.Dismissed(),
 						...(h.props.showRetry
 							? {
@@ -96,6 +98,26 @@ describe("describeCommandError", () => {
 			command: "git add README.md",
 		});
 	});
+
+	it("describes CheckoutBlockedByLocalChanges with git's output and command", () => {
+		const error: CommandError = {
+			message:
+				"error: Your local changes to the following files would be overwritten by checkout:\n\tfile.txt",
+			output:
+				"error: Your local changes to the following files would be overwritten by checkout:\n\tfile.txt",
+			command: "git switch --no-guess topic",
+			exitCode: 1,
+			failureClass: { kind: "CheckoutBlockedByLocalChanges" },
+		};
+
+		expect(describeCommandError("Checkout topic", error)).toEqual({
+			action: "Checkout topic",
+			summary: error.message,
+			lockPath: null,
+			output: null,
+			command: "git switch --no-guess topic",
+		});
+	});
 });
 
 describe("renderCommandErrorNotice", () => {
@@ -113,6 +135,7 @@ describe("renderCommandErrorNotice", () => {
 				const scene = yield* HtmlScene.make(ErrorSurfaceHarness, {
 					action: "Commit",
 					error,
+					note: null,
 					showRetry: false,
 				});
 
@@ -144,6 +167,7 @@ describe("renderCommandErrorNotice", () => {
 			const scene = yield* HtmlScene.make(ErrorSurfaceHarness, {
 				action: "Load graph",
 				error,
+				note: null,
 				showRetry: true,
 			});
 
@@ -154,6 +178,32 @@ describe("renderCommandErrorNotice", () => {
 				.expectNone()
 				.expect(Locator.attr("data-retries", "1"))
 				.toExist();
+		}),
+	);
+
+	it.effect("renders an explicit note alongside git output when provided", () =>
+		Effect.gen(function* () {
+			const error: CommandError = {
+				message: "fatal: 'wt-branch' is already used by worktree",
+				output: "fatal: 'wt-branch' is already used by worktree",
+				command: "git switch --no-guess wt-branch",
+				exitCode: 128,
+				failureClass: { kind: "Other" },
+			};
+			const scene = yield* HtmlScene.make(ErrorSurfaceHarness, {
+				action: "Stash and switch to wt-branch",
+				error,
+				note: 'Your changes are saved in the new stash "Before switching to wt-branch", which stays in the graph.',
+				showRetry: false,
+			});
+
+			scene
+				.expect(HtmlLocator.role("alert"))
+				.toHaveText(
+					/Changes are saved in the new stash|saved in the new stash/u,
+				)
+				.expect(HtmlLocator.role("alert"))
+				.toHaveText(/already used by worktree/u);
 		}),
 	);
 });

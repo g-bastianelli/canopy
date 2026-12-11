@@ -10,6 +10,12 @@ import {
 	graphBranchCommandLayers,
 } from "./graph-branch-commands";
 import {
+	CheckoutBranch,
+	graphCheckoutCommandLayers,
+	StashAndSwitch,
+} from "./graph-checkout-commands";
+import { checkoutUpdateHandlers } from "./graph-checkout-update";
+import {
 	applyGraphPlan,
 	applySelectionPlan,
 	focusContextMenuOpenerCommand,
@@ -50,12 +56,14 @@ import * as transitions from "./graph-view-transitions";
 import { createViewportHeightMount } from "./graph-viewport-mount";
 
 export {
+	CheckoutBranch,
 	CreateBranch,
 	DeleteLocalBranch,
 	GraphViewEvents,
 	LoadGraphSnapshot,
 	LoadNextHistoryPage,
 	ReloadGraphPages,
+	StashAndSwitch,
 };
 
 export const GraphViewNoDeps = Html.component({
@@ -252,7 +260,7 @@ export const GraphViewNoDeps = Html.component({
 				branchActions.applyDeleteLocalBranchResult($.model, result),
 			),
 		FailedDeleteBranch: ($, { error }) =>
-			$.evolve({ branchError: { action: "Delete branch", error } }),
+			$.evolve({ branchError: { action: "Delete branch", error, note: null } }),
 		RequestedOpenWorktreeFromDialog: ($, { worktree }) =>
 			$.evolve({ branchDialog: null }).emit(
 				worktreeActivatedEvent($.props.repositoryId, worktree),
@@ -260,6 +268,7 @@ export const GraphViewNoDeps = Html.component({
 		DismissedBranchError: ($) => $.evolve({ branchError: null }),
 		WorkingCopyDialogOpenChanged: ($, { open }) =>
 			$.evolve({ workingCopyDialogOpen: open }),
+		...checkoutUpdateHandlers,
 		...stashUpdateHandlers,
 		OpenedConflictView: ($) => {
 			const patch = openConflictViewPatch($.model);
@@ -300,6 +309,7 @@ export const GraphView = GraphViewNoDeps.pipe(
 		Layer.mergeAll(
 			graphViewIpcLayers,
 			graphBranchCommandLayers,
+			graphCheckoutCommandLayers,
 			graphStashCommandLayers,
 		),
 	),

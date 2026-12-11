@@ -6,6 +6,8 @@ import type {
 	AmendUnavailableReason,
 	ApplyStashResult,
 	BranchNameValidation,
+	CheckoutBranchResult,
+	CheckoutTarget,
 	CommandError,
 	CommitDetail,
 	CommitResult,
@@ -34,6 +36,7 @@ import type {
 	RepositoryOperation,
 	RepositorySession,
 	ResolveConflictResult,
+	StashAndSwitchResult,
 	StashEntry,
 	WorkingCopyChangeType,
 	WorkingCopyFileDiff,
@@ -49,6 +52,9 @@ function formatFailureClass(failure: FailureClass): string {
 	switch (failure.kind) {
 		case "IndexLocked": {
 			return `locked:${failure.lockPath}`;
+		}
+		case "CheckoutBlockedByLocalChanges": {
+			return "checkoutBlocked";
 		}
 		case "Other": {
 			return "other";
@@ -263,6 +269,34 @@ function formatDeletePlan(plan: LocalBranchDeletePlan): string {
 		}
 		default: {
 			return assertNever(plan);
+		}
+	}
+}
+
+function formatCheckoutTarget(target: CheckoutTarget): string {
+	switch (target.kind) {
+		case "local": {
+			return `local:${target.branch}`;
+		}
+		case "remote": {
+			return `remote:${target.remote}/${target.branch}`;
+		}
+		default: {
+			return assertNever(target);
+		}
+	}
+}
+
+function formatStashAndSwitchResult(result: StashAndSwitchResult): string {
+	switch (result.kind) {
+		case "switched": {
+			return `switched:${result.branch}:${result.createdTracking ?? "none"}`;
+		}
+		case "switchFailedAfterStash": {
+			return `failed:${result.branch}:${result.stash.hash}`;
+		}
+		default: {
+			return assertNever(result);
 		}
 	}
 }
@@ -980,5 +1014,57 @@ describe("generated IPC bindings", () => {
 		expect(formatConflictContent(file.content)).toBe("text:1:lf");
 		expect(formatConflictResolution(resolution)).toBe("keepCurrent");
 		expect(result.remainingConflictCount).toBe(0);
+	});
+
+	it("supports exhaustive matching on checkout IPC contract types", () => {
+		const localTarget: CheckoutTarget = { kind: "local", branch: "feat/a" };
+		const remoteTarget: CheckoutTarget = {
+			kind: "remote",
+			remote: "origin",
+			branch: "feat/b",
+		};
+		const checkoutResult: CheckoutBranchResult = {
+			branch: "feat/b",
+			createdTracking: "origin/feat/b",
+		};
+		const blockedFailure: FailureClass = {
+			kind: "CheckoutBlockedByLocalChanges",
+		};
+		const stash = {
+			hash: "3333333333333333333333333333333333333333",
+			baseCommit: "1111111111111111111111111111111111111111",
+			message: "Before switching to feat/b",
+			timestamp: 1_733_600_100,
+			selector: "refs/stash@{0}",
+		};
+		const switched: StashAndSwitchResult = {
+			kind: "switched",
+			branch: "feat/b",
+			createdTracking: "origin/feat/b",
+			stash,
+		};
+		const failedAfterStash: StashAndSwitchResult = {
+			kind: "switchFailedAfterStash",
+			branch: "feat/b",
+			stash,
+			error: {
+				message: "fatal: already used",
+				output: "fatal: already used",
+				command: "git switch --no-guess feat/b",
+				exitCode: 128,
+				failureClass: { kind: "Other" },
+			},
+		};
+
+		expect(formatFailureClass(blockedFailure)).toBe("checkoutBlocked");
+		expect(formatCheckoutTarget(localTarget)).toBe("local:feat/a");
+		expect(formatCheckoutTarget(remoteTarget)).toBe("remote:origin/feat/b");
+		expect(checkoutResult.createdTracking).toBe("origin/feat/b");
+		expect(formatStashAndSwitchResult(switched)).toBe(
+			"switched:feat/b:origin/feat/b",
+		);
+		expect(formatStashAndSwitchResult(failedAfterStash)).toBe(
+			`failed:feat/b:${stash.hash}`,
+		);
 	});
 });

@@ -1,159 +1,48 @@
-import { Schema } from "effect";
-import { Command, UiSchema, type View } from "effect/ui";
-import { Html, HtmlCommand, HtmlKeyboard } from "effect/ui/html";
+import type { View } from "effect/ui";
+import { type Html, HtmlKeyboard } from "effect/ui/html";
+import type { OperationGate } from "../components";
 import {
-	type OperationGate,
-	readOperationGate,
-	type OperationStateValue,
-} from "../components";
+	menuIconCheckout,
+	menuIconCreateBranch,
+	menuIconTrash,
+} from "./branch-context-menu-icons";
+import {
+	branchContextMenuCheckoutItemRef,
+	branchContextMenuCreateItemRef,
+	branchContextMenuDeleteItemRef,
+	type BranchContextMenuFocusTarget,
+	type BranchContextMenuHandlers,
+	branchContextMenuRef,
+	type BranchContextMenuState,
+	BranchContextMenuTarget,
+} from "./branch-context-menu-state";
 
-const branchContextMenuRef = Html.ref("BranchContextMenu", "div");
-const branchContextMenuDeleteItemRef = Html.ref(
-	"BranchContextMenuDeleteItem",
-	"button",
-);
-const branchContextMenuCreateItemRef = Html.ref(
-	"BranchContextMenuCreateItem",
-	"button",
-);
-
-type BranchContextMenuFocusTarget = "delete" | "create";
-
-export const BranchContextMenuTarget = UiSchema.TaggedEnum({
-	Commit: {
-		commitHash: Schema.String,
-		commitSubject: Schema.String,
-	},
-	LocalBranch: {
-		branchName: Schema.String,
-		isLossyName: Schema.Boolean,
-		commitHash: Schema.String,
-		commitSubject: Schema.String,
-	},
-});
-export type BranchContextMenuTarget = typeof BranchContextMenuTarget.Type;
-
-export const BranchContextMenuState = Schema.Struct({
-	target: BranchContextMenuTarget,
-	x: Schema.Finite,
-	y: Schema.Finite,
-});
-export type BranchContextMenuState = typeof BranchContextMenuState.Type;
-
-export interface BranchContextMenuHandlers<Msg> {
-	readonly onClose: Msg;
-	readonly onNavigate: (target: BranchContextMenuFocusTarget) => Msg;
-	readonly onCreateBranch: (commitHash: string, commitSubject: string) => Msg;
-	readonly onDeleteLocalBranch: (
-		branchName: string,
-		isLossyName: boolean,
-	) => Msg;
-}
-
-export function focusBranchContextMenuCommand(
-	operations: OperationStateValue,
-	repositoryId: string,
-	menuTarget: BranchContextMenuTarget,
-) {
-	if (readOperationGate(operations, repositoryId).busy) {
-		return HtmlCommand.Focus.make({ ref: branchContextMenuRef }).pipe(
-			Command.asNoop,
-		);
-	}
-	const ref = BranchContextMenuTarget.match(menuTarget, {
-		Commit: () => branchContextMenuCreateItemRef,
-		LocalBranch: ({ isLossyName }) =>
-			isLossyName
-				? branchContextMenuCreateItemRef
-				: branchContextMenuDeleteItemRef,
-	});
-	return HtmlCommand.Focus.make({ ref }).pipe(Command.asNoop);
-}
-
-export function focusBranchContextMenuItemCommand(
-	target: BranchContextMenuFocusTarget,
-) {
-	const ref =
-		target === "delete"
-			? branchContextMenuDeleteItemRef
-			: branchContextMenuCreateItemRef;
-	return HtmlCommand.Focus.make({ ref }).pipe(Command.asNoop);
-}
-
-function makeMenuItemShortcuts<Msg>(
-	firstTarget: BranchContextMenuFocusTarget,
-	otherTarget: BranchContextMenuFocusTarget,
-	lastTarget: BranchContextMenuFocusTarget,
+function makeOrderedMenuItemShortcuts<Msg>(
+	enabledOrder: ReadonlyArray<BranchContextMenuFocusTarget>,
+	current: BranchContextMenuFocusTarget,
 	onNavigate: (target: BranchContextMenuFocusTarget) => Msg,
 ) {
+	const fallback = current;
+	const first = enabledOrder[0] ?? fallback;
+	const last = enabledOrder.at(-1) ?? fallback;
+	const index = enabledOrder.indexOf(current);
+	const prev =
+		index >= 0
+			? (enabledOrder[
+					(index - 1 + enabledOrder.length) % enabledOrder.length
+				] ?? fallback)
+			: first;
+	const next =
+		index >= 0
+			? (enabledOrder[(index + 1) % enabledOrder.length] ?? fallback)
+			: first;
+
 	return HtmlKeyboard.shortcuts([
-		{ key: "ArrowDown", message: onNavigate(otherTarget) },
-		{ key: "ArrowUp", message: onNavigate(otherTarget) },
-		{ key: "Home", message: onNavigate(firstTarget) },
-		{ key: "End", message: onNavigate(lastTarget) },
+		{ key: "ArrowDown", message: onNavigate(next) },
+		{ key: "ArrowUp", message: onNavigate(prev) },
+		{ key: "Home", message: onNavigate(first) },
+		{ key: "End", message: onNavigate(last) },
 	]);
-}
-
-function menuIconCreateBranch<Msg>(h: Html.H<Msg>) {
-	return h.svg
-		.class("context-menu-icon")
-		.attrs({
-			viewBox: "0 0 16 16",
-			width: "13",
-			height: "13",
-			fill: "none",
-			"aria-hidden": "true",
-		})
-		.children(
-			h.circle.attrs({
-				cx: "4.5",
-				cy: "3.5",
-				r: "1.6",
-				stroke: "currentColor",
-				"stroke-width": "1.3",
-			}),
-			h.circle.attrs({
-				cx: "11.5",
-				cy: "6",
-				r: "1.6",
-				stroke: "currentColor",
-				"stroke-width": "1.3",
-			}),
-			h.circle.attrs({
-				cx: "4.5",
-				cy: "12.5",
-				r: "1.6",
-				stroke: "currentColor",
-				"stroke-width": "1.3",
-			}),
-			h.path.attrs({
-				d: "M4.5 5.1v5.8M11.5 7.6v.9a2 2 0 0 1-2 2h-5",
-				stroke: "currentColor",
-				"stroke-width": "1.3",
-				"stroke-linecap": "round",
-			}),
-		);
-}
-
-function menuIconTrash<Msg>(h: Html.H<Msg>) {
-	return h.svg
-		.class("context-menu-icon")
-		.attrs({
-			viewBox: "0 0 16 16",
-			width: "13",
-			height: "13",
-			fill: "none",
-			"aria-hidden": "true",
-		})
-		.children(
-			h.path.attrs({
-				d: "M3 4.5h10M6.2 4.5V3.1a.6.6 0 0 1 .6-.6h2.4a.6.6 0 0 1 .6.6v1.4M4.8 4.5l.6 8.2a.8.8 0 0 0 .8.8h3.6a.8.8 0 0 0 .8-.8l.6-8.2",
-				stroke: "currentColor",
-				"stroke-width": "1.3",
-				"stroke-linecap": "round",
-				"stroke-linejoin": "round",
-			}),
-		);
 }
 
 function busyTitle(gate: OperationGate): string | undefined {
@@ -167,6 +56,82 @@ function busyTitle(gate: OperationGate): string | undefined {
 	return `Unavailable while ${operation} is running`;
 }
 
+function renderCreateBranchItem<Msg>(
+	h: Html.H<Msg>,
+	options: {
+		readonly commitHash: string;
+		readonly commitSubject: string;
+		readonly busy: boolean;
+		readonly disabledTitle: string | undefined;
+		readonly enabledOrder: ReadonlyArray<BranchContextMenuFocusTarget>;
+		readonly handlers: BranchContextMenuHandlers<Msg>;
+	},
+) {
+	return h.button
+		.ref(branchContextMenuCreateItemRef)
+		.attr("type", "button")
+		.class("context-menu-item")
+		.attrs({
+			role: "menuitem",
+			"data-branch-action": "create-branch",
+			...(options.disabledTitle !== undefined
+				? { title: options.disabledTitle }
+				: {}),
+		})
+		.disabled(options.busy)
+		.on(
+			"click",
+			options.handlers.onCreateBranch(
+				options.commitHash,
+				options.commitSubject,
+			),
+		)
+		.on(
+			"keydown",
+			makeOrderedMenuItemShortcuts(
+				options.enabledOrder,
+				"create",
+				options.handlers.onNavigate,
+			),
+			{ preventDefault: true },
+		)
+		.children(menuIconCreateBranch(h), "Create branch here\u2026");
+}
+
+function renderCheckoutItem<Msg>(
+	h: Html.H<Msg>,
+	options: {
+		readonly label: string;
+		readonly disabled: boolean;
+		readonly title: string | undefined;
+		readonly onClick: Msg;
+		readonly enabledOrder: ReadonlyArray<BranchContextMenuFocusTarget>;
+		readonly onNavigate: (target: BranchContextMenuFocusTarget) => Msg;
+	},
+) {
+	return h.button
+		.ref(branchContextMenuCheckoutItemRef)
+		.attr("type", "button")
+		.class("context-menu-item")
+		.attrs({
+			role: "menuitem",
+			"data-branch-action": "checkout-branch",
+			...(options.title !== undefined ? { title: options.title } : {}),
+		})
+		.disabled(options.disabled)
+		.on("click", options.onClick)
+		.on(
+			"keydown",
+			makeOrderedMenuItemShortcuts(
+				options.enabledOrder,
+				"checkout",
+				options.onNavigate,
+			),
+			{ preventDefault: true },
+		)
+		.children(menuIconCheckout(h), `Checkout ${options.label}`);
+}
+
 export function renderBranchContextMenu<Msg>(
 	h: Html.H<Msg>,
 	menu: BranchContextMenuState,
@@ -175,42 +140,44 @@ export function renderBranchContextMenu<Msg>(
 ): View.Content<Msg> {
 	const disabledTitle = busyTitle(gate);
 	const clampedLeft = `max(8px, min(${Math.round(menu.x)}px, calc(100vw - 288px)))`;
-	const clampedTop = `max(8px, min(${Math.round(menu.y)}px, calc(100vh - 120px)))`;
+	const clampedTop = `max(8px, min(${Math.round(menu.y)}px, calc(100vh - 150px)))`;
 
 	const menuItems = BranchContextMenuTarget.match(menu.target, {
-		Commit: ({ commitHash, commitSubject }) => {
-			const createBtn = h.button
-				.ref(branchContextMenuCreateItemRef)
-				.attr("type", "button")
-				.class("context-menu-item")
-				.attrs({
-					role: "menuitem",
-					"data-branch-action": "create-branch",
-					...(disabledTitle !== undefined ? { title: disabledTitle } : {}),
-				})
-				.disabled(gate.busy)
-				.on("click", handlers.onCreateBranch(commitHash, commitSubject))
-				.on(
-					"keydown",
-					makeMenuItemShortcuts(
-						"create",
-						"create",
-						"create",
-						handlers.onNavigate,
-					),
-					{ preventDefault: true },
-				)
-				.children(menuIconCreateBranch(h), "Create branch here\u2026");
-			return [createBtn];
-		},
-		LocalBranch: ({ branchName, isLossyName, commitHash, commitSubject }) => {
-			const deleteDisabled = gate.busy || isLossyName;
-			const firstEnabled: BranchContextMenuFocusTarget = deleteDisabled
-				? "create"
-				: "delete";
-			const deleteTitle = isLossyName
-				? "This branch name contains non-UTF-8 bytes and cannot be deleted safely by display name"
+		Commit: ({ commitHash, commitSubject }) => [
+			renderCreateBranchItem(h, {
+				commitHash,
+				commitSubject,
+				busy: gate.busy,
+				disabledTitle,
+				enabledOrder: ["create"],
+				handlers,
+			}),
+		],
+		LocalBranch: ({
+			branchName,
+			isCurrentHead,
+			isLossyName,
+			commitHash,
+			commitSubject,
+		}) => {
+			const actionDisabled = gate.busy || isLossyName;
+			const lossyTitle = isLossyName
+				? "This branch name contains non-UTF-8 bytes and cannot be acted on safely by display name"
 				: disabledTitle;
+			const enabledOrder: ReadonlyArray<BranchContextMenuFocusTarget> =
+				isLossyName
+					? ["create"]
+					: isCurrentHead
+						? ["delete", "create"]
+						: ["checkout", "create", "delete"];
+			const createBtn = renderCreateBranchItem(h, {
+				commitHash,
+				commitSubject,
+				busy: gate.busy,
+				disabledTitle,
+				enabledOrder,
+				handlers,
+			});
 			const deleteBtn = h.button
 				.ref(branchContextMenuDeleteItemRef)
 				.attr("type", "button")
@@ -218,50 +185,74 @@ export function renderBranchContextMenu<Msg>(
 				.attrs({
 					role: "menuitem",
 					"data-branch-action": "delete-local-branch",
-					...(deleteTitle !== undefined ? { title: deleteTitle } : {}),
+					...(lossyTitle !== undefined ? { title: lossyTitle } : {}),
 				})
-				.disabled(deleteDisabled)
+				.disabled(actionDisabled)
 				.on("click", handlers.onDeleteLocalBranch(branchName, isLossyName))
 				.on(
 					"keydown",
-					makeMenuItemShortcuts(
+					makeOrderedMenuItemShortcuts(
+						enabledOrder,
 						"delete",
-						"create",
-						"create",
 						handlers.onNavigate,
 					),
 					{ preventDefault: true },
 				)
 				.children(menuIconTrash(h), `Delete ${branchName}`);
-			const createBtn = h.button
-				.ref(branchContextMenuCreateItemRef)
-				.attr("type", "button")
-				.class("context-menu-item")
-				.attrs({
-					role: "menuitem",
-					"data-branch-action": "create-branch",
-					...(disabledTitle !== undefined ? { title: disabledTitle } : {}),
-				})
-				.disabled(gate.busy)
-				.on("click", handlers.onCreateBranch(commitHash, commitSubject))
-				.on(
-					"keydown",
-					makeMenuItemShortcuts(
-						firstEnabled,
-						firstEnabled,
-						"create",
-						handlers.onNavigate,
-					),
-					{ preventDefault: true },
-				)
-				.children(menuIconCreateBranch(h), "Create branch here\u2026");
+			const separator = h.div
+				.class("context-menu-separator")
+				.attrs({ role: "separator" })
+				.children("");
+
+			if (isCurrentHead) {
+				return [deleteBtn, separator, createBtn];
+			}
+			const checkoutBtn = renderCheckoutItem(h, {
+				label: branchName,
+				disabled: actionDisabled,
+				title: lossyTitle,
+				onClick: handlers.onCheckoutLocalBranch(branchName, isLossyName),
+				enabledOrder,
+				onNavigate: handlers.onNavigate,
+			});
+			return [checkoutBtn, createBtn, separator, deleteBtn];
+		},
+		RemoteBranch: ({
+			remote,
+			branch,
+			displayName,
+			commitHash,
+			commitSubject,
+		}) => {
+			const isLossyName =
+				remote.includes("\uFFFD") || branch.includes("\uFFFD");
+			const checkoutDisabled = gate.busy || isLossyName;
+			const checkoutTitle = isLossyName
+				? "This remote branch name contains non-UTF-8 bytes and cannot be checked out safely by display name"
+				: disabledTitle;
+			const enabledOrder: ReadonlyArray<BranchContextMenuFocusTarget> =
+				isLossyName ? ["create"] : ["checkout", "create"];
 			return [
-				deleteBtn,
+				renderCheckoutItem(h, {
+					label: displayName,
+					disabled: checkoutDisabled,
+					title: checkoutTitle,
+					onClick: handlers.onCheckoutRemoteBranch(remote, branch, displayName),
+					enabledOrder,
+					onNavigate: handlers.onNavigate,
+				}),
 				h.div
 					.class("context-menu-separator")
 					.attrs({ role: "separator" })
 					.children(""),
-				createBtn,
+				renderCreateBranchItem(h, {
+					commitHash,
+					commitSubject,
+					busy: gate.busy,
+					disabledTitle,
+					enabledOrder,
+					handlers,
+				}),
 			];
 		},
 	});

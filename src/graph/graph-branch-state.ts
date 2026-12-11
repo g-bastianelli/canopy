@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { LocalBranchDeletePlanSchema } from "../branches";
+import { CheckoutTargetSchema, LocalBranchDeletePlanSchema } from "../branches";
 import { CommandErrorSchema } from "../ipc/command-error";
 
 export const branchContextMenuPillOpenerRef = Html.ref(
@@ -25,6 +25,10 @@ export const BranchDialogState = UiSchema.TaggedEnum({
 		initialPlan: Schema.NullOr(LocalBranchDeletePlanSchema),
 		confirmationChanged: Schema.Boolean,
 	},
+	CheckoutBlocked: {
+		target: CheckoutTargetSchema,
+		error: CommandErrorSchema,
+	},
 });
 export type BranchDialogState = typeof BranchDialogState.Type;
 
@@ -33,6 +37,11 @@ export const BranchContextMenuOpener = UiSchema.TaggedEnum({
 	LocalBranch: {
 		branchName: Schema.String,
 		isLossyName: Schema.Boolean,
+		commitHash: Schema.String,
+	},
+	RemoteBranch: {
+		remote: Schema.String,
+		branch: Schema.String,
 		commitHash: Schema.String,
 	},
 });
@@ -53,10 +62,31 @@ export function matchesLocalBranchOpener(
 			target.commitHash === commitHash &&
 			target.branchName === branchName &&
 			target.isLossyName === isLossyName,
+		RemoteBranch: () => false,
+	});
+}
+
+export function matchesRemoteBranchOpener(
+	opener: BranchContextMenuOpener | null | undefined,
+	commitHash: string | undefined,
+	remote: string,
+	branch: string,
+): boolean {
+	if (opener === null || opener === undefined || commitHash === undefined) {
+		return false;
+	}
+	return BranchContextMenuOpener.match(opener, {
+		Commit: () => false,
+		LocalBranch: () => false,
+		RemoteBranch: (target) =>
+			target.commitHash === commitHash &&
+			target.remote === remote &&
+			target.branch === branch,
 	});
 }
 
 export const BranchContextMenuFocusTargetSchema = Schema.Literals([
+	"checkout",
 	"delete",
 	"create",
 ]);
@@ -64,4 +94,5 @@ export const BranchContextMenuFocusTargetSchema = Schema.Literals([
 export const BranchErrorSchema = Schema.Struct({
 	action: Schema.String,
 	error: CommandErrorSchema,
+	note: Schema.NullOr(Schema.String),
 });

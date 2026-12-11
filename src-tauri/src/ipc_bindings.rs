@@ -6,6 +6,7 @@ use crate::commands::worktrees::OpenWorktreeResult;
 use crate::git::branches::{
     BranchNameValidation, CreateBranchResult, DeleteLocalBranchResult, LocalBranchDeletePlan,
 };
+use crate::git::checkout::{CheckoutBranchResult, CheckoutTarget, StashAndSwitchResult};
 use crate::git::commit::{AmendContext, AmendUnavailableReason, CommitResult};
 use crate::git::commit_detail::{ChangedFile, CommitDetail, FileChangeStatus};
 use crate::git::conflicts::{
@@ -123,6 +124,9 @@ pub fn render_typescript_bindings() -> String {
         CreateBranchResult::decl(&cfg),
         LocalBranchDeletePlan::decl(&cfg),
         DeleteLocalBranchResult::decl(&cfg),
+        CheckoutTarget::decl(&cfg),
+        CheckoutBranchResult::decl(&cfg),
+        StashAndSwitchResult::decl(&cfg),
         AmendUnavailableReason::decl(&cfg),
         AmendContext::decl(&cfg),
         CommitResult::decl(&cfg),
@@ -213,6 +217,9 @@ mod tests {
             "export type CreateBranchResult =",
             "export type LocalBranchDeletePlan =",
             "export type DeleteLocalBranchResult =",
+            "export type CheckoutTarget =",
+            "export type CheckoutBranchResult =",
+            "export type StashAndSwitchResult =",
             "export type AmendUnavailableReason =",
             "export type AmendContext =",
             "export type CommitResult =",

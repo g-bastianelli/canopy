@@ -6,6 +6,7 @@ use crate::commands::BackendState;
 use crate::git::branches::{
     self, BranchNameValidation, CreateBranchResult, DeleteLocalBranchResult, LocalBranchDeletePlan,
 };
+use crate::git::checkout::{self, CheckoutBranchResult, CheckoutTarget, StashAndSwitchResult};
 use crate::git::error::CommandError;
 use crate::git::runner::ProcessRunner;
 use crate::repositories::events::{RepositoryEventSink, TauriEventSink};
@@ -80,6 +81,38 @@ pub(crate) async fn delete_local_branch_inner(
         .await
 }
 
+pub(crate) async fn checkout_branch_inner(
+    runner: &Arc<ProcessRunner>,
+    repositories: &Arc<RepositoryRegistry>,
+    repository_id: &RepositoryId,
+    target: CheckoutTarget,
+    events: &Arc<dyn RepositoryEventSink>,
+) -> Result<CheckoutBranchResult, CommandError> {
+    let runner = Arc::clone(runner);
+    let operation = format!("checkout {}", target.display_label());
+    repositories
+        .run_mutating_operation(repository_id, operation, events, move |repo_path| {
+            checkout::checkout_branch(&runner, &repo_path, &target)
+        })
+        .await
+}
+
+pub(crate) async fn stash_and_switch_inner(
+    runner: &Arc<ProcessRunner>,
+    repositories: &Arc<RepositoryRegistry>,
+    repository_id: &RepositoryId,
+    target: CheckoutTarget,
+    events: &Arc<dyn RepositoryEventSink>,
+) -> Result<StashAndSwitchResult, CommandError> {
+    let runner = Arc::clone(runner);
+    let operation = format!("stash and switch to {}", target.display_label());
+    repositories
+        .run_mutating_operation(repository_id, operation, events, move |repo_path| {
+            checkout::stash_and_switch(&runner, &repo_path, &target)
+        })
+        .await
+}
+
 /// Validates a new local branch name against git ref rules and existing
 /// branches without mutating the repository (AC-035).
 #[tauri::command]
@@ -148,6 +181,49 @@ pub(crate) async fn delete_local_branch(
         branch_name,
         expected_tip_hash,
         expected_unreachable_commit_count,
+        &events,
+    )
+    .await
+}
+
+/// Switches the working copy to a local or remote branch via the per-repository
+/// mutating-operation entry point (AC-031, AC-032, AC-033, AC-071).
+#[tauri::command]
+pub(crate) async fn checkout_branch(
+    repository_id: RepositoryId,
+    target: CheckoutTarget,
+    app_handle: AppHandle,
+    state: State<'_, BackendState>,
+) -> Result<CheckoutBranchResult, CommandError> {
+    let runner = state.runner().await?;
+    let events: Arc<dyn RepositoryEventSink> = Arc::new(TauriEventSink::new(app_handle));
+    checkout_branch_inner(
+        &runner,
+        state.repositories(),
+        &repository_id,
+        target,
+        &events,
+    )
+    .await
+}
+
+/// Stashes uncommitted changes (including untracked files) and switches to the
+/// target branch via the per-repository mutating-operation entry point
+/// (AC-033, AC-096, AC-071).
+#[tauri::command]
+pub(crate) async fn stash_and_switch(
+    repository_id: RepositoryId,
+    target: CheckoutTarget,
+    app_handle: AppHandle,
+    state: State<'_, BackendState>,
+) -> Result<StashAndSwitchResult, CommandError> {
+    let runner = state.runner().await?;
+    let events: Arc<dyn RepositoryEventSink> = Arc::new(TauriEventSink::new(app_handle));
+    stash_and_switch_inner(
+        &runner,
+        state.repositories(),
+        &repository_id,
+        target,
         &events,
     )
     .await
@@ -444,5 +520,118 @@ exit 0
                 ),
             ]
         );
+    }
+
+    fn assert_ordered_checkout_op_events(events: &[RecordedOpEvent], repo_id: &RepositoryId) {
+        assert_eq!(
+            events,
+            [
+                RecordedOpEvent::Started(repo_id.clone(), "checkout to-delete".to_owned()),
+                RecordedOpEvent::Finished(repo_id.clone(), "checkout to-delete".to_owned(), true),
+                RecordedOpEvent::Started(repo_id.clone(), "delete branch main".to_owned()),
+                RecordedOpEvent::Finished(repo_id.clone(), "delete branch main".to_owned(), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn slow_post_checkout_hook_on_checkout_holds_operation_lock_and_serializes_mutations() {
+        tauri::async_runtime::block_on(async {
+            let runner = real_git_runner();
+            let repositories = Arc::new(RepositoryRegistry::new());
+            let temp = TempDir::new().expect("temp dir");
+            let (repo_dir, head_commit, started_marker, release_marker) =
+                setup_blocking_repo(&runner, &temp);
+            let session = repositories
+                .open(&runner, repo_dir)
+                .await
+                .expect("open repo");
+            let test_sink = Arc::new(TestEventSink::default());
+            let sink: Arc<dyn RepositoryEventSink> = test_sink.clone();
+
+            let (cr, crep, csink, cid) = (
+                Arc::clone(&runner),
+                Arc::clone(&repositories),
+                Arc::clone(&sink),
+                session.id.clone(),
+            );
+            let checkout_handle = tauri::async_runtime::spawn(async move {
+                checkout_branch_inner(
+                    &cr,
+                    &crep,
+                    &cid,
+                    CheckoutTarget::Local {
+                        branch: "to-delete".to_owned(),
+                    },
+                    &csink,
+                )
+                .await
+            });
+            wait_for_marker(&started_marker);
+
+            assert!(repositories.is_operation_locked(&session.id));
+            assert_eq!(
+                test_sink.snapshot(),
+                vec![RecordedOpEvent::Started(
+                    session.id.clone(),
+                    "checkout to-delete".to_owned(),
+                )]
+            );
+
+            let (dr, drep, dsink, did) = (
+                Arc::clone(&runner),
+                Arc::clone(&repositories),
+                Arc::clone(&sink),
+                session.id.clone(),
+            );
+            let delete_handle = tauri::async_runtime::spawn(async move {
+                delete_local_branch_inner(
+                    &dr,
+                    &drep,
+                    &did,
+                    "main".to_owned(),
+                    head_commit,
+                    0,
+                    &dsink,
+                )
+                .await
+            });
+
+            let validation = validate_new_branch_name_inner(
+                &runner,
+                &repositories,
+                &session.id,
+                "feat/concurrent-checkout-read".to_owned(),
+            )
+            .await
+            .expect("concurrent read succeeds");
+            assert_eq!(
+                validation,
+                BranchNameValidation::Valid {
+                    branch: "feat/concurrent-checkout-read".to_owned(),
+                }
+            );
+
+            fs::write(&release_marker, b"go").expect("write release marker");
+            let switched = checkout_handle
+                .await
+                .expect("join checkout")
+                .expect("checkout succeeds");
+            assert_eq!(switched.branch, "to-delete");
+
+            let deleted = delete_handle
+                .await
+                .expect("join delete")
+                .expect("delete succeeds");
+            assert_eq!(
+                deleted,
+                DeleteLocalBranchResult::Deleted {
+                    branch: "main".to_owned(),
+                    config_cleanup_error: None,
+                }
+            );
+            assert!(!repositories.is_operation_locked(&session.id));
+            assert_ordered_checkout_op_events(&test_sink.snapshot(), &session.id);
+        });
     }
 }
