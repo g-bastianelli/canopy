@@ -412,6 +412,7 @@ struct DivergencePreflightTarget<'a> {
     merge: &'a [u8],
     config_stdout: &'a [u8],
     equivalent_command: &'a str,
+    upstream_display_override: Option<&'a str>,
 }
 
 fn fetch_and_check_divergence(
@@ -419,7 +420,10 @@ fn fetch_and_check_divergence(
     repo_path: &Path,
     target: &DivergencePreflightTarget<'_>,
 ) -> Result<String, CommandError> {
-    let upstream = resolve_upstream_display_name(runner, repo_path, target.remote, target.merge);
+    let upstream = match target.upstream_display_override {
+        Some(display) => display.to_owned(),
+        None => resolve_upstream_display_name(runner, repo_path, target.remote, target.merge),
+    };
     let counts = if target.remote == b"." {
         count_ahead_behind(runner, repo_path, "HEAD...@{upstream}")?
     } else {
@@ -644,6 +648,9 @@ pub(crate) fn run_pull_with_target(
                 merge: &resolved.merge,
                 config_stdout: &config_stdout,
                 equivalent_command: &resolved.equivalent_command,
+                upstream_display_override: explicit_target
+                    .is_some()
+                    .then_some(resolved.upstream_display.as_str()),
             },
         )?
     } else {
@@ -1786,5 +1793,37 @@ mod tests {
         );
         assert!(local.join("seed2.txt").exists());
         assert!(local.join("local1.txt").exists());
+
+        // Even if another upstream was configured later, explicit target divergence
+        // keeps showing the explicit target display name instead of `@{upstream}`.
+        runner
+            .run_git(
+                &local,
+                GitRunMode::Mutation,
+                ["config", "branch.feat/coll.remote", "origin"],
+            )
+            .expect("set remote");
+        runner
+            .run_git(
+                &local,
+                GitRunMode::Mutation,
+                ["config", "branch.feat/coll.merge", "refs/heads/main"],
+            )
+            .expect("set different merge");
+        git_commit(&runner, &seed, "seed3.txt", "s3\n", "seed commit 3");
+        runner
+            .run_git(&seed, GitRunMode::Mutation, ["push", "origin", "feat/coll"])
+            .expect("push seed commit 3");
+        git_commit(&runner, &local, "local2.txt", "l2\n", "local commit 2");
+        let explicit_div = run_pull_with_target(
+            &runner,
+            &local,
+            PullStrategy::Default,
+            Some(&branch_id),
+            None,
+            Some(&explicit),
+        )
+        .expect_err("explicit target still stops on divergence");
+        assert!(explicit_div.message.contains("`origin/feat/coll`"));
     }
 }

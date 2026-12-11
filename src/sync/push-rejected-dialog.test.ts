@@ -20,6 +20,7 @@ describe("PushRejectedDialog (AC-045, AC-084, AC-071)", () => {
 					expectedLocalOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 					remote: "origin",
 					remoteIdentity: "6f726967696e",
+					expectedPushEndpointIdentity: "2f746d702f6f726967696e2e676974",
 					upstream: "origin/main",
 					upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
 					dstRefIdentity: "726566732f68656164732f6d61696e",
@@ -75,6 +76,7 @@ describe("PushRejectedDialog (AC-045, AC-084, AC-071)", () => {
 					expectedLocalOid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 					remote: "origin",
 					remoteIdentity: "6f726967696e",
+					expectedPushEndpointIdentity: "2f746d702f6f726967696e2e676974",
 					upstream: "origin/feat/amend",
 					upstreamIdentity:
 						"6f726967696e:726566732f68656164732f666561742f616d656e64",
@@ -131,6 +133,7 @@ describe("PushRejectedDialog (AC-045, AC-084, AC-071)", () => {
 							branchIdentity: "666561742f616d656e64",
 							expectedLocalOid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 							remoteIdentity: "6f726967696e",
+							expectedPushEndpointIdentity: "2f746d702f6f726967696e2e676974",
 							dstRefIdentity: "726566732f68656164732f666561742f616d656e64",
 							expectedRemoteOid: "2222222222222222222222222222222222222222",
 							setUpstream: false,

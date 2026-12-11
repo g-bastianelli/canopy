@@ -187,6 +187,7 @@ export const RepositoryShellMessage = UiSchema.TaggedEnum({
 		branchIdentity: Schema.String,
 		expectedLocalOid: Schema.String,
 		remoteIdentity: Schema.String,
+		expectedPushEndpointIdentity: Schema.String,
 		dstRefIdentity: Schema.String,
 		expectedRemoteOid: Schema.String,
 		setUpstream: Schema.Boolean,

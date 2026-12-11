@@ -2950,6 +2950,7 @@ describe("RepositoryShell Scene", () => {
 						expectedLocalOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 						remote: "origin",
 						remoteIdentity: "6f726967696e",
+						expectedPushEndpointIdentity: "2f746d702f6f726967696e2e676974",
 						upstream: "origin/main",
 						upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
 						dstRefIdentity: "726566732f68656164732f6d61696e",
@@ -2962,7 +2963,7 @@ describe("RepositoryShell Scene", () => {
 					},
 				};
 				const rejectedDialogKey =
-					"push-rejected-repo-1-6d61696e-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-6f726967696e-1111111111111111111111111111111111111111";
+					"push-rejected-repo-1-6d61696e-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-6f726967696e-2f746d702f6f726967696e2e676974-1111111111111111111111111111111111111111";
 
 				// Remote ahead only -> Pull offered -> clicking Pull can even open PullStrategyDialog if divergent!
 				const divergentError: CommandError = {
@@ -3023,6 +3024,7 @@ describe("RepositoryShell Scene", () => {
 						expectedLocalOid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 						remote: "origin",
 						remoteIdentity: "6f726967696e",
+						expectedPushEndpointIdentity: "2f746d702f6f726967696e2e676974",
 						upstream: "origin/main",
 						upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
 						dstRefIdentity: "726566732f68656164732f6d61696e",
@@ -3035,7 +3037,7 @@ describe("RepositoryShell Scene", () => {
 					},
 				};
 				const divergedDialogKey =
-					"push-rejected-repo-1-6d61696e-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-6f726967696e-2222222222222222222222222222222222222222";
+					"push-rejected-repo-1-6d61696e-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-6f726967696e-2f746d702f6f726967696e2e676974-2222222222222222222222222222222222222222";
 				const staleLeaseError: CommandError = {
 					message: "! [rejected] main -> main (stale info)",
 					output: "! [rejected] main -> main (stale info)",
@@ -3056,6 +3058,7 @@ describe("RepositoryShell Scene", () => {
 							branchIdentity: "6d61696e",
 							expectedLocalOid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 							remoteIdentity: "6f726967696e",
+							expectedPushEndpointIdentity: "2f746d702f6f726967696e2e676974",
 							dstRefIdentity: "726566732f68656164732f6d61696e",
 							expectedRemoteOid: "2222222222222222222222222222222222222222",
 							setUpstream: false,
@@ -3172,6 +3175,7 @@ describe("RepositoryShell Scene", () => {
 						expectedLocalOid: "cccccccccccccccccccccccccccccccccccccccc",
 						remote: "origin",
 						remoteIdentity: "6f726967696e",
+						expectedPushEndpointIdentity: "2f746d702f6f726967696e2e676974",
 						upstream: "origin/topic",
 						upstreamIdentity: null,
 						dstRefIdentity: "726566732f68656164732f746f706963",
@@ -3184,7 +3188,7 @@ describe("RepositoryShell Scene", () => {
 					},
 				};
 				const firstPushDialogKey =
-					"push-rejected-repo-1-746f706963-cccccccccccccccccccccccccccccccccccccccc-6f726967696e-dddddddddddddddddddddddddddddddddddddddd";
+					"push-rejected-repo-1-746f706963-cccccccccccccccccccccccccccccccccccccccc-6f726967696e-2f746d702f6f726967696e2e676974-dddddddddddddddddddddddddddddddddddddddd";
 				const divergentError: CommandError = {
 					message: "Diverged",
 					output: "",

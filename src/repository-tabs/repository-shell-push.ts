@@ -190,6 +190,7 @@ export const pushUpdateHandlers = {
 			branchIdentity,
 			expectedLocalOid,
 			remoteIdentity,
+			expectedPushEndpointIdentity,
 			dstRefIdentity,
 			expectedRemoteOid,
 			setUpstream,
@@ -198,6 +199,7 @@ export const pushUpdateHandlers = {
 			readonly branchIdentity: string;
 			readonly expectedLocalOid: string;
 			readonly remoteIdentity: string;
+			readonly expectedPushEndpointIdentity: string;
 			readonly dstRefIdentity: string;
 			readonly expectedRemoteOid: string;
 			readonly setUpstream: boolean;
@@ -208,6 +210,7 @@ export const pushUpdateHandlers = {
 			expectedBranchIdentity: branchIdentity,
 			expectedLocalOid,
 			remoteIdentity,
+			expectedPushEndpointIdentity,
 			dstRefIdentity,
 			expectedRemoteOid,
 			setUpstream,
@@ -287,6 +290,7 @@ export function renderShellPushDialogs(
 				branchIdentity,
 				expectedLocalOid,
 				remoteIdentity,
+				expectedPushEndpointIdentity,
 				dstRefIdentity,
 				expectedRemoteOid,
 				setUpstream,
@@ -296,6 +300,7 @@ export function renderShellPushDialogs(
 					branchIdentity,
 					expectedLocalOid,
 					remoteIdentity,
+					expectedPushEndpointIdentity,
 					dstRefIdentity,
 					expectedRemoteOid,
 					setUpstream,

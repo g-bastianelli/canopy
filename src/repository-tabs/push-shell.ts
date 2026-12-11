@@ -26,6 +26,7 @@ export const PushRejectedStateSchema = Schema.Struct({
 	expectedLocalOid: Schema.String,
 	remote: Schema.String,
 	remoteIdentity: Schema.String,
+	expectedPushEndpointIdentity: Schema.String,
 	upstream: Schema.String,
 	upstreamIdentity: Schema.NullOr(Schema.String),
 	dstRefIdentity: Schema.String,
@@ -164,6 +165,7 @@ export function applyPushFailure(
 					expectedLocalOid: info.expectedLocalOid,
 					remote: info.remote,
 					remoteIdentity: info.remoteIdentity,
+					expectedPushEndpointIdentity: info.expectedPushEndpointIdentity,
 					upstream: info.upstream,
 					upstreamIdentity: info.upstreamIdentity,
 					dstRefIdentity: info.dstRefIdentity,
@@ -252,6 +254,7 @@ export function renderActivePushRejectedDialog<Msg>(
 			readonly branchIdentity: string;
 			readonly expectedLocalOid: string;
 			readonly remoteIdentity: string;
+			readonly expectedPushEndpointIdentity: string;
 			readonly dstRefIdentity: string;
 			readonly expectedRemoteOid: string;
 			readonly setUpstream: boolean;
@@ -264,7 +267,7 @@ export function renderActivePushRejectedDialog<Msg>(
 		return View.text("");
 	}
 	return PushRejectedDialog(h, {
-		key: `push-rejected-${options.repositoryId}-${rejected.branchIdentity}-${rejected.expectedLocalOid}-${rejected.remoteIdentity}-${rejected.expectedRemoteOid}`,
+		key: `push-rejected-${options.repositoryId}-${rejected.branchIdentity}-${rejected.expectedLocalOid}-${rejected.remoteIdentity}-${rejected.expectedPushEndpointIdentity}-${rejected.expectedRemoteOid}`,
 		props: {
 			repositoryId: options.repositoryId,
 			branch: rejected.branch,
@@ -272,6 +275,7 @@ export function renderActivePushRejectedDialog<Msg>(
 			expectedLocalOid: rejected.expectedLocalOid,
 			remote: rejected.remote,
 			remoteIdentity: rejected.remoteIdentity,
+			expectedPushEndpointIdentity: rejected.expectedPushEndpointIdentity,
 			upstream: rejected.upstream,
 			upstreamIdentity: rejected.upstreamIdentity,
 			dstRefIdentity: rejected.dstRefIdentity,

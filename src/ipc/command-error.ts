@@ -27,6 +27,7 @@ function isPushRejectedFailure(value: Record<string, unknown>): boolean {
 		typeof value["expectedLocalOid"] === "string" &&
 		typeof value["remote"] === "string" &&
 		typeof value["remoteIdentity"] === "string" &&
+		typeof value["expectedPushEndpointIdentity"] === "string" &&
 		typeof value["upstream"] === "string" &&
 		(value["upstreamIdentity"] === null ||
 			typeof value["upstreamIdentity"] === "string") &&

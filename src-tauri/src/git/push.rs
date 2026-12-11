@@ -87,6 +87,7 @@ pub enum PushMode {
         expected_branch_identity: String,
         expected_local_oid: String,
         remote_identity: String,
+        expected_push_endpoint_identity: String,
         dst_ref_identity: String,
         expected_remote_oid: String,
         set_upstream: bool,
@@ -130,6 +131,7 @@ struct ResolvedPushPlan {
     dst_ref_bytes: Vec<u8>,
     raw_merge_bytes: Option<Vec<u8>>,
     set_upstream: bool,
+    post_push_set_upstream: bool,
     has_upstream: bool,
     source_local_oid: Option<String>,
     force_lease_oid: Option<String>,
@@ -244,8 +246,11 @@ fn parse_branch_push_upstream(
     merge_key.extend_from_slice(branch_bytes);
     merge_key.extend_from_slice(b".merge");
 
-    let mut remotes = Vec::new();
-    let mut merges = Vec::new();
+    // `branch.<name>.remote` is single-valued (last entry wins across Git config
+    // precedence), whereas `branch.<name>.merge` is multi-valued (even empty entries count).
+    let mut remote: Option<Vec<u8>> = None;
+    let mut merge_entry_count = 0usize;
+    let mut merge: Option<Vec<u8>> = None;
 
     for entry in config_null.split(|&byte| byte == 0) {
         if entry.is_empty() {
@@ -255,29 +260,21 @@ fn parse_branch_push_upstream(
             Some(pos) => (&entry[..pos], Some(&entry[pos + 1..])),
             None => (entry, None),
         };
-        if key == remote_key.as_slice()
-            && let Some(val) = value_opt.filter(|val| !val.is_empty())
-        {
-            remotes.push(val.to_vec());
-        } else if key == merge_key.as_slice()
-            && let Some(val) = value_opt.filter(|val| !val.is_empty())
-        {
-            merges.push(val.to_vec());
+        if key == remote_key.as_slice() {
+            remote = value_opt.filter(|val| !val.is_empty()).map(<[u8]>::to_vec);
+        } else if key == merge_key.as_slice() {
+            merge_entry_count += 1;
+            merge = value_opt.filter(|val| !val.is_empty()).map(<[u8]>::to_vec);
         }
     }
 
-    if remotes.len() > 1 {
-        return BranchPushUpstream::Ambiguous(format!(
-            "Branch `{branch_name}` configures multiple `branch.{branch_name}.remote` entries; resolve the configuration before pushing."
-        ));
-    }
-    if merges.len() > 1 {
+    if merge_entry_count > 1 {
         return BranchPushUpstream::Ambiguous(format!(
             "Branch `{branch_name}` configures multiple `branch.{branch_name}.merge` entries; resolve the configuration before pushing."
         ));
     }
 
-    match (remotes.into_iter().next(), merges.into_iter().next()) {
+    match (remote, merge) {
         (Some(remote), Some(merge)) => BranchPushUpstream::Configured { remote, merge },
         _ => BranchPushUpstream::None,
     }
@@ -520,6 +517,7 @@ fn resolve_default_push(
                 dst_ref_bytes,
                 raw_merge_bytes: Some(merge),
                 set_upstream: false,
+                post_push_set_upstream: false,
                 has_upstream: true,
                 source_local_oid: None,
                 force_lease_oid: None,
@@ -546,6 +544,7 @@ fn resolve_default_push(
                 dst_ref_bytes,
                 raw_merge_bytes: None,
                 set_upstream: true,
+                post_push_set_upstream: false,
                 has_upstream: false,
                 source_local_oid: None,
                 force_lease_oid: None,
@@ -590,6 +589,7 @@ fn resolve_set_upstream_push(
         dst_ref_bytes,
         raw_merge_bytes: None,
         set_upstream: true,
+        post_push_set_upstream: false,
         has_upstream: false,
         source_local_oid: None,
         force_lease_oid: None,
@@ -598,7 +598,7 @@ fn resolve_set_upstream_push(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "verifies branch, local HEAD OID, remote, target ref, and expected remote commit OID identities together"
+    reason = "verifies branch, local HEAD OID, remote, push endpoint, target ref, and expected remote commit OID identities together"
 )]
 fn resolve_force_with_lease_push(
     runner: &ProcessRunner,
@@ -610,6 +610,7 @@ fn resolve_force_with_lease_push(
     expected_branch_identity: &str,
     expected_local_oid: &str,
     remote_identity: &str,
+    expected_push_endpoint_identity: &str,
     dst_ref_identity: &str,
     expected_remote_oid: &str,
     set_upstream: bool,
@@ -661,14 +662,24 @@ fn resolve_force_with_lease_push(
         }
     };
 
+    let current_endpoint = read_push_endpoint_identity(runner, repo_path, &remote_bytes)?;
+    if current_endpoint.as_deref() != Some(expected_push_endpoint_identity) {
+        return Err(CommandError::internal(format!(
+            "Push endpoint for remote `{}` changed after confirmation; run Push again.",
+            String::from_utf8_lossy(&remote_bytes)
+        )));
+    }
+
     let will_set_upstream = set_upstream && !has_upstream;
     Ok(ResolvedPushPlan {
         remote_bytes,
         dst_ref_bytes,
         raw_merge_bytes,
-        set_upstream: will_set_upstream,
+        // Always push the confirmed OID (never re-read HEAD), setting tracking afterwards if needed.
+        set_upstream: false,
+        post_push_set_upstream: will_set_upstream,
         has_upstream,
-        source_local_oid: (!will_set_upstream).then_some(current_local_oid),
+        source_local_oid: Some(current_local_oid),
         force_lease_oid: Some(expected_remote_oid.to_owned()),
     })
 }
@@ -711,6 +722,7 @@ fn resolve_push_plan(
             expected_branch_identity,
             expected_local_oid,
             remote_identity,
+            expected_push_endpoint_identity,
             dst_ref_identity,
             expected_remote_oid,
             set_upstream,
@@ -724,6 +736,7 @@ fn resolve_push_plan(
             expected_branch_identity,
             expected_local_oid,
             remote_identity,
+            expected_push_endpoint_identity,
             dst_ref_identity,
             expected_remote_oid,
             *set_upstream,
@@ -807,11 +820,15 @@ fn count_ahead_behind_os(
     }
 }
 
-fn fetch_and_push_urls_match(
+fn read_push_endpoint_identity(
     runner: &ProcessRunner,
     repo_path: &Path,
-    remote_os: &OsStr,
-) -> Result<bool, CommandError> {
+    remote_bytes: &[u8],
+) -> Result<Option<String>, CommandError> {
+    if remote_bytes == b"." {
+        return Ok(Some(encode_bytes_hex(b".")));
+    }
+    let remote_os = OsStr::from_bytes(remote_bytes);
     let fetch_out = runner.run_git_output(
         repo_path,
         GitRunMode::Read,
@@ -823,7 +840,7 @@ fn fetch_and_push_urls_match(
         ],
     )?;
     if !fetch_out.success {
-        return Ok(false);
+        return Ok(None);
     }
     let push_out = runner.run_git_output(
         repo_path,
@@ -838,19 +855,24 @@ fn fetch_and_push_urls_match(
         ],
     )?;
     if !push_out.success {
-        return Ok(false);
+        return Ok(None);
     }
     let fetch_url = fetch_out
         .stdout
         .strip_suffix(b"\n")
         .unwrap_or(&fetch_out.stdout);
+    let fetch_url = fetch_url.strip_suffix(b"\r").unwrap_or(fetch_url);
     let push_urls: Vec<&[u8]> = push_out
         .stdout
         .split(|&byte| byte == b'\n')
         .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
         .filter(|line| !line.is_empty())
         .collect();
-    Ok(!fetch_url.is_empty() && push_urls.len() == 1 && push_urls[0] == fetch_url)
+    if !fetch_url.is_empty() && push_urls.len() == 1 && push_urls[0] == fetch_url {
+        Ok(Some(encode_bytes_hex(fetch_url)))
+    } else {
+        Ok(None)
+    }
 }
 
 fn fetch_and_classify_push_rejection(
@@ -861,6 +883,11 @@ fn fetch_and_classify_push_rejection(
     plan: &ResolvedPushPlan,
 ) -> Result<Option<PushRejectedInfo>, CommandError> {
     let Some(expected_local_oid) = read_commit_oid(runner, repo_path, OsStr::new("HEAD^{commit}"))?
+    else {
+        return Ok(None);
+    };
+    let Some(expected_push_endpoint_identity) =
+        read_push_endpoint_identity(runner, repo_path, &plan.remote_bytes)?
     else {
         return Ok(None);
     };
@@ -876,9 +903,6 @@ fn fetch_and_classify_push_rejection(
         (oid, counts)
     } else {
         let remote_os = OsStr::from_bytes(&plan.remote_bytes);
-        if !fetch_and_push_urls_match(runner, repo_path, remote_os)? {
-            return Ok(None);
-        }
         let dst_os = OsStr::from_bytes(&plan.dst_ref_bytes);
 
         let fetch_remote = runner.run_git_output(
@@ -948,6 +972,7 @@ fn fetch_and_classify_push_rejection(
         expected_local_oid,
         remote: String::from_utf8_lossy(&plan.remote_bytes).into_owned(),
         remote_identity: encode_bytes_hex(&plan.remote_bytes),
+        expected_push_endpoint_identity,
         upstream,
         upstream_identity,
         dst_ref_identity: encode_bytes_hex(&plan.dst_ref_bytes),
@@ -958,6 +983,47 @@ fn fetch_and_classify_push_rejection(
         can_force_with_lease,
         set_upstream: !plan.has_upstream,
     }))
+}
+
+fn configure_branch_upstream(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    branch_bytes: &[u8],
+    remote_bytes: &[u8],
+    dst_ref_bytes: &[u8],
+) -> Result<(), CommandError> {
+    let mut remote_key = Vec::with_capacity(b"branch..remote".len() + branch_bytes.len());
+    remote_key.extend_from_slice(b"branch.");
+    remote_key.extend_from_slice(branch_bytes);
+    remote_key.extend_from_slice(b".remote");
+
+    let mut merge_key = Vec::with_capacity(b"branch..merge".len() + branch_bytes.len());
+    merge_key.extend_from_slice(b"branch.");
+    merge_key.extend_from_slice(branch_bytes);
+    merge_key.extend_from_slice(b".merge");
+
+    for (key, value) in [(&remote_key, remote_bytes), (&merge_key, dst_ref_bytes)] {
+        let args = [
+            OsStr::new("config"),
+            OsStr::new("--replace-all"),
+            OsStr::new("--"),
+            OsStr::from_bytes(key),
+            OsStr::from_bytes(value),
+        ];
+        let cmd_args: Vec<OsString> = args.iter().map(|arg| arg.to_os_string()).collect();
+        let cmd_str = format_command_line("git", &cmd_args);
+        let output = runner.run_git_output(repo_path, GitRunMode::Mutation, args)?;
+        if !output.success {
+            return Err(CommandError::from_git_failure(
+                cmd_str,
+                output.exit_code,
+                &output.stdout,
+                &output.stderr,
+                FailureClass::Other,
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Pushes the checked-out branch according to `mode`, classifying rejected
@@ -1007,8 +1073,18 @@ pub(crate) fn run_push(
 
     let output = runner.run_git_output(repo_path, GitRunMode::Mutation, push_args)?;
     if output.success {
+        if plan.post_push_set_upstream {
+            configure_branch_upstream(
+                runner,
+                repo_path,
+                &branch_bytes,
+                &plan.remote_bytes,
+                &plan.dst_ref_bytes,
+            )?;
+        }
         let remote = String::from_utf8_lossy(&plan.remote_bytes).into_owned();
-        let upstream = if plan.has_upstream || plan.set_upstream {
+        let sets_upstream = plan.set_upstream || plan.post_push_set_upstream;
+        let upstream = if plan.has_upstream || sets_upstream {
             resolve_upstream_display_name(
                 runner,
                 repo_path,
@@ -1023,7 +1099,7 @@ pub(crate) fn run_push(
             remote,
             upstream,
             command: equivalent_command,
-            set_upstream: plan.set_upstream,
+            set_upstream: sets_upstream,
             forced_with_lease: plan.force_lease_oid.is_some(),
         });
     }
@@ -1738,33 +1814,33 @@ mod tests {
         assert!(info.can_force_with_lease);
         assert_eq!(info.expected_remote_oid, r1_oid);
 
-        // If local branch moves after rejection, ForceWithLease with stale local OID is refused.
-        git_commit(&runner, &local, "l2.txt", "l2\n", "local commit 2");
-        let moved_local_err = run_push(
-            &runner,
-            &local,
-            &PushMode::ForceWithLease {
-                expected_branch_identity: info.branch_identity.clone(),
-                expected_local_oid: info.expected_local_oid.clone(),
-                remote_identity: info.remote_identity.clone(),
-                dst_ref_identity: info.dst_ref_identity.clone(),
-                expected_remote_oid: info.expected_remote_oid.clone(),
-                set_upstream: info.set_upstream,
-            },
-        )
-        .expect_err("moved local HEAD must require fresh confirmation");
-        assert_eq!(moved_local_err.failure_class, FailureClass::Other);
-        assert!(moved_local_err.message.contains("moved after"));
-
-        // Advance remote so r1_oid also becomes a stale lease, re-push to refresh both OIDs.
+        // 1. Stale remote lease (r1_oid after remote moves to r2_oid, local unchanged) must be refused.
         git_commit(&runner, &seed, "r2.txt", "r2\n", "remote commit 2");
         runner
             .run_git(&seed, GitRunMode::Mutation, ["push", "origin", "main"])
             .expect("push r2");
         let r2_oid = rev_parse_oid(&runner, &seed, "HEAD");
 
+        let stale_remote_err = run_push(
+            &runner,
+            &local,
+            &PushMode::ForceWithLease {
+                expected_branch_identity: info.branch_identity.clone(),
+                expected_local_oid: info.expected_local_oid.clone(),
+                remote_identity: info.remote_identity.clone(),
+                expected_push_endpoint_identity: info.expected_push_endpoint_identity.clone(),
+                dst_ref_identity: info.dst_ref_identity.clone(),
+                expected_remote_oid: info.expected_remote_oid.clone(),
+                set_upstream: info.set_upstream,
+            },
+        )
+        .expect_err("stale remote lease must be refused by git");
+        assert_eq!(stale_remote_err.failure_class, FailureClass::Other);
+        assert_eq!(rev_parse_oid(&runner, &bare, "refs/heads/main"), r2_oid);
+
+        // 2. Refresh rejection and succeed with exact confirmed local OID and remote lease.
         let fresh_err = run_push(&runner, &local, &default_push_mode())
-            .expect_err("re-push gets fresh local and remote OIDs");
+            .expect_err("re-push gets fresh remote OID");
         let fresh_info = match &fresh_err.failure_class {
             FailureClass::PushRejected(info) => Some(info.clone()),
             _ => None,
@@ -1779,6 +1855,7 @@ mod tests {
                 expected_branch_identity: fresh_info.branch_identity,
                 expected_local_oid: fresh_info.expected_local_oid.clone(),
                 remote_identity: fresh_info.remote_identity,
+                expected_push_endpoint_identity: fresh_info.expected_push_endpoint_identity,
                 dst_ref_identity: fresh_info.dst_ref_identity,
                 expected_remote_oid: fresh_info.expected_remote_oid,
                 set_upstream: fresh_info.set_upstream,
@@ -1796,6 +1873,151 @@ mod tests {
             rev_parse_oid(&runner, &bare, "refs/heads/main"),
             rev_parse_oid(&runner, &local, "HEAD")
         );
+    }
+
+    #[test]
+    fn force_with_lease_refuses_moved_local_commit_and_changed_push_endpoint() {
+        let temp = TempDir::new().expect("temp dir");
+        let runner = isolated_git_runner(temp.path());
+        let (_bare, seed, local) = setup_cloned_repo_with_bare_remote(&runner, &temp);
+
+        git_commit(&runner, &seed, "r1.txt", "r1\n", "remote 1");
+        runner
+            .run_git(&seed, GitRunMode::Mutation, ["push", "origin", "main"])
+            .expect("push r1");
+        git_commit(&runner, &local, "l1.txt", "l1\n", "local 1");
+
+        let err = run_push(&runner, &local, &default_push_mode()).expect_err("rejected");
+        let info = match &err.failure_class {
+            FailureClass::PushRejected(info) => Some(info.clone()),
+            _ => None,
+        }
+        .expect("expected PushRejected");
+
+        // Changing pushurl after confirmation must refuse force-with-lease.
+        let other_bare = temp.path().join("fork.git");
+        init_bare(&runner, &other_bare);
+        runner
+            .run_git(
+                &local,
+                GitRunMode::Mutation,
+                [
+                    "config",
+                    "remote.origin.pushurl",
+                    &other_bare.to_string_lossy(),
+                ],
+            )
+            .expect("set pushurl");
+        let endpoint_err = run_push(
+            &runner,
+            &local,
+            &PushMode::ForceWithLease {
+                expected_branch_identity: info.branch_identity.clone(),
+                expected_local_oid: info.expected_local_oid.clone(),
+                remote_identity: info.remote_identity.clone(),
+                expected_push_endpoint_identity: info.expected_push_endpoint_identity.clone(),
+                dst_ref_identity: info.dst_ref_identity.clone(),
+                expected_remote_oid: info.expected_remote_oid.clone(),
+                set_upstream: info.set_upstream,
+            },
+        )
+        .expect_err("changed pushurl must refuse force-with-lease");
+        assert!(endpoint_err.message.contains("Push endpoint"));
+
+        // Moving local HEAD must also refuse stale local OID before push.
+        runner
+            .run_git(
+                &local,
+                GitRunMode::Mutation,
+                ["config", "--unset", "remote.origin.pushurl"],
+            )
+            .expect("unset pushurl");
+        git_commit(&runner, &local, "l2.txt", "l2\n", "local 2");
+        let local_err = run_push(
+            &runner,
+            &local,
+            &PushMode::ForceWithLease {
+                expected_branch_identity: info.branch_identity,
+                expected_local_oid: info.expected_local_oid,
+                remote_identity: info.remote_identity,
+                expected_push_endpoint_identity: info.expected_push_endpoint_identity,
+                dst_ref_identity: info.dst_ref_identity,
+                expected_remote_oid: info.expected_remote_oid,
+                set_upstream: info.set_upstream,
+            },
+        )
+        .expect_err("moved local HEAD must refuse stale local OID");
+        assert!(local_err.message.contains("moved after"));
+    }
+
+    #[test]
+    fn first_push_force_with_lease_pins_local_commit_and_sets_upstream() {
+        let temp = TempDir::new().expect("temp dir");
+        let runner = isolated_git_runner(temp.path());
+        let (bare, seed, local) = setup_cloned_repo_with_bare_remote(&runner, &temp);
+
+        runner
+            .run_git(&seed, GitRunMode::Mutation, ["checkout", "-b", "topic"])
+            .expect("seed topic");
+        git_commit(&runner, &seed, "s1.txt", "s1\n", "seed topic commit");
+        runner
+            .run_git(&seed, GitRunMode::Mutation, ["push", "origin", "topic"])
+            .expect("push seed topic");
+
+        runner
+            .run_git(&local, GitRunMode::Mutation, ["checkout", "-b", "topic"])
+            .expect("local topic");
+        git_commit(&runner, &local, "l1.txt", "l1\n", "local topic commit");
+
+        let err = run_push(&runner, &local, &default_push_mode()).expect_err("first push rejected");
+        let info = match &err.failure_class {
+            FailureClass::PushRejected(info) => Some(info.clone()),
+            _ => None,
+        }
+        .expect("expected PushRejected");
+        assert!(info.set_upstream);
+
+        let pushed = run_push(
+            &runner,
+            &local,
+            &PushMode::ForceWithLease {
+                expected_branch_identity: info.branch_identity,
+                expected_local_oid: info.expected_local_oid.clone(),
+                remote_identity: info.remote_identity,
+                expected_push_endpoint_identity: info.expected_push_endpoint_identity,
+                dst_ref_identity: info.dst_ref_identity,
+                expected_remote_oid: info.expected_remote_oid,
+                set_upstream: info.set_upstream,
+            },
+        )
+        .expect("first-push force-with-lease succeeds");
+        assert!(pushed.set_upstream);
+        assert!(pushed.forced_with_lease);
+        assert!(pushed.command.contains(&info.expected_local_oid));
+        assert_eq!(pushed.upstream, "origin/topic");
+        assert_eq!(
+            rev_parse_oid(&runner, &bare, "refs/heads/topic"),
+            info.expected_local_oid
+        );
+    }
+
+    #[test]
+    fn parse_branch_push_upstream_honors_last_remote_override_and_counts_empty_merge() {
+        let remote_override = b"branch.main.remote\norigin\0branch.main.remote\nfork\0branch.main.merge\nrefs/heads/main\0";
+        let (remote, merge) = match parse_branch_push_upstream(remote_override, "main", b"main") {
+            BranchPushUpstream::Configured { remote, merge } => Some((remote, merge)),
+            _ => None,
+        }
+        .expect("expected last remote override to win");
+        assert_eq!(remote, b"fork");
+        assert_eq!(merge, b"refs/heads/main");
+
+        let empty_dup_merge =
+            b"branch.main.remote\norigin\0branch.main.merge\nrefs/heads/main\0branch.main.merge\0";
+        assert!(matches!(
+            parse_branch_push_upstream(empty_dup_merge, "main", b"main"),
+            BranchPushUpstream::Ambiguous(_)
+        ));
     }
 
     #[test]

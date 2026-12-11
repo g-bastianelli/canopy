@@ -423,6 +423,7 @@ describe("SyncIpc", () => {
 						expectedLocalOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 						remote: "origin",
 						remoteIdentity: "6f726967696e",
+						expectedPushEndpointIdentity: "2f746d702f6f726967696e2e676974",
 						upstream: "origin/main",
 						upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
 						dstRefIdentity: "726566732f68656164732f6d61696e",

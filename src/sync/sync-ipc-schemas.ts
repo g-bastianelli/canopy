@@ -226,6 +226,7 @@ function isPushMode(value: unknown): value is PushMode {
 				typeof value["expectedBranchIdentity"] === "string" &&
 				typeof value["expectedLocalOid"] === "string" &&
 				typeof value["remoteIdentity"] === "string" &&
+				typeof value["expectedPushEndpointIdentity"] === "string" &&
 				typeof value["dstRefIdentity"] === "string" &&
 				typeof value["expectedRemoteOid"] === "string" &&
 				typeof value["setUpstream"] === "boolean"
