@@ -4,17 +4,20 @@ import { DEFAULT_HISTORY_PAGE_SIZE, REPOSITORY_EVENTS } from "./bindings";
 import type {
 	AmendContext,
 	AmendUnavailableReason,
+	ApplyStashResult,
 	BranchNameValidation,
 	CommandError,
 	CommitDetail,
 	CommitResult,
 	CreateBranchResult,
+	CreateStashResult,
 	DeleteLocalBranchResult,
 	DiffLineKind,
 	DiffLineRef,
 	DiscardEntryKind,
 	DiscardTarget,
 	DiscardUnstagedResult,
+	DropStashResult,
 	FailureClass,
 	FileChangeStatus,
 	FileDiff,
@@ -25,6 +28,7 @@ import type {
 	OpenWorktreeResult,
 	RepositoryOperation,
 	RepositorySession,
+	StashEntry,
 	WorkingCopyChangeType,
 	WorkingCopyFileDiff,
 	WorkingCopySide,
@@ -116,8 +120,54 @@ function isGraphSnapshot(value: unknown): value is GraphSnapshot {
 		value !== null &&
 		"refs" in value &&
 		"worktrees" in value &&
+		"stashes" in value &&
 		"history" in value
 	);
+}
+
+function formatCreateStashResult(result: CreateStashResult): string {
+	switch (result.kind) {
+		case "created": {
+			return `created:${result.stash.hash}`;
+		}
+		case "nothingToStash": {
+			return "nothing";
+		}
+		default: {
+			return assertNever(result);
+		}
+	}
+}
+
+function formatApplyStashResult(result: ApplyStashResult): string {
+	switch (result.kind) {
+		case "applied": {
+			return `applied:${result.hash}:${result.dropped}`;
+		}
+		case "refusedDirtyWorkingCopy": {
+			return `dirty:${result.changedFileCount}`;
+		}
+		case "notFound": {
+			return `missing:${result.hash}`;
+		}
+		default: {
+			return assertNever(result);
+		}
+	}
+}
+
+function formatDropStashResult(result: DropStashResult): string {
+	switch (result.kind) {
+		case "dropped": {
+			return `dropped:${result.hash}`;
+		}
+		case "notFound": {
+			return `missing:${result.hash}`;
+		}
+		default: {
+			return assertNever(result);
+		}
+	}
 }
 
 function formatFileChangeStatus(status: FileChangeStatus): string {
@@ -467,6 +517,7 @@ describe("generated IPC bindings", () => {
 				tags: [],
 			},
 			worktrees: [],
+			stashes: [],
 			history: {
 				commits: [
 					{
@@ -778,5 +829,48 @@ describe("generated IPC bindings", () => {
 		expect(Schema.decodeUnknownSync(CommitResultSchema)(rawResult)).toEqual(
 			result,
 		);
+	});
+
+	it("supports exhaustive matching on stash IPC contract types", () => {
+		const stash: StashEntry = {
+			hash: "3333333333333333333333333333333333333333",
+			baseCommit: "1111111111111111111111111111111111111111",
+			message: "WIP on main: init",
+			timestamp: 1_733_600_100,
+			selector: "refs/stash@{0}",
+		};
+		const created: CreateStashResult = { kind: "created", stash };
+		const nothing: CreateStashResult = { kind: "nothingToStash" };
+		const applied: ApplyStashResult = {
+			kind: "applied",
+			hash: stash.hash,
+			dropped: true,
+		};
+		const dirty: ApplyStashResult = {
+			kind: "refusedDirtyWorkingCopy",
+			changedFileCount: 2,
+			reason: "working copy must be clean",
+		};
+		const applyMissing: ApplyStashResult = {
+			kind: "notFound",
+			hash: stash.hash,
+		};
+		const dropped: DropStashResult = {
+			kind: "dropped",
+			hash: stash.hash,
+			message: stash.message,
+		};
+		const dropMissing: DropStashResult = {
+			kind: "notFound",
+			hash: stash.hash,
+		};
+
+		expect(formatCreateStashResult(created)).toBe(`created:${stash.hash}`);
+		expect(formatCreateStashResult(nothing)).toBe("nothing");
+		expect(formatApplyStashResult(applied)).toBe(`applied:${stash.hash}:true`);
+		expect(formatApplyStashResult(dirty)).toBe("dirty:2");
+		expect(formatApplyStashResult(applyMissing)).toBe(`missing:${stash.hash}`);
+		expect(formatDropStashResult(dropped)).toBe(`dropped:${stash.hash}`);
+		expect(formatDropStashResult(dropMissing)).toBe(`missing:${stash.hash}`);
 	});
 });

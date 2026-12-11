@@ -1,6 +1,7 @@
 import { Effect, Queue, Schema, Stream } from "effect";
 import { Command, Mount } from "effect/ui";
 import { HtmlCommand } from "effect/ui/html";
+import { ObserveDiffViewport } from "../commit-detail";
 import type { OperationStateValue } from "../components";
 import type { WorkingCopyEntry } from "../ipc/bindings";
 import { selectedKeysToDiffLineRefs } from "./line-selection";
@@ -16,6 +17,7 @@ import {
 	type WorkingCopyPanelModel,
 	type WorkingCopySectionId,
 	WORKING_COPY_SECTION_PAGE_SIZE,
+	WorkingCopyPanelMessage,
 	beginEntryDiffLoad,
 	clearEntryDiffModel,
 	createInitialWorkingCopyPanelModel,
@@ -282,4 +284,30 @@ export function planLineMutationCommand(
 				selectedLines,
 				expectedFingerprint: diff.diffFingerprint,
 			});
+}
+
+export function buildWorkingCopyMounts(
+	selectedEntryKey: string | null,
+	statusRevision: number | undefined,
+	diffScrollResetToken: number,
+) {
+	const syncMount = ObserveWorkingCopySync({
+		selectedEntryKey,
+		statusRevision: statusRevision ?? 0,
+	}).pipe(
+		Mount.map(({ selectedEntryKey: nextKey, statusRevision: nextRevision }) =>
+			WorkingCopyPanelMessage.ObservedWorkingCopySync({
+				selectedEntryKey: nextKey,
+				statusRevision: nextRevision,
+			}),
+		),
+	);
+	const diffMount = ObserveDiffViewport({
+		diffGeneration: diffScrollResetToken,
+	}).pipe(
+		Mount.map((height) =>
+			WorkingCopyPanelMessage.ResizedDiffViewport({ height }),
+		),
+	);
+	return { syncMount, diffMount };
 }

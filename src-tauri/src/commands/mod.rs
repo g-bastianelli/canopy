@@ -4,6 +4,7 @@ pub mod commit_detail;
 pub mod environment;
 pub mod graph;
 pub mod repositories;
+pub mod stashes;
 pub mod tabs;
 pub mod working_copy;
 pub mod worktrees;

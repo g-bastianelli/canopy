@@ -13,6 +13,7 @@ import type {
 	WorktreeInfo,
 } from "../ipc/bindings";
 import { isRecord } from "../ipc/command-error";
+import { isStashEntry } from "../working-copy";
 
 function isStringArray(value: unknown): value is Array<string> {
 	return (
@@ -156,6 +157,8 @@ function isGraphSnapshot(value: unknown): value is GraphSnapshot {
 		isRepositoryRefs(value["refs"]) &&
 		Array.isArray(value["worktrees"]) &&
 		value["worktrees"].every(isWorktreeInfo) &&
+		Array.isArray(value["stashes"]) &&
+		value["stashes"].every(isStashEntry) &&
 		isHistoryPage(value["history"])
 	);
 }

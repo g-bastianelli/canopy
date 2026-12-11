@@ -14,11 +14,13 @@ import {
 } from "./graph-branch-state";
 import { GraphIpc } from "./graph-ipc";
 import { ReloadGraphPages } from "./graph-reload-command";
+import { branchContextMenuRowOpenerRef } from "./graph-row-interactions";
+import { selectedRowRef } from "./graph-row-view";
 import {
-	branchContextMenuRowOpenerRef,
-	selectedRowRef,
-} from "./graph-row-view";
-import { GraphViewMessage, type GraphViewModel } from "./graph-view-model";
+	GraphViewMessage,
+	type GraphViewModel,
+	type GraphViewUpdateCtx,
+} from "./graph-view-model";
 import type {
 	GraphTransitionAction,
 	GraphTransitionPlan,
@@ -132,7 +134,7 @@ function assertNeverAction(value: never): never {
 	);
 }
 
-export function buildActionCommand(
+function buildActionCommand(
 	repositoryId: string,
 	action: GraphTransitionAction | null,
 ) {
@@ -173,7 +175,7 @@ function focusSelectedRowCmd() {
 	}).pipe(Command.asNoop);
 }
 
-export function resolveSelectionTransition(
+function resolveSelectionTransition(
 	repositoryId: string,
 	plan: GraphTransitionPlan,
 ) {
@@ -186,6 +188,22 @@ export function resolveSelectionTransition(
 		model: plan.model,
 		cmds: cmd !== null ? ([cmd, focusCmd] as const) : ([focusCmd] as const),
 	};
+}
+
+export function applyGraphPlan(
+	ctx: GraphViewUpdateCtx,
+	plan: GraphTransitionPlan,
+) {
+	const cmd = buildActionCommand(ctx.props.repositoryId, plan.action);
+	return cmd !== null ? ctx.set(plan.model).run(cmd) : plan.model;
+}
+
+export function applySelectionPlan(
+	ctx: GraphViewUpdateCtx,
+	plan: GraphTransitionPlan,
+) {
+	const next = resolveSelectionTransition(ctx.props.repositoryId, plan);
+	return next !== null ? ctx.set(next.model).run(...next.cmds) : plan.model;
 }
 
 export function withCompletedOperationRevision(

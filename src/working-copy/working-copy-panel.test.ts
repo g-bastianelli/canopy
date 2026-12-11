@@ -1363,4 +1363,41 @@ describe("WorkingCopyPanel Scene", () => {
 					.toBeAbsent();
 			}),
 	);
+
+	it.effect(
+		"emits RequestedStash when idle and disables Stash when an operation is running (AC-027, AC-071)",
+		() =>
+			Effect.gen(function* () {
+				const scene = yield* HtmlScene.make(WorkingCopyPanelNoDeps, {
+					repositoryId: "repo-1",
+					headCommitHash: "1111111111111111111111111111111111111111",
+					status: {
+						entries: [makeEntry("dirty.ts", "unstaged", "modified")],
+						changedFileCount: 1,
+						operation: "none",
+					},
+					selectedEntryKey: null,
+				});
+
+				const stashBtn = HtmlLocator.role("button", { name: "Stash" });
+
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectMount(
+						ObserveWorkingCopySync({
+							selectedEntryKey: null,
+							statusRevision: 0,
+						}),
+					)
+					.expect(stashBtn)
+					.toBeDisabled(false)
+					.click(stashBtn)
+					.emitted(WorkingCopyPanelEvents.RequestedStash())
+					.shared(OperationStateKey, {
+						runningByRepository: { "repo-1": "stash changes" },
+					})
+					.expect(stashBtn)
+					.toBeDisabled();
+			}),
+	);
 });

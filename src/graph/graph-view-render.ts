@@ -1,22 +1,18 @@
 import { type Mount, View } from "effect/ui";
 import { Html, HtmlKeyboard } from "effect/ui/html";
 import {
-	CreateBranchDialog,
-	DeleteBranchDialog,
-	renderBranchContextMenu,
-} from "../branches";
-import {
 	type OperationStateValue,
 	readOperationGate,
 	renderCommandErrorNotice,
 	renderLoadingSkeleton,
 } from "../components";
 import type { HeadState } from "../ipc/bindings";
-import { BranchDialogState } from "./graph-branch-state";
+import { stashNodeId } from "./graph-data";
 import {
 	renderGraphDetailPane,
 	renderWorkingCopyErrorBanner,
 } from "./graph-detail-pane";
+import { renderGraphErrorBanners, renderGraphOverlays } from "./graph-overlays";
 import { renderGraphRow } from "./graph-row-view";
 import { computeGraphColumnWidth, GRAPH_ROW_HEIGHT } from "./graph-svg";
 import { GraphViewMessage, type GraphViewModel } from "./graph-view-model";
@@ -67,64 +63,6 @@ function renderEmptyRepository(
 				.on("click", GraphViewMessage.RequestedReload())
 				.children(isLoading ? "Refreshing\u2026" : "Refresh"),
 		);
-}
-
-function renderBranchDialog(
-	h: Html.H<GraphViewMessage>,
-	repositoryId: string,
-	branchDialog: BranchDialogState | null,
-	revision: number,
-) {
-	if (branchDialog === null) {
-		return View.text("");
-	}
-	const key = `branch-dialog-${revision}`;
-	return BranchDialogState.match(branchDialog, {
-		CreateBranch: ({ commitHash, commitSubject, initialName, initialError }) =>
-			CreateBranchDialog(h, {
-				key,
-				props: {
-					repositoryId,
-					commitHash,
-					commitSubject,
-					initialName,
-					initialError,
-				},
-				onEmit: {
-					Confirmed: ({ branchName, commitHash: targetHash }) =>
-						GraphViewMessage.ConfirmedCreateBranch({
-							branchName,
-							commitHash: targetHash,
-						}),
-					Closed: () => GraphViewMessage.ClosedBranchDialog(),
-				},
-			}),
-		DeleteBranch: ({ branchName, initialPlan, confirmationChanged }) =>
-			DeleteBranchDialog(h, {
-				key,
-				props: {
-					repositoryId,
-					branchName,
-					initialPlan,
-					confirmationChanged,
-				},
-				onEmit: {
-					Confirmed: ({
-						branchName: targetBranch,
-						expectedTipHash,
-						expectedUnreachableCommitCount,
-					}) =>
-						GraphViewMessage.ConfirmedDeleteBranch({
-							branchName: targetBranch,
-							expectedTipHash,
-							expectedUnreachableCommitCount,
-						}),
-					RequestedOpenWorktree: ({ worktree }) =>
-						GraphViewMessage.RequestedOpenWorktreeFromDialog({ worktree }),
-					Closed: () => GraphViewMessage.ClosedBranchDialog(),
-				},
-			}),
-	});
 }
 
 export function renderGraphView(
@@ -187,11 +125,18 @@ export function renderGraphView(
 			data.head,
 			model.phase === "loading" || model.reloading,
 		);
-		return model.reloadError !== null || model.workingCopyError !== null
+		return model.reloadError !== null ||
+			model.workingCopyError !== null ||
+			model.stashError !== null
 			? h.div
 					.class("graph-surface")
 					.attrs({ "data-repository-id": repositoryId })
-					.children(reloadErrorBanner, workingCopyErrorBanner, emptyState)
+					.children(
+						reloadErrorBanner,
+						workingCopyErrorBanner,
+						...renderGraphErrorBanners(h, model),
+						emptyState,
+					)
 			: emptyState;
 	}
 
@@ -224,13 +169,7 @@ export function renderGraphView(
 			.children(
 				reloadErrorBanner,
 				workingCopyErrorBanner,
-				model.branchError !== null
-					? renderCommandErrorNotice(h, {
-							action: model.branchError.action,
-							error: model.branchError.error,
-							onDismiss: GraphViewMessage.DismissedBranchError(),
-						})
-					: View.text(""),
+				...renderGraphErrorBanners(h, model),
 				h.div
 					.ref(graphViewportRef)
 					.class("graph-scroll")
@@ -283,6 +222,13 @@ export function renderGraphView(
 									const openUpward =
 										offsetInViewport > model.viewportHeight - 160 &&
 										offsetInViewport > 120;
+									const stashEntry =
+										row.node.kind === "stash"
+											? data.stashes.find(
+													(candidate) =>
+														`stash:${stashNodeId(candidate)}` === row.id,
+												)
+											: undefined;
 									return renderGraphRow(
 										h,
 										row,
@@ -294,6 +240,8 @@ export function renderGraphView(
 										hasAnySelection,
 										openUpward,
 										model.lastContextMenuOpener,
+										model.lastStashContextMenuOpener,
+										stashEntry,
 									);
 								}),
 							),
@@ -327,25 +275,6 @@ export function renderGraphView(
 					),
 			),
 		renderGraphDetailPane(h, repositoryId, model, data),
-		model.contextMenu !== null
-			? renderBranchContextMenu(h, model.contextMenu, gate, {
-					onClose: GraphViewMessage.ClosedContextMenu(),
-					onNavigate: (target) =>
-						GraphViewMessage.NavigatedContextMenu({ target }),
-					onCreateBranch: (commitHash, commitSubject) =>
-						GraphViewMessage.RequestedCreateBranch({
-							commitHash,
-							commitSubject,
-						}),
-					onDeleteLocalBranch: (branchName, isLossyName) =>
-						GraphViewMessage.RequestedDeleteBranch({ branchName, isLossyName }),
-				})
-			: View.text(""),
-		renderBranchDialog(
-			h,
-			repositoryId,
-			model.branchDialog,
-			model.branchDialogRevision,
-		),
+		...renderGraphOverlays(h, repositoryId, model, gate),
 	);
 }

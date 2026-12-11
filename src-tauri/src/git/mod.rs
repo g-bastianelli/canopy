@@ -10,5 +10,6 @@ pub(crate) mod patch;
 pub mod refs;
 pub mod runner;
 pub(crate) mod staging;
+pub mod stashes;
 pub mod status;
 pub mod worktrees;

@@ -58,7 +58,15 @@ export type RepositoryRefs = { head: HeadState, localBranches: Array<LocalBranch
 
 export type WorktreeInfo = { path: string | null, name: string, head: string | null, branch: string | null, branchRef: string | null, isDetached: boolean, isBare: boolean, isLocked: boolean, lockReason: string | null, isMissing: boolean, missingReason: string | null, isCurrent: boolean, };
 
-export type GraphSnapshot = { refs: RepositoryRefs, worktrees: Array<WorktreeInfo>, history: HistoryPage, };
+export type StashEntry = { hash: string, baseCommit: string, message: string, timestamp: number, selector: string | null, };
+
+export type CreateStashResult = { "kind": "created", stash: StashEntry, } | { "kind": "nothingToStash" };
+
+export type ApplyStashResult = { "kind": "applied", hash: string, dropped: boolean, } | { "kind": "refusedDirtyWorkingCopy", changedFileCount: number, reason: string, } | { "kind": "notFound", hash: string, };
+
+export type DropStashResult = { "kind": "dropped", hash: string, message: string, } | { "kind": "notFound", hash: string, };
+
+export type GraphSnapshot = { refs: RepositoryRefs, worktrees: Array<WorktreeInfo>, stashes: Array<StashEntry>, history: HistoryPage, };
 
 export type FileChangeStatus = "added" | "modified" | "deleted" | "renamed";
 

@@ -1,11 +1,22 @@
 import type { View } from "effect/ui";
-import { Html, HtmlKeyboard } from "effect/ui/html";
-import type { GraphCommit } from "../ipc/bindings";
+import { Html } from "effect/ui/html";
+import type { GraphCommit, StashEntry } from "../ipc/bindings";
 import { formatWorkingCopyRowLabel } from "../working-copy";
 import type { WorktreeLabel } from "../worktrees";
-import { BranchContextMenuOpener } from "./graph-branch-state";
+import type { BranchContextMenuOpener } from "./graph-branch-state";
 import { renderRefsCell } from "./graph-ref-pills";
+import {
+	branchContextMenuRowOpenerRef,
+	buildRowContextMenuMessage,
+	makeRowShortcuts,
+	matchesCommitOpener,
+	matchesStashOpener,
+	renderStashRefsCell,
+	resolveRowContextMenuTarget,
+	stashContextMenuRowOpenerRef,
+} from "./graph-row-interactions";
 import { renderRowSvg } from "./graph-row-svg";
+import type { StashContextMenuOpener } from "./graph-stash-state";
 import { GRAPH_ROW_HEIGHT, laneColorVar, laneInkVar } from "./graph-svg";
 import { GraphViewMessage } from "./graph-view-model";
 import type { GraphLayoutRow } from "./lane-layout";
@@ -16,84 +27,9 @@ import {
 } from "./ref-labels";
 
 export const selectedRowRef = Html.ref("SelectedGraphRow", "div");
-export const branchContextMenuRowOpenerRef = Html.ref(
-	"BranchContextMenuRowOpener",
-	"div",
-);
-
-function matchesCommitOpener(
-	opener: BranchContextMenuOpener | null,
-	commitHash: string | undefined,
-): boolean {
-	if (opener === null || commitHash === undefined) {
-		return false;
-	}
-	return BranchContextMenuOpener.match(opener, {
-		Commit: (target) => target.commitHash === commitHash,
-		LocalBranch: () => false,
-	});
-}
 
 function assertNeverRowNode(value: never): never {
 	throw new Error(`Unexpected graph row node: ${JSON.stringify(value)}`);
-}
-
-function makeRowShortcuts(
-	rowId: string,
-	commitContext: {
-		readonly commitHash: string;
-		readonly commitSubject: string;
-	} | null,
-) {
-	return HtmlKeyboard.shortcuts([
-		{
-			key: "ArrowUp",
-			message: GraphViewMessage.PressedRowNav({ direction: "prev" }),
-		},
-		{
-			key: "ArrowDown",
-			message: GraphViewMessage.PressedRowNav({ direction: "next" }),
-		},
-		{
-			key: "Home",
-			message: GraphViewMessage.PressedRowNav({ direction: "first" }),
-		},
-		{
-			key: "End",
-			message: GraphViewMessage.PressedRowNav({ direction: "last" }),
-		},
-		{
-			key: "Enter",
-			message: GraphViewMessage.ClickedRow({ rowId }),
-		},
-		{
-			key: " ",
-			message: GraphViewMessage.ClickedRow({ rowId }),
-		},
-		...(commitContext !== null
-			? [
-					{
-						key: "ContextMenu",
-						message: GraphViewMessage.OpenedCommitMenu({
-							commitHash: commitContext.commitHash,
-							commitSubject: commitContext.commitSubject,
-							x: 24,
-							y: 24,
-						}),
-					},
-					{
-						key: "F10",
-						shift: true,
-						message: GraphViewMessage.OpenedCommitMenu({
-							commitHash: commitContext.commitHash,
-							commitSubject: commitContext.commitSubject,
-							x: 24,
-							y: 24,
-						}),
-					},
-				]
-			: []),
-	]);
 }
 
 function describeRowColumns(row: GraphLayoutRow<GraphCommit>) {
@@ -133,6 +69,67 @@ function describeRowColumns(row: GraphLayoutRow<GraphCommit>) {
 	}
 }
 
+function buildRowAttrs(
+	row: GraphLayoutRow<GraphCommit>,
+	isSelected: boolean,
+	focusable: boolean,
+	stashEntry?: StashEntry,
+) {
+	const ariaSelected: "true" | "false" = isSelected ? "true" : "false";
+	const base = {
+		role: "row" as const,
+		"aria-rowindex": String(row.rowIndex + 2),
+		"aria-selected": ariaSelected,
+		tabindex: focusable ? "0" : "-1",
+	};
+	switch (row.node.kind) {
+		case "commit": {
+			return { ...base, "data-commit-hash": row.node.commit.hash };
+		}
+		case "workingCopy": {
+			return {
+				...base,
+				"data-row-kind": "working-copy",
+				"data-changed-file-count": String(row.node.changedFileCount),
+			};
+		}
+		case "stash": {
+			return {
+				...base,
+				"data-row-kind": "stash",
+				"data-stash-hash": stashEntry?.hash ?? row.node.stash.id,
+				...(stashEntry?.selector !== null && stashEntry?.selector !== undefined
+					? { "data-stash-selector": stashEntry.selector }
+					: {}),
+			};
+		}
+		default: {
+			return assertNeverRowNode(row.node);
+		}
+	}
+}
+
+function resolveRowFocusRef(
+	row: GraphLayoutRow<GraphCommit>,
+	isSelected: boolean,
+	contextMenuOpener: BranchContextMenuOpener | null,
+	stashContextMenuOpener: StashContextMenuOpener | null,
+) {
+	if (isSelected) {
+		return selectedRowRef;
+	}
+	if (
+		row.node.kind === "commit" &&
+		matchesCommitOpener(contextMenuOpener, row.node.commit.hash)
+	) {
+		return branchContextMenuRowOpenerRef;
+	}
+	if (matchesStashOpener(stashContextMenuOpener, row.id)) {
+		return stashContextMenuRowOpenerRef;
+	}
+	return null;
+}
+
 export function renderGraphRow(
 	h: Html.H<GraphViewMessage>,
 	row: GraphLayoutRow<GraphCommit>,
@@ -144,23 +141,25 @@ export function renderGraphRow(
 	hasAnySelection: boolean,
 	openUpward: boolean,
 	contextMenuOpener: BranchContextMenuOpener | null = null,
+	stashContextMenuOpener: StashContextMenuOpener | null = null,
+	stashEntry?: StashEntry,
 ): View.Content<GraphViewMessage> {
 	const isSelected = row.id === selectedRowId;
-	const isCommitOpener =
-		!isSelected &&
-		matchesCommitOpener(
-			contextMenuOpener,
-			row.node.kind === "commit" ? row.node.commit.hash : undefined,
-		);
-	const isOverflowOpen = row.id === openOverflowRowId;
 	const isMerge = row.parents.length > 1;
 	const isWorkingCopy = row.node.kind === "workingCopy";
+	const isStash = row.node.kind === "stash";
 	const { subject, author, timestamp, timestampTitle, commitHash } =
 		describeRowColumns(row);
 	const focusable = isSelected || (!hasAnySelection && row.rowIndex === 0);
-
 	const commitContext =
 		commitHash !== undefined ? { commitHash, commitSubject: subject } : null;
+	const menuTarget = resolveRowContextMenuTarget(row, stashEntry);
+	const focusRef = resolveRowFocusRef(
+		row,
+		isSelected,
+		contextMenuOpener,
+		stashContextMenuOpener,
+	);
 
 	const baseRow = h.div
 		.key(row.id)
@@ -169,87 +168,64 @@ export function renderGraphRow(
 			...(isSelected ? ["graph-row-selected"] : []),
 			...(isMerge ? ["graph-row-merge"] : []),
 			...(isWorkingCopy ? ["graph-row-working-copy"] : []),
+			...(isStash ? ["graph-row-stash"] : []),
 		);
-	const rowWithRef = isSelected
-		? baseRow.ref(selectedRowRef)
-		: isCommitOpener
-			? baseRow.ref(branchContextMenuRowOpenerRef)
-			: baseRow;
-	const rowWithAttrs = rowWithRef
+	const rowWithRef = focusRef !== null ? baseRow.ref(focusRef) : baseRow;
+
+	return rowWithRef
 		.style({
 			top: `${row.rowIndex * GRAPH_ROW_HEIGHT}px`,
 			"--lane-color": laneColorVar(row.col),
 			"--lane-ink": laneInkVar(row.col),
 		})
-		.attrs({
-			role: "row",
-			"aria-rowindex": String(row.rowIndex + 2),
-			"aria-selected": `${isSelected}`,
-			tabindex: focusable ? "0" : "-1",
-			...(commitHash !== undefined ? { "data-commit-hash": commitHash } : {}),
-			...(row.node.kind === "workingCopy"
-				? {
-						"data-row-kind": "working-copy",
-						"data-changed-file-count": String(row.node.changedFileCount),
-					}
-				: {}),
-		})
+		.attrs(buildRowAttrs(row, isSelected, focusable, stashEntry))
 		.on("click", GraphViewMessage.ClickedRow({ rowId: row.id }))
-		.on("keydown", makeRowShortcuts(row.id, commitContext), {
+		.on("keydown", makeRowShortcuts(row.id, menuTarget), {
 			preventDefault: true,
-		});
-
-	const interactiveRow =
-		commitContext !== null
-			? rowWithAttrs.on(
-					"contextmenu",
-					({ x, y }) =>
-						GraphViewMessage.OpenedCommitMenu({
-							commitHash: commitContext.commitHash,
-							commitSubject: commitContext.commitSubject,
-							x,
-							y,
-						}),
-					{ preventDefault: true },
-				)
-			: rowWithAttrs;
-
-	return interactiveRow.children(
-		renderRefsCell(h, labels, worktrees, {
-			rowId: row.id,
-			openUpward,
-			isOverflowOpen,
-			commitContext,
-			contextMenuOpener,
-		}),
-		h.div
-			.class("graph-lanes-cell")
-			.style({ width: `${graphColumnWidth}px` })
-			.attrs({ role: "gridcell" })
-			.children(
-				renderRowSvg(
-					h,
-					row,
-					labels.length > 0 || worktrees.length > 0,
-					graphColumnWidth,
+		})
+		.on(
+			"contextmenu",
+			({ x, y }) => buildRowContextMenuMessage(menuTarget, x, y),
+			{ preventDefault: true },
+		)
+		.children(
+			row.node.kind === "stash"
+				? renderStashRefsCell(h, row.node.stash.message)
+				: renderRefsCell(h, labels, worktrees, {
+						rowId: row.id,
+						openUpward,
+						isOverflowOpen: row.id === openOverflowRowId,
+						commitContext,
+						contextMenuOpener,
+					}),
+			h.div
+				.class("graph-lanes-cell")
+				.style({ width: `${graphColumnWidth}px` })
+				.attrs({ role: "gridcell" })
+				.children(
+					renderRowSvg(
+						h,
+						row,
+						labels.length > 0 || worktrees.length > 0 || isStash,
+						graphColumnWidth,
+					),
 				),
-			),
-		h.div
-			.class("graph-message-cell")
-			.attrs({ role: "gridcell", title: subject })
-			.children(subject),
-		h.div
-			.class("graph-author-cell")
-			.attrs({ role: "gridcell", title: author })
-			.children(author),
-		h.div
-			.class("graph-date-cell")
-			.attrs({
-				role: "gridcell",
-				...(timestampTitle.length > 0 ? { title: timestampTitle } : {}),
-			})
-			.children(timestamp),
-	);
+			h.div
+				.class("graph-message-cell")
+				.attrs({ role: "gridcell", title: subject })
+				.children(subject),
+			h.div
+				.class("graph-author-cell")
+				.attrs({ role: "gridcell", title: author })
+				.children(author),
+			h.div
+				.class("graph-date-cell")
+				.attrs({
+					role: "gridcell",
+					...(timestampTitle.length > 0 ? { title: timestampTitle } : {}),
+				})
+				.children(timestamp),
+		);
 }
 
 export function toggleOverflowPatch(

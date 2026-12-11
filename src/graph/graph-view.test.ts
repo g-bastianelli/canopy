@@ -15,19 +15,35 @@ import type {
 	GraphCommit,
 	GraphSnapshot,
 	HistoryPage,
+	StashEntry,
 	WorkingCopyEntry,
 	WorkingCopyStatus,
 	WorktreeInfo,
 } from "../ipc/bindings";
 import { OperationStateKey } from "../components";
 import {
+	DropStashDialog,
+	DropStashDialogEvents,
 	EMPTY_WORKING_COPY_STATUS,
+	StashDetailPanel,
+	StashDetailPanelEvents,
 	WORKING_COPY_ROW_ID,
 	workingCopyEntryKey,
 	WorkingCopyPanel,
 	WorkingCopyPanelEvents,
 } from "../working-copy";
 import { graphSubscriptions } from "./graph-branch-actions";
+import {
+	applyNextPageLoaded,
+	buildInitialGraphData,
+	stashNodeId,
+} from "./graph-data";
+import {
+	ApplyStash,
+	CreateStash,
+	DropStash,
+	PopStash,
+} from "./graph-stash-commands";
 import {
 	CreateBranch,
 	DeleteLocalBranch,
@@ -109,6 +125,7 @@ function makeSnapshot(
 		readonly hasMore?: boolean;
 		readonly nextOffset?: number | null;
 		readonly worktrees?: ReadonlyArray<WorktreeInfo>;
+		readonly stashes?: ReadonlyArray<StashEntry>;
 	} = {},
 ): GraphSnapshot {
 	const headHash = commits[0]?.hash ?? "";
@@ -149,6 +166,7 @@ function makeSnapshot(
 			tags: [],
 		},
 		worktrees: [...(options.worktrees ?? [])],
+		stashes: [...(options.stashes ?? [])],
 		history: {
 			commits: [...commits],
 			offset: 0,
@@ -979,6 +997,7 @@ describe("GraphView HtmlScene", () => {
 						],
 					},
 					worktrees: [],
+					stashes: [],
 					history: {
 						commits,
 						offset: 0,
@@ -1082,6 +1101,7 @@ describe("GraphView HtmlScene", () => {
 						tags: [],
 					},
 					worktrees: [],
+					stashes: [],
 					history: {
 						commits,
 						offset: 0,
@@ -3404,6 +3424,626 @@ describe("GraphView HtmlScene", () => {
 					.fireDocument("keydown", { key: "Escape" })
 					.expect(wcRow)
 					.toHaveAttribute("aria-selected", "false");
+			}),
+	);
+
+	it.effect(
+		"renders stash nodes attached to base commits and supports inspecting and jumping to base commit (AC-026)",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(3, 0);
+				const baseCommit = commits[1]!;
+				const stash: StashEntry = {
+					hash: "aaaa000000000000000000000000000000000001",
+					baseCommit: baseCommit.hash,
+					message: "WIP on main: feature draft",
+					timestamp: 1_733_600_250,
+					selector: "refs/stash@{0}",
+				};
+				const snapshot = makeSnapshot(commits, { stashes: [stash] });
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-stash-view",
+					repositoryName: "canopy",
+				});
+
+				const stashRow = Locator.attr("data-stash-hash", stash.hash);
+				const baseRow = Locator.attr("data-commit-hash", baseCommit.hash);
+
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-stash-view",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot,
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.expect(stashRow)
+					.toExist()
+					.expect(Locator.inside(stashRow, Locator.text("Stash")))
+					.toExist()
+					.expect(
+						Locator.inside(
+							stashRow,
+							Locator.text("WIP on main: feature draft"),
+						),
+					)
+					.toExist()
+					.click(stashRow)
+					.expect(stashRow)
+					.toHaveAttribute("aria-selected", "true")
+					.childEmit(
+						StashDetailPanel,
+						`repo-stash-view:stash:${stashNodeId(stash)}`,
+						StashDetailPanelEvents.SelectedBaseCommit({
+							hash: baseCommit.hash,
+						}),
+					)
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(baseRow)
+					.toHaveAttribute("aria-selected", "true");
+			}),
+	);
+
+	it.effect(
+		"stashes working copy from panel and context menu and shows the new stash node (AC-027)",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(2, 0);
+				const dirtyStatus: WorkingCopyStatus = {
+					entries: [
+						{
+							path: "dirty.ts",
+							oldPath: null,
+							pathBytes: Array.from(new TextEncoder().encode("dirty.ts")),
+							oldPathBytes: null,
+							changeType: "modified",
+							side: "unstaged",
+							conflicted: false,
+						},
+					],
+					changedFileCount: 1,
+					operation: "none",
+				};
+				const newStash: StashEntry = {
+					hash: "bbbb000000000000000000000000000000000002",
+					baseCommit: commits[0]!.hash,
+					message: "WIP on main: dirty",
+					timestamp: 1_733_600_300,
+					selector: "refs/stash@{0}",
+				};
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-stash-create",
+					repositoryName: "canopy",
+				});
+
+				const wcRow = Locator.attr("data-row-kind", "working-copy");
+
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-stash-create",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits),
+							workingCopy: dirtyStatus,
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.click(wcRow)
+					.childEmit(
+						WorkingCopyPanel,
+						"repo-stash-create:working-copy",
+						WorkingCopyPanelEvents.RequestedStash(),
+					)
+					.expectExact(
+						CreateStash.make({
+							repositoryId: "repo-stash-create",
+							message: null,
+						}),
+					)
+					.resolve(
+						CreateStash,
+						GraphViewMessage.SucceededCreateStash({
+							result: { kind: "created", stash: newStash },
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-stash-create",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits, { stashes: [newStash] }),
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 2,
+						}),
+					)
+					.expect(wcRow)
+					.toBeAbsent()
+					.expect(Locator.attr("data-stash-hash", newStash.hash))
+					.toExist();
+
+				// Also verify opening the working-copy context menu runs CreateStash.
+				const sceneMenu = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-stash-wc-menu",
+					repositoryName: "canopy",
+				});
+				sceneMenu
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-stash-wc-menu",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits),
+							workingCopy: dirtyStatus,
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.fire(wcRow, "contextmenu", { x: 40, y: 40 })
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.click(HtmlLocator.role("menuitem", { name: "Stash changes" }))
+					.expectExact(
+						CreateStash.make({
+							repositoryId: "repo-stash-wc-menu",
+							message: null,
+						}),
+					)
+					.resolve(
+						CreateStash,
+						GraphViewMessage.SucceededCreateStash({
+							result: { kind: "created", stash: newStash },
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-stash-wc-menu",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits, { stashes: [newStash] }),
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 2,
+						}),
+					)
+					.expect(Locator.attr("data-stash-hash", newStash.hash))
+					.toExist();
+			}),
+	);
+
+	it.effect(
+		"applies, pops, handles dirty-tree refusal, and drops stashes behind confirmation (AC-028, AC-030, AC-081, AC-093)",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(2, 0);
+				const stash: StashEntry = {
+					hash: "cccc000000000000000000000000000000000003",
+					baseCommit: commits[0]!.hash,
+					message: "On main: saved stash",
+					timestamp: 1_733_600_400,
+					selector: "refs/stash@{0}",
+				};
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-stash-ops",
+					repositoryName: "canopy",
+				});
+
+				const stashRow = Locator.attr("data-stash-hash", stash.hash);
+
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-stash-ops",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits, { stashes: [stash] }),
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.fire(stashRow, "contextmenu", { x: 80, y: 80 })
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.click(HtmlLocator.role("menuitem", { name: "Apply stash" }))
+					.expectExact(
+						ApplyStash.make({
+							repositoryId: "repo-stash-ops",
+							stashHash: stash.hash,
+							stashSelector: stash.selector,
+							stashMessage: stash.message,
+						}),
+					)
+					.resolve(
+						ApplyStash,
+						GraphViewMessage.SucceededApplyStash({
+							actionLabel: "Apply stash",
+							result: {
+								kind: "refusedDirtyWorkingCopy",
+								changedFileCount: 1,
+								reason:
+									"The working copy has uncommitted changes. The working copy must be clean before applying or popping a stash.",
+							},
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-stash-ops",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits, { stashes: [stash] }),
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 2,
+						}),
+					)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/The working copy must be clean before applying/u)
+					// Pop stash via context menu.
+					.fire(stashRow, "contextmenu", { x: 80, y: 80 })
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.click(HtmlLocator.role("menuitem", { name: "Pop stash" }))
+					.expectExact(
+						PopStash.make({
+							repositoryId: "repo-stash-ops",
+							stashHash: stash.hash,
+							stashSelector: stash.selector,
+							stashMessage: stash.message,
+						}),
+					)
+					.resolve(
+						PopStash,
+						GraphViewMessage.SucceededApplyStash({
+							actionLabel: "Pop stash",
+							result: { kind: "applied", hash: stash.hash, dropped: true },
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-stash-ops",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits, { stashes: [stash] }),
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 3,
+						}),
+					)
+					// Drop stash opens confirmation dialog; cancel runs nothing; confirm runs DropStash.
+					.fire(stashRow, "contextmenu", { x: 80, y: 80 })
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.click(HtmlLocator.role("menuitem", { name: "Drop stash\u2026" }))
+					.childEmit(
+						DropStashDialog,
+						"drop-stash-dialog-1",
+						DropStashDialogEvents.Closed(),
+					)
+					.fire(stashRow, "contextmenu", { x: 80, y: 80 })
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.click(HtmlLocator.role("menuitem", { name: "Drop stash\u2026" }))
+					.childEmit(
+						DropStashDialog,
+						"drop-stash-dialog-2",
+						DropStashDialogEvents.Confirmed({
+							stashHash: stash.hash,
+							stashSelector: stash.selector,
+							stashMessage: stash.message,
+						}),
+					)
+					.expectExact(
+						DropStash.make({
+							repositoryId: "repo-stash-ops",
+							stashHash: stash.hash,
+							stashSelector: stash.selector,
+							stashMessage: stash.message,
+						}),
+					)
+					.resolve(
+						DropStash,
+						GraphViewMessage.FailedDropStash({
+							error: {
+								message: "git stash drop failed",
+								output: "error: unable to drop",
+								command: "git stash drop stash@{0}",
+								exitCode: 1,
+								failureClass: { kind: "Other" },
+							},
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-stash-ops",
+							pageCount: 1,
+							generation: 4,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits, { stashes: [stash] }),
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 4,
+						}),
+					)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/git stash drop failed/u);
+			}),
+	);
+
+	it.effect(
+		"disables stash context menu actions while an operation is running in the tab (AC-071)",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(2, 0);
+				const stash: StashEntry = {
+					hash: "dddd000000000000000000000000000000000004",
+					baseCommit: commits[0]!.hash,
+					message: "On main: gated stash",
+					timestamp: 1_733_600_500,
+					selector: "refs/stash@{0}",
+				};
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-stash-gate",
+					repositoryName: "canopy",
+				});
+
+				scene
+					.shared(OperationStateKey, {
+						runningByRepository: { "repo-stash-gate": "commit changes" },
+					})
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-stash-gate",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits, { stashes: [stash] }),
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.fire(Locator.attr("data-stash-hash", stash.hash), "contextmenu", {
+						x: 50,
+						y: 50,
+					})
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(HtmlLocator.role("menuitem", { name: "Apply stash" }))
+					.toBeDisabled()
+					.expect(HtmlLocator.role("menuitem", { name: "Pop stash" }))
+					.toBeDisabled()
+					.expect(HtmlLocator.role("menuitem", { name: "Drop stash\u2026" }))
+					.toBeDisabled();
+			}),
+	);
+
+	it("attaches stashes whose base commit lands on page 2 when page 2 loads", () => {
+		const page1Commits = makeChainCommits(2, 0);
+		const page2Commits = makeChainCommits(2, 2);
+		page1Commits[1] = makeCommit(1, [page2Commits[0]!.hash]);
+		const page2Stash: StashEntry = {
+			hash: "eeee000000000000000000000000000000000005",
+			baseCommit: page2Commits[1]!.hash,
+			message: "WIP on page 2",
+			timestamp: 1_733_600_600,
+			selector: "refs/stash@{0}",
+		};
+
+		const initial = buildInitialGraphData(
+			makeSnapshot(page1Commits, {
+				hasMore: true,
+				nextOffset: 2,
+				stashes: [page2Stash],
+			}),
+		);
+		expect(
+			initial.rows.some((row) => row.id === `stash:${stashNodeId(page2Stash)}`),
+		).toBe(false);
+
+		const afterPage2 = applyNextPageLoaded(initial, {
+			commits: page2Commits,
+			offset: 2,
+			pageSize: 2,
+			hasMore: false,
+			nextOffset: null,
+		});
+		const stashIndex = afterPage2.rows.findIndex(
+			(row) => row.id === `stash:${stashNodeId(page2Stash)}`,
+		);
+		const baseIndex = afterPage2.rows.findIndex(
+			(row) => row.id === page2Commits[1]!.hash,
+		);
+		expect(stashIndex).toBeGreaterThan(-1);
+		expect(stashIndex).toBeLessThan(baseIndex);
+	});
+
+	it.effect(
+		"gives duplicate stash commit hashes distinct rows and targets the chosen reflog entry",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(2, 0);
+				const sharedHash = "ffff000000000000000000000000000000000006";
+				const newerStash: StashEntry = {
+					hash: sharedHash,
+					baseCommit: commits[0]!.hash,
+					message: "newer duplicate",
+					timestamp: 1_733_600_700,
+					selector: "refs/stash@{0}",
+				};
+				const olderStash: StashEntry = {
+					hash: sharedHash,
+					baseCommit: commits[0]!.hash,
+					message: "older duplicate",
+					timestamp: 1_733_600_650,
+					selector: "refs/stash@{2}",
+				};
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-stash-dup",
+					repositoryName: "canopy",
+				});
+
+				const olderRow = Locator.attr("data-stash-selector", "refs/stash@{2}");
+
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-stash-dup",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits, {
+								stashes: [newerStash, olderStash],
+							}),
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.expect(Locator.attr("data-stash-hash", sharedHash))
+					.toHaveCount(2)
+					.click(olderRow)
+					.expect(olderRow)
+					.toHaveAttribute("aria-selected", "true")
+					.childEmit(
+						StashDetailPanel,
+						`repo-stash-dup:stash:${stashNodeId(olderStash)}`,
+						StashDetailPanelEvents.RequestedDrop({
+							stashHash: olderStash.hash,
+							stashSelector: olderStash.selector,
+							stashMessage: olderStash.message,
+						}),
+					)
+					.childEmit(
+						DropStashDialog,
+						"drop-stash-dialog-1",
+						DropStashDialogEvents.Confirmed({
+							stashHash: olderStash.hash,
+							stashSelector: olderStash.selector,
+							stashMessage: olderStash.message,
+						}),
+					)
+					.expectExact(
+						DropStash.make({
+							repositoryId: "repo-stash-dup",
+							stashHash: sharedHash,
+							stashSelector: "refs/stash@{2}",
+							stashMessage: "older duplicate",
+						}),
+					)
+					.resolve(
+						DropStash,
+						GraphViewMessage.SucceededDropStash({
+							result: {
+								kind: "dropped",
+								hash: sharedHash,
+								message: "older duplicate",
+							},
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-stash-dup",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits, {
+								stashes: [newerStash],
+							}),
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 2,
+						}),
+					)
+					.expect(Locator.attr("data-stash-hash", sharedHash))
+					.toHaveCount(1)
+					.expect(olderRow)
+					.toBeAbsent();
 			}),
 	);
 });

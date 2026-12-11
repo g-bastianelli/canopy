@@ -30,6 +30,7 @@ const sampleSnapshot: GraphSnapshot = {
 		tags: [],
 	},
 	worktrees: [],
+	stashes: [],
 	history: {
 		commits: [
 			{

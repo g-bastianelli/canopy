@@ -35,25 +35,49 @@ function formatFileCountSummary(count: number): string {
 function renderPanelHeader(
 	h: Html.H<WorkingCopyPanelMessage>,
 	changedFileCount: number,
+	gate: OperationGate,
+	busy: boolean,
 ) {
-	return h.div
-		.class("working-copy-header")
-		.children(
-			h.div
-				.class("working-copy-header-title")
-				.children(
-					h.span.class("working-copy-kicker").children("Working copy"),
-					h.span
-						.class("working-copy-count")
-						.children(formatFileCountSummary(changedFileCount)),
-				),
+	const stashDisabled = busy || changedFileCount <= 0;
+	const stashTitle = gate.busy
+		? `Unavailable while ${gate.operation ?? "a git operation"} is running`
+		: "Stash all uncommitted changes (including untracked files)";
+
+	return h.div.class("working-copy-header").children(
+		h.div
+			.class("working-copy-header-title")
+			.children(
+				h.span.class("working-copy-kicker").children("Working copy"),
+				h.span
+					.class("working-copy-count")
+					.children(formatFileCountSummary(changedFileCount)),
+			),
+		h.div.class("working-copy-header-actions").children(
+			h.button
+				.attr("type", "button")
+				.class(
+					"shell-button",
+					"shell-button-secondary",
+					"working-copy-stash-button",
+				)
+				.disabled(stashDisabled)
+				.attrs({
+					"data-working-copy-action": "stash",
+					title: stashTitle,
+				})
+				.on("click", WorkingCopyPanelMessage.ClickedStash())
+				.children("Stash"),
 			h.button
 				.attr("type", "button")
 				.class("working-copy-close")
-				.attrs({ "aria-label": "Close working copy", title: "Close detail" })
+				.attrs({
+					"aria-label": "Close working copy",
+					title: "Close detail",
+				})
 				.on("click", WorkingCopyPanelMessage.ClickedClose())
 				.children(renderCloseIcon(h, 14)),
-		);
+		),
+	);
 }
 
 function renderUnstagedDiscardActions(
@@ -236,7 +260,7 @@ export function renderWorkingCopyPanel(
 		})
 		.onMount(syncMount)
 		.children(
-			renderPanelHeader(h, status.changedFileCount),
+			renderPanelHeader(h, status.changedFileCount, gate, busy),
 			model.discardError !== null
 				? h.div.class("working-copy-discard-error").children(
 						renderCommandErrorNotice(h, {

@@ -18,6 +18,7 @@ use crate::git::refs::{
     BranchUpstream, HeadState, LocalBranchRef, RemoteBranchRef, RepositoryRefs, TagRef,
 };
 use crate::git::staging::WorkingCopyFileDiff;
+use crate::git::stashes::{ApplyStashResult, CreateStashResult, DropStashResult, StashEntry};
 use crate::git::status::{
     RepositoryOperation, WorkingCopyChangeType, WorkingCopyEntry, WorkingCopySide,
     WorkingCopyStatus,
@@ -90,6 +91,10 @@ pub fn render_typescript_bindings() -> String {
         HeadState::decl(&cfg),
         RepositoryRefs::decl(&cfg),
         WorktreeInfo::decl(&cfg),
+        StashEntry::decl(&cfg),
+        CreateStashResult::decl(&cfg),
+        ApplyStashResult::decl(&cfg),
+        DropStashResult::decl(&cfg),
         GraphSnapshot::decl(&cfg),
         FileChangeStatus::decl(&cfg),
         ChangedFile::decl(&cfg),
@@ -167,6 +172,10 @@ mod tests {
             "export type HeadState =",
             "export type RepositoryRefs =",
             "export type WorktreeInfo =",
+            "export type StashEntry =",
+            "export type CreateStashResult =",
+            "export type ApplyStashResult =",
+            "export type DropStashResult =",
             "export type GraphSnapshot =",
             "export type FileChangeStatus =",
             "export type ChangedFile =",

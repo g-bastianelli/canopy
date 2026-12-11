@@ -1,6 +1,6 @@
 import type { OperationStateValue } from "../components";
 import { readOperationGate } from "../components";
-import type { WorkingCopyEntry } from "../ipc/bindings";
+import type { WorkingCopyEntry, WorkingCopyStatus } from "../ipc/bindings";
 import { DiscardUnstagedChanges } from "./working-copy-commands";
 import {
 	isDiscardableUnstagedEntry,
@@ -19,6 +19,19 @@ export function isPanelBusy(
 	discarding: boolean,
 ): boolean {
 	return discarding || readOperationGate(operations, repositoryId).busy;
+}
+
+export function canStashWorkingCopy(
+	operations: OperationStateValue,
+	repositoryId: string,
+	discarding: boolean,
+	status: WorkingCopyStatus,
+): boolean {
+	return (
+		!isPanelBusy(operations, repositoryId, discarding) &&
+		status.changedFileCount > 0 &&
+		status.entries.length > 0
+	);
 }
 
 function toDiscardTargetItem(entry: WorkingCopyEntry): DiscardTargetItem {
@@ -97,16 +110,22 @@ export function toggleDiscardSelectionKeys(
 export function planRequestedDiscard(
 	mode: PendingDiscardMode,
 	operations: OperationStateValue,
-	repositoryId: string,
-	entries: ReadonlyArray<WorkingCopyEntry>,
-	selectedKeys: ReadonlyArray<string>,
-	discarding: boolean,
+	props: {
+		readonly repositoryId: string;
+		readonly status: { readonly entries: ReadonlyArray<WorkingCopyEntry> };
+	},
+	model: Pick<WorkingCopyPanelModel, "selectedForDiscardKeys" | "discarding">,
 	singleEntryKey?: string,
 ): PendingDiscard | null {
-	if (isPanelBusy(operations, repositoryId, discarding)) {
+	if (isPanelBusy(operations, props.repositoryId, model.discarding)) {
 		return null;
 	}
-	return buildPendingDiscard(mode, entries, selectedKeys, singleEntryKey);
+	return buildPendingDiscard(
+		mode,
+		props.status.entries,
+		model.selectedForDiscardKeys,
+		singleEntryKey,
+	);
 }
 
 export function planConfirmedDiscardCommand(

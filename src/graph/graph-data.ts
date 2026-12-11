@@ -5,6 +5,7 @@ import type {
 	GraphSnapshot,
 	HeadState,
 	HistoryPage,
+	StashEntry,
 	WorkingCopyStatus,
 } from "../ipc/bindings";
 import {
@@ -24,6 +25,7 @@ import { buildRefLabelsByCommit, type GraphRefLabel } from "./ref-labels";
 export interface GraphData {
 	readonly commits: ReadonlyArray<GraphCommit>;
 	readonly commitHashes: ReadonlySet<string>;
+	readonly stashes: ReadonlyArray<StashEntry>;
 	readonly rows: ReadonlyArray<GraphLayoutRow<GraphCommit>>;
 	readonly endLanes: ReadonlyArray<string | null>;
 	readonly maxLanes: number;
@@ -44,6 +46,7 @@ function isGraphData(value: unknown): value is GraphData {
 		typeof value === "object" &&
 		value !== null &&
 		"commits" in value &&
+		"stashes" in value &&
 		"rows" in value &&
 		"refLabelsByCommit" in value &&
 		"worktreeLabelsByCommit" in value &&
@@ -53,6 +56,23 @@ function isGraphData(value: unknown): value is GraphData {
 }
 
 export const GraphDataSchema = Schema.declare<GraphData>(isGraphData);
+
+export function stashNodeId(
+	stash: Pick<StashEntry, "hash" | "selector">,
+): string {
+	return stash.selector !== null
+		? `${stash.selector}:${stash.hash}`
+		: stash.hash;
+}
+
+function toStashVirtualNodes(stashes: ReadonlyArray<StashEntry>) {
+	return stashes.map((stash) => ({
+		id: stashNodeId(stash),
+		baseCommitHash: stash.baseCommit,
+		message: stash.message,
+		timestamp: stash.timestamp,
+	}));
+}
 
 export function buildInitialGraphData(
 	snapshot: GraphSnapshot,
@@ -64,6 +84,7 @@ export function buildInitialGraphData(
 	);
 	const layout = computeGraphLayout(snapshot.history.commits, {
 		workingCopy: workingCopyNode,
+		stashes: toStashVirtualNodes(snapshot.stashes),
 	});
 	const commitHashes = new Set(snapshot.history.commits.map((c) => c.hash));
 	const refLabelsByCommit = buildRefLabelsByCommit(snapshot.refs);
@@ -74,6 +95,7 @@ export function buildInitialGraphData(
 	return {
 		commits: snapshot.history.commits,
 		commitHashes,
+		stashes: snapshot.stashes,
 		rows: layout.rows,
 		endLanes: layout.endLanes,
 		maxLanes: layout.maxLanes,
@@ -105,6 +127,12 @@ export function applyNextPageLoaded(
 	const hasWorkingCopyRow = data.rows.some(
 		(row) => row.id === WORKING_COPY_ROW_ID,
 	);
+	const placedStashIds = new Set(
+		data.rows.filter((row) => row.node.kind === "stash").map((row) => row.id),
+	);
+	const unplacedStashes = data.stashes.filter(
+		(stash) => !placedStashIds.has(`stash:${stashNodeId(stash)}`),
+	);
 	const pendingWorkingCopy = hasWorkingCopyRow
 		? null
 		: buildWorkingCopyVirtualNode(data.head, data.workingCopy);
@@ -112,6 +140,12 @@ export function applyNextPageLoaded(
 		pendingWorkingCopy !== null && pendingWorkingCopy.parentCommitHash !== null
 			? pendingWorkingCopy
 			: null;
+	const pageOptions = {
+		...(workingCopyOption !== null ? { workingCopy: workingCopyOption } : {}),
+		...(unplacedStashes.length > 0
+			? { stashes: toStashVirtualNodes(unplacedStashes) }
+			: {}),
+	};
 	const layout =
 		freshCommits.length === 0
 			? {
@@ -126,9 +160,7 @@ export function applyNextPageLoaded(
 						maxLanes: data.maxLanes,
 					},
 					freshCommits,
-					workingCopyOption !== null
-						? { workingCopy: workingCopyOption }
-						: undefined,
+					pageOptions,
 				);
 
 	return {

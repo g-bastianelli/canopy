@@ -11,14 +11,16 @@ use crate::git::history::{
 };
 use crate::git::refs::{HeadState, RepositoryRefs, has_stash_ref, read_refs};
 use crate::git::runner::ProcessRunner;
+use crate::git::stashes::{StashEntry, read_stashes};
 use crate::git::worktrees::{WorktreeInfo, read_worktrees};
 
-/// Initial graph payload combining refs, worktrees, and the first history page.
+/// Initial graph payload combining refs, worktrees, stashes, and the first history page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct GraphSnapshot {
     pub refs: RepositoryRefs,
     pub worktrees: Vec<WorktreeInfo>,
+    pub stashes: Vec<StashEntry>,
     pub history: HistoryPage,
 }
 
@@ -29,7 +31,11 @@ pub(crate) fn read_graph_snapshot(
 ) -> Result<GraphSnapshot, CommandError> {
     let (refs, has_stash) = read_refs(runner, repo_path)?;
     let worktrees = read_worktrees(runner, repo_path)?;
-    let stash_bases = read_stash_base_commits(runner, repo_path, has_stash)?;
+    let stashes = read_stashes(runner, repo_path, has_stash)?;
+    let stash_bases: Vec<String> = stashes
+        .iter()
+        .map(|stash| stash.base_commit.clone())
+        .collect();
     let extra_tips = collect_extra_history_tips(&worktrees, Some(&refs.head), &stash_bases);
     let history = read_history_page(
         runner,
@@ -42,6 +48,7 @@ pub(crate) fn read_graph_snapshot(
     Ok(GraphSnapshot {
         refs,
         worktrees,
+        stashes,
         history,
     })
 }
@@ -210,6 +217,7 @@ mod tests {
         assert_eq!(snapshot.worktrees.len(), 1);
         assert_eq!(snapshot.worktrees[0].head, None);
         assert!(snapshot.worktrees[0].is_current);
+        assert_eq!(snapshot.stashes, []);
         assert_eq!(
             snapshot.history,
             HistoryPage {
@@ -578,6 +586,10 @@ mod tests {
         // The stash object itself must NOT appear as a commit in history.
         let stash_tip = git_run(&runner, &repo_dir, ["rev-parse", "refs/stash"]);
         assert!(!hashes.contains(&stash_tip.as_str()));
+        assert_eq!(snapshot.stashes.len(), 1);
+        assert_eq!(snapshot.stashes[0].hash, stash_tip);
+        assert_eq!(snapshot.stashes[0].base_commit, stash_base);
+        assert!(snapshot.stashes[0].message.contains("wip on detached base"));
 
         let main_wt = snapshot
             .worktrees
@@ -2166,6 +2178,13 @@ mod tests {
                 missing_reason: None,
                 is_current: true,
             }],
+            stashes: vec![StashEntry {
+                hash: "2222222222222222222222222222222222222222".to_owned(),
+                base_commit: "1111111111111111111111111111111111111111".to_owned(),
+                message: "WIP on main: init".to_owned(),
+                timestamp: 1_733_600_100,
+                selector: Some("refs/stash@{0}".to_owned()),
+            }],
             history: HistoryPage {
                 commits: vec![GraphCommit {
                     hash: "1111111111111111111111111111111111111111".to_owned(),
@@ -2187,6 +2206,10 @@ mod tests {
         assert_eq!(json["refs"]["head"]["refName"], "refs/heads/main");
         assert_eq!(json["refs"]["remoteBranches"][0]["isDefault"], true);
         assert_eq!(json["worktrees"][0]["isCurrent"], true);
+        assert_eq!(
+            json["stashes"][0]["baseCommit"],
+            "1111111111111111111111111111111111111111"
+        );
         assert_eq!(json["history"]["pageSize"], DEFAULT_HISTORY_PAGE_SIZE);
         assert_eq!(
             json["history"]["commits"][0]["authorTimestamp"],
