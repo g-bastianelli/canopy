@@ -145,6 +145,43 @@ describe("describeCommandError", () => {
 			command: "git pull",
 		});
 	});
+
+	it("describes PushRejected with branch/remote summary, git output, and command", () => {
+		const error: CommandError = {
+			message:
+				"Push of `main` to `origin` (`origin/main`) was rejected (1 local, 2 remote).",
+			output:
+				"!\trefs/heads/main:refs/heads/main\t[rejected] (non-fast-forward)",
+			command: "git push -- origin refs/heads/main:refs/heads/main",
+			exitCode: 1,
+			failureClass: {
+				kind: "PushRejected",
+				branch: "main",
+				branchIdentity: "6d61696e",
+				expectedLocalOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				remote: "origin",
+				remoteIdentity: "6f726967696e",
+				expectedPushEndpointIdentity: "2f746d702f6f726967696e2e676974",
+				upstream: "origin/main",
+				upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
+				dstRefIdentity: "726566732f68656164732f6d61696e",
+				expectedRemoteOid: "1111111111111111111111111111111111111111",
+				ahead: 1,
+				behind: 2,
+				canPull: true,
+				canForceWithLease: true,
+				setUpstream: false,
+			},
+		};
+
+		expect(describeCommandError("Push", error)).toEqual({
+			action: "Push",
+			summary: error.message,
+			lockPath: null,
+			output: error.output,
+			command: "git push -- origin refs/heads/main:refs/heads/main",
+		});
+	});
 });
 
 describe("renderCommandErrorNotice", () => {

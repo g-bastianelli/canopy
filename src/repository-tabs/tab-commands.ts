@@ -1,7 +1,12 @@
 import { Effect, Layer, Schema, Stream } from "effect";
 import { Command } from "effect/ui";
 import type { CommandError } from "../ipc/bindings";
-import { FetchAllRemotes, PullCurrentBranch, SyncIpc } from "../sync";
+import {
+	FetchAllRemotes,
+	PullCurrentBranch,
+	PushCurrentBranch,
+	SyncIpc,
+} from "../sync";
 import { WorktreeIpc } from "../worktrees";
 import { RepositoryShellMessage } from "./repository-shell-model";
 import { RepositoryTabsIpc, type RepositoryTabsService } from "./tabs-ipc";
@@ -151,6 +156,7 @@ export const repositoryShellLayer = Layer.mergeAll(
 	OpenWorktree.layer,
 	FetchAllRemotes.layer,
 	PullCurrentBranch.layer,
+	PushCurrentBranch.layer,
 ).pipe(
 	Layer.provideMerge(
 		Layer.mergeAll(

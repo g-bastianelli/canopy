@@ -70,6 +70,20 @@ export function describeCommandError(
 				command,
 			};
 		}
+		case "PushRejected": {
+			const summary =
+				nonEmptyOrNull(error.message) ??
+				`Push of ${error.failureClass.branch} to ${error.failureClass.remote} (${error.failureClass.upstream}) was rejected.`;
+			const output =
+				rawOutput !== null && rawOutput !== summary ? rawOutput : null;
+			return {
+				action,
+				summary,
+				lockPath: null,
+				output,
+				command,
+			};
+		}
 		case "Other": {
 			const summary = nonEmptyOrNull(error.message) ?? `${action} failed.`;
 			const output =

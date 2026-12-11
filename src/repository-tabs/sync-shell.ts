@@ -1,31 +1,31 @@
 import { Schema } from "effect";
-import { View } from "effect/ui";
-import type { Html } from "effect/ui/html";
 import type { OperationGate } from "../components";
 import type {
 	CommandError,
+	PullExplicitTarget,
 	PullStrategy,
-	PullTarget,
 	TabEntry,
 } from "../ipc/bindings";
 import { CommandErrorSchema } from "../ipc/command-error";
 import {
 	clearRepositorySyncMapEntry,
-	type PullStrategyChoice,
-	PullStrategyDialog,
+	PullExplicitTargetSchema,
 	PullStrategySchema,
+	PushModeSchema,
 	pruneRepositorySyncMapEntries,
 	readRepositorySyncState,
-	renderSyncFailureReport,
 	setRepositorySyncMapEntry,
 	type SyncStateValue,
 } from "../sync";
+import type { PushRejectedState, PushRemotePickerState } from "./push-shell";
 
 const SyncActionLabelSchema = Schema.Literals([
 	"Fetch",
 	"Pull",
 	"Pull with rebase",
 	"Pull with merge",
+	"Push",
+	"Force push with lease",
 ]);
 
 export const SyncErrorEntrySchema = Schema.Struct({
@@ -33,6 +33,8 @@ export const SyncErrorEntrySchema = Schema.Struct({
 	strategy: Schema.NullOr(PullStrategySchema),
 	expectedBranchIdentity: Schema.NullOr(Schema.String),
 	expectedUpstreamIdentity: Schema.NullOr(Schema.String),
+	explicitTarget: Schema.NullOr(PullExplicitTargetSchema),
+	pushMode: Schema.NullOr(PushModeSchema),
 	error: CommandErrorSchema,
 });
 export type SyncErrorEntry = typeof SyncErrorEntrySchema.Type;
@@ -42,18 +44,29 @@ export const DivergentPullStateSchema = Schema.Struct({
 	branchIdentity: Schema.String,
 	upstream: Schema.String,
 	upstreamIdentity: Schema.String,
+	explicitTarget: Schema.NullOr(PullExplicitTargetSchema),
 	ahead: Schema.Finite,
 	behind: Schema.Finite,
 });
 export type DivergentPullState = typeof DivergentPullStateSchema.Type;
 
-export const PendingSyncActionSchema = Schema.Literals(["fetch", "pull"]);
+export const PendingSyncActionSchema = Schema.Literals([
+	"fetch",
+	"pull",
+	"push",
+]);
 export type PendingSyncAction = typeof PendingSyncActionSchema.Type;
 
 export interface SyncModelSlice {
 	readonly syncErrorsByRepository: Readonly<Record<string, SyncErrorEntry>>;
 	readonly divergentPullByRepository: Readonly<
 		Record<string, DivergentPullState>
+	>;
+	readonly pushRemotePickerByRepository: Readonly<
+		Record<string, PushRemotePickerState>
+	>;
+	readonly pushRejectedByRepository: Readonly<
+		Record<string, PushRejectedState>
 	>;
 	readonly pendingSyncByRepository: Readonly<Record<string, PendingSyncAction>>;
 	readonly expandedAutoFetchErrorRepositoryId: string | null;
@@ -101,6 +114,14 @@ export function pruneSyncShellForTabs(
 		),
 		divergentPullByRepository: pruneRepositorySyncMapEntries(
 			slice.divergentPullByRepository,
+			openRepositoryIds,
+		),
+		pushRemotePickerByRepository: pruneRepositorySyncMapEntries(
+			slice.pushRemotePickerByRepository,
+			openRepositoryIds,
+		),
+		pushRejectedByRepository: pruneRepositorySyncMapEntries(
+			slice.pushRejectedByRepository,
 			openRepositoryIds,
 		),
 		pendingSyncByRepository: pruneRepositorySyncMapEntries(
@@ -163,6 +184,8 @@ export function applyFetchFailure(
 				strategy: null,
 				expectedBranchIdentity: null,
 				expectedUpstreamIdentity: null,
+				explicitTarget: null,
+				pushMode: null,
 				error,
 			},
 		),
@@ -179,12 +202,14 @@ export function planStartPull(
 	syncState: SyncStateValue,
 	repositoryId: string,
 	strategy: PullStrategy,
+	explicitTarget: PullExplicitTarget | null = null,
 ) {
 	if (gate.busy || repositoryId in slice.pendingSyncByRepository) {
 		return null;
 	}
 	if (
 		strategy === "default" &&
+		explicitTarget === null &&
 		readRepositorySyncState(syncState, repositoryId).pullTarget?.kind !==
 			"available"
 	) {
@@ -197,6 +222,14 @@ export function planStartPull(
 		),
 		divergentPullByRepository: clearRepositorySyncMapEntry(
 			slice.divergentPullByRepository,
+			repositoryId,
+		),
+		pushRemotePickerByRepository: clearRepositorySyncMapEntry(
+			slice.pushRemotePickerByRepository,
+			repositoryId,
+		),
+		pushRejectedByRepository: clearRepositorySyncMapEntry(
+			slice.pushRejectedByRepository,
 			repositoryId,
 		),
 		pendingSyncByRepository: setRepositorySyncMapEntry(
@@ -230,6 +263,7 @@ export function applyPullFailure(
 	strategy: PullStrategy,
 	expectedBranchIdentity: string | null,
 	expectedUpstreamIdentity: string | null,
+	explicitTarget: PullExplicitTarget | null,
 	error: CommandError,
 ) {
 	const pendingSyncByRepository = clearRepositorySyncMapEntry(
@@ -251,6 +285,7 @@ export function applyPullFailure(
 					branchIdentity: error.failureClass.branchIdentity,
 					upstream: error.failureClass.upstream,
 					upstreamIdentity: error.failureClass.upstreamIdentity,
+					explicitTarget,
 					ahead: error.failureClass.ahead,
 					behind: error.failureClass.behind,
 				},
@@ -267,96 +302,10 @@ export function applyPullFailure(
 				strategy,
 				expectedBranchIdentity,
 				expectedUpstreamIdentity,
+				explicitTarget,
+				pushMode: null,
 				error,
 			},
 		),
 	};
-}
-
-export function renderActiveSyncErrorBanner<Msg>(
-	h: Html.H<Msg>,
-	options: {
-		readonly errorEntry: SyncErrorEntry | null;
-		readonly gate: OperationGate;
-		readonly pendingAction: PendingSyncAction | null;
-		readonly pullTarget: PullTarget | null;
-		readonly onRetryFetch: Msg;
-		readonly onRetryPull: (
-			strategy: PullStrategy,
-			expectedBranchIdentity: string | null,
-			expectedUpstreamIdentity: string | null,
-		) => Msg;
-		readonly onDismiss: Msg;
-	},
-): View.Content<Msg> {
-	const entry = options.errorEntry;
-	if (entry === null) {
-		return View.text("");
-	}
-	const isBusy = options.gate.busy || options.pendingAction !== null;
-	if (entry.strategy === null) {
-		return renderSyncFailureReport(h, {
-			action: entry.action,
-			error: entry.error,
-			onDismiss: options.onDismiss,
-			retry: {
-				label: "Retry",
-				onRetry: options.onRetryFetch,
-				disabled: isBusy,
-			},
-		});
-	}
-	const retryDisabled = isBusy || options.pullTarget?.kind !== "available";
-	return renderSyncFailureReport(h, {
-		action: entry.action,
-		error: entry.error,
-		onDismiss: options.onDismiss,
-		retry: {
-			label: "Retry",
-			onRetry: options.onRetryPull(
-				entry.strategy,
-				entry.expectedBranchIdentity,
-				entry.expectedUpstreamIdentity,
-			),
-			disabled: retryDisabled,
-		},
-	});
-}
-
-export function renderActivePullStrategyDialog<Msg>(
-	h: Html.H<Msg>,
-	options: {
-		readonly repositoryId: string;
-		readonly divergent: DivergentPullState | null;
-		readonly pendingAction: PendingSyncAction | null;
-		readonly onSelectStrategy: (
-			strategy: PullStrategyChoice,
-			branchIdentity: string,
-			upstreamIdentity: string,
-		) => Msg;
-		readonly onClose: Msg;
-	},
-) {
-	const divergent = options.divergent;
-	if (divergent === null) {
-		return View.text("");
-	}
-	return PullStrategyDialog(h, {
-		key: `pull-strategy-${options.repositoryId}-${divergent.branchIdentity}-${divergent.upstreamIdentity}-${divergent.ahead}-${divergent.behind}`,
-		props: {
-			repositoryId: options.repositoryId,
-			branch: divergent.branch,
-			branchIdentity: divergent.branchIdentity,
-			upstream: divergent.upstream,
-			upstreamIdentity: divergent.upstreamIdentity,
-			ahead: divergent.ahead,
-			behind: divergent.behind,
-			pending: options.pendingAction !== null,
-		},
-		onEmit: {
-			SelectedStrategy: ({ strategy, branchIdentity, upstreamIdentity }) =>
-				options.onSelectStrategy(strategy, branchIdentity, upstreamIdentity),
-			Closed: () => options.onClose,
-		},
-	});
 }

@@ -1,7 +1,7 @@
 import { View } from "effect/ui";
 import { type Html, HtmlKeyboard } from "effect/ui/html";
 import { type OperationGate, renderCloseIcon } from "../components";
-import type { PullTarget, TabEntry } from "../ipc/bindings";
+import type { PullTarget, PushTarget, TabEntry } from "../ipc/bindings";
 import type { PullRequestStateValue } from "../pull-requests";
 import {
 	readRepositorySyncState,
@@ -16,10 +16,11 @@ import {
 	RepositoryShellMessage,
 	type RepositoryShellModel,
 } from "./repository-shell-model";
+import { renderShellPushDialogs } from "./repository-shell-push";
 import {
 	renderShellFeedbackBanners,
 	renderShellPullDialog,
-} from "./repository-shell-sync";
+} from "./sync-shell-views";
 import {
 	openRepositoryButtonRef,
 	plusIcon,
@@ -191,6 +192,7 @@ function renderTabBar(
 	activeTab: TabEntry | null,
 	activeGate: OperationGate,
 	activePullTarget: PullTarget | null,
+	activePushTarget: PushTarget | null,
 	activePendingSync: PendingSyncAction | null,
 ) {
 	return h.header.class("tab-bar").children(
@@ -226,6 +228,7 @@ function renderTabBar(
 			? renderSyncToolbar(h, {
 					gate: activeGate,
 					pullTarget: activePullTarget,
+					pushTarget: activePushTarget,
 					pendingAction: activePendingSync,
 					onFetch: RepositoryShellMessage.ClickedFetch({
 						repositoryId: activeTab.repository.id,
@@ -233,6 +236,9 @@ function renderTabBar(
 					onPull: RepositoryShellMessage.ClickedPull({
 						repositoryId: activeTab.repository.id,
 						strategy: "default",
+					}),
+					onPush: RepositoryShellMessage.ClickedPush({
+						repositoryId: activeTab.repository.id,
 					}),
 				})
 			: View.text(""),
@@ -266,10 +272,10 @@ export function renderRepositoryShell(
 		activeRepoId !== null
 			? (model.pendingSyncByRepository[activeRepoId] ?? null)
 			: null;
-	const activePullTarget =
-		activeRepoId !== null
-			? readRepositorySyncState(sync, activeRepoId).pullTarget
-			: null;
+	const activeSyncState =
+		activeRepoId !== null ? readRepositorySyncState(sync, activeRepoId) : null;
+	const activePullTarget = activeSyncState?.pullTarget ?? null;
+	const activePushTarget = activeSyncState?.pushTarget ?? null;
 
 	return h.div.class("app-shell").children(
 		model.phase === "ready" && model.tabs.length > 0
@@ -281,6 +287,7 @@ export function renderRepositoryShell(
 					activeTab,
 					activeGate,
 					activePullTarget,
+					activePushTarget,
 					activePendingSync,
 				)
 			: View.text(""),
@@ -291,6 +298,7 @@ export function renderRepositoryShell(
 			activeRepoId,
 			activeGate,
 			activePullTarget,
+			activePushTarget,
 		),
 		renderActivePullRequestNotice(h, activeTab, pullRequests, model),
 		activeGate.busy
@@ -307,5 +315,6 @@ export function renderRepositoryShell(
 			: View.text(""),
 		renderShellWorkspace(h, model, activeTab),
 		renderShellPullDialog(h, model, activeRepoId),
+		...renderShellPushDialogs(h, model, activeRepoId),
 	);
 }

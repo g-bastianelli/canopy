@@ -20,6 +20,11 @@ import {
 	PullCurrentBranch,
 	PullStrategyDialog,
 	PullStrategyDialogEvents,
+	PushCurrentBranch,
+	PushRejectedDialog,
+	PushRejectedDialogEvents,
+	PushRemoteDialog,
+	PushRemoteDialogEvents,
 	SyncStateKey,
 } from "../sync";
 import { OperationStateKey } from "./operation-gate";
@@ -2143,6 +2148,8 @@ describe("RepositoryShell Scene", () => {
 								statusRevision: 2,
 								triggerRevision: 1,
 								pullTargetRevision: 0,
+								pushTarget: null,
+								pushTargetRevision: 0,
 							},
 						},
 					})
@@ -2244,6 +2251,8 @@ describe("RepositoryShell Scene", () => {
 								statusRevision: 3,
 								triggerRevision: 2,
 								pullTargetRevision: 0,
+								pushTarget: null,
+								pushTargetRevision: 0,
 							},
 						},
 					})
@@ -2320,6 +2329,8 @@ describe("RepositoryShell Scene", () => {
 								statusRevision: 1,
 								triggerRevision: 1,
 								pullTargetRevision: 1,
+								pushTarget: null,
+								pushTargetRevision: 0,
 							},
 						},
 					})
@@ -2341,6 +2352,8 @@ describe("RepositoryShell Scene", () => {
 								statusRevision: 1,
 								triggerRevision: 1,
 								pullTargetRevision: 2,
+								pushTarget: null,
+								pushTargetRevision: 0,
 							},
 						},
 					})
@@ -2444,6 +2457,8 @@ describe("RepositoryShell Scene", () => {
 						{
 							syncErrorsByRepository: {},
 							divergentPullByRepository: {},
+							pushRemotePickerByRepository: {},
+							pushRejectedByRepository: {},
 							pendingSyncByRepository: { "repo-1": "pull" },
 							expandedAutoFetchErrorRepositoryId: null,
 						},
@@ -2451,6 +2466,7 @@ describe("RepositoryShell Scene", () => {
 						"rebase",
 						"6d61696e",
 						"6f726967696e:726566732f68656164732f6d61696e",
+						null,
 						guardError,
 					).syncErrorsByRepository["repo-1"],
 				).toMatchObject({
@@ -2554,6 +2570,8 @@ describe("RepositoryShell Scene", () => {
 								statusRevision: 1,
 								triggerRevision: 1,
 								pullTargetRevision: 1,
+								pushTarget: null,
+								pushTargetRevision: 0,
 							},
 						},
 					})
@@ -2676,6 +2694,555 @@ describe("RepositoryShell Scene", () => {
 					)
 					.expect(Locator.attr("data-pr-unavailable-reason", "ghFailed"))
 					.toBeAbsent();
+			}),
+	);
+
+	it.effect(
+		"pushes to upstream or single remote, opens remote picker for multiple remotes, disables Push with no remote, and handles operation gate (AC-043, AC-044, AC-074, AC-075, AC-071)",
+		() =>
+			Effect.gen(function* () {
+				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: twoTabsSnapshot,
+						}),
+					);
+
+				const pushBtn = HtmlLocator.role("button", { name: "Push" });
+				const fetchBtn = HtmlLocator.role("button", { name: "Fetch" });
+				scene.expect(pushBtn).toBeDisabled(true);
+
+				// No remote disables Push and states why (AC-075).
+				scene
+					.shared(SyncStateKey, {
+						byRepository: {
+							"repo-1": {
+								autoFetch: { state: "idle" },
+								lastTrigger: "tabOpen",
+								pullTarget: { kind: "noUpstream", branch: "main" },
+								pushTarget: { kind: "noRemote" },
+								statusRevision: 1,
+								triggerRevision: 1,
+								pullTargetRevision: 1,
+								pushTargetRevision: 1,
+							},
+						},
+					})
+					.expect(pushBtn)
+					.toBeDisabled(true)
+					.expect(Locator.attr("data-reason", "push-no-remote"))
+					.toHaveText("No remote configured");
+
+				// Single remote pushes with default mode (AC-044).
+				scene
+					.shared(SyncStateKey, {
+						byRepository: {
+							"repo-1": {
+								autoFetch: { state: "idle" },
+								lastTrigger: "tabOpen",
+								pullTarget: { kind: "noUpstream", branch: "feat/one" },
+								pushTarget: {
+									kind: "singleRemote",
+									branch: "feat/one",
+									branchIdentity: "666561742f6f6e65",
+									remote: "origin",
+									remoteIdentity: "6f726967696e",
+								},
+								statusRevision: 1,
+								triggerRevision: 1,
+								pullTargetRevision: 1,
+								pushTargetRevision: 2,
+							},
+						},
+					})
+					.expect(pushBtn)
+					.toBeDisabled(false)
+					.click(pushBtn)
+					.expectExact(PushCurrentBranch)
+					.expect(HtmlLocator.role("button", { name: "Pushing\u2026" }))
+					.toBeDisabled()
+					.expect(fetchBtn)
+					.toBeDisabled()
+					.resolve(PushCurrentBranch, {
+						branch: "feat/one",
+						remote: "origin",
+						upstream: "origin/feat/one",
+						command:
+							"git push --set-upstream -- origin refs/heads/feat/one:refs/heads/feat/one",
+						setUpstream: true,
+						forcedWithLease: false,
+					})
+					.expectNone();
+
+				// Upstream branch pushes with default mode (AC-043) and is disabled while commit runs (AC-071).
+				scene
+					.shared(SyncStateKey, {
+						byRepository: {
+							"repo-1": {
+								autoFetch: { state: "idle" },
+								lastTrigger: "tabOpen",
+								pullTarget: {
+									kind: "available",
+									branch: "main",
+									upstream: "origin/main",
+								},
+								pushTarget: {
+									kind: "upstream",
+									branch: "main",
+									branchIdentity: "6d61696e",
+									remote: "origin",
+									upstream: "origin/main",
+									upstreamIdentity:
+										"6f726967696e:726566732f68656164732f6d61696e",
+								},
+								statusRevision: 1,
+								triggerRevision: 1,
+								pullTargetRevision: 2,
+								pushTargetRevision: 3,
+							},
+						},
+					})
+					.shared(OperationStateKey, {
+						runningByRepository: { "repo-1": "commit" },
+					})
+					.expect(pushBtn)
+					.toBeDisabled(true)
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expect(pushBtn)
+					.toBeDisabled(false)
+					.click(pushBtn)
+					.expectExact(PushCurrentBranch)
+					.resolve(PushCurrentBranch, {
+						branch: "main",
+						remote: "origin",
+						upstream: "origin/main",
+						command: "git push -- origin refs/heads/main:refs/heads/main",
+						setUpstream: false,
+						forcedWithLease: false,
+					})
+					.expectNone();
+
+				// Multiple remotes opens remote picker with origin preselected and pushes SetUpstream (AC-074).
+				const pickerKey =
+					"push-remote-repo-1-666561742f6d756c7469-6f726967696e-666f726b,6f726967696e";
+				scene
+					.shared(SyncStateKey, {
+						byRepository: {
+							"repo-1": {
+								autoFetch: { state: "idle" },
+								lastTrigger: "tabOpen",
+								pullTarget: { kind: "noUpstream", branch: "feat/multi" },
+								pushTarget: {
+									kind: "multipleRemotes",
+									branch: "feat/multi",
+									branchIdentity: "666561742f6d756c7469",
+									remotes: [
+										{ name: "fork", identity: "666f726b" },
+										{ name: "origin", identity: "6f726967696e" },
+									],
+									defaultRemoteIdentity: "6f726967696e",
+								},
+								statusRevision: 1,
+								triggerRevision: 1,
+								pullTargetRevision: 2,
+								pushTargetRevision: 4,
+							},
+						},
+					})
+					.click(pushBtn)
+					.expectNone()
+					.childEmit(
+						PushRemoteDialog,
+						pickerKey,
+						PushRemoteDialogEvents.ConfirmedRemote({
+							remoteIdentity: "6f726967696e",
+							branchIdentity: "666561742f6d756c7469",
+						}),
+					)
+					.expectExact(PushCurrentBranch)
+					.resolve(PushCurrentBranch, {
+						branch: "feat/multi",
+						remote: "origin",
+						upstream: "origin/feat/multi",
+						command:
+							"git push --set-upstream -- origin refs/heads/feat/multi:refs/heads/feat/multi",
+						setUpstream: true,
+						forcedWithLease: false,
+					})
+					.expectNone();
+			}),
+	);
+
+	it.effect(
+		"handles rejected push by offering Pull or confirmed Force push with lease, and shows failure command without auto-retrying (AC-045, AC-084, AC-046, AC-093)",
+		() =>
+			Effect.gen(function* () {
+				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, {
+						byRepository: {
+							"repo-1": {
+								autoFetch: { state: "idle" },
+								lastTrigger: "tabOpen",
+								pullTarget: {
+									kind: "available",
+									branch: "main",
+									upstream: "origin/main",
+								},
+								pushTarget: {
+									kind: "upstream",
+									branch: "main",
+									branchIdentity: "6d61696e",
+									remote: "origin",
+									upstream: "origin/main",
+									upstreamIdentity:
+										"6f726967696e:726566732f68656164732f6d61696e",
+								},
+								statusRevision: 1,
+								triggerRevision: 1,
+								pullTargetRevision: 1,
+								pushTargetRevision: 1,
+							},
+						},
+					})
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: twoTabsSnapshot,
+						}),
+					);
+
+				const pushBtn = HtmlLocator.role("button", { name: "Push" });
+				const rejectedRemoteAheadError: CommandError = {
+					message:
+						"Push of `main` to `origin` (`origin/main`) was rejected (0 local, 2 remote).",
+					output:
+						"!\trefs/heads/main:refs/heads/main\t[rejected] (fetch first)",
+					command: "git push -- origin refs/heads/main:refs/heads/main",
+					exitCode: 1,
+					failureClass: {
+						kind: "PushRejected",
+						branch: "main",
+						branchIdentity: "6d61696e",
+						expectedLocalOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+						remote: "origin",
+						remoteIdentity: "6f726967696e",
+						expectedPushEndpointIdentity: "2f746d702f6f726967696e2e676974",
+						upstream: "origin/main",
+						upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
+						dstRefIdentity: "726566732f68656164732f6d61696e",
+						expectedRemoteOid: "1111111111111111111111111111111111111111",
+						ahead: 0,
+						behind: 2,
+						canPull: true,
+						canForceWithLease: false,
+						setUpstream: false,
+					},
+				};
+				const rejectedDialogKey =
+					"push-rejected-repo-1-6d61696e-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-6f726967696e-2f746d702f6f726967696e2e676974-1111111111111111111111111111111111111111";
+
+				// Remote ahead only -> Pull offered -> clicking Pull can even open PullStrategyDialog if divergent!
+				const divergentError: CommandError = {
+					message: "Diverged",
+					output: "",
+					command: "git pull",
+					exitCode: null,
+					failureClass: {
+						kind: "DivergentPullWithoutStrategy",
+						branch: "main",
+						branchIdentity: "6d61696e",
+						upstream: "origin/main",
+						upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
+						ahead: 1,
+						behind: 2,
+					},
+				};
+				scene
+					.click(pushBtn)
+					.expectExact(PushCurrentBranch)
+					.fail(PushCurrentBranch, rejectedRemoteAheadError)
+					.expectNone()
+					.expect(HtmlLocator.role("alert"))
+					.toBeAbsent()
+					.childEmit(
+						PushRejectedDialog,
+						rejectedDialogKey,
+						PushRejectedDialogEvents.RequestedPull({
+							branchIdentity: "6d61696e",
+							upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
+							remoteIdentity: "6f726967696e",
+							dstRefIdentity: "726566732f68656164732f6d61696e",
+							setUpstream: false,
+						}),
+					)
+					.expectExact(PullCurrentBranch)
+					.fail(PullCurrentBranch, divergentError)
+					.expectNone()
+					.childEmit(
+						PullStrategyDialog,
+						"pull-strategy-repo-1-6d61696e-6f726967696e:726566732f68656164732f6d61696e-1-2",
+						PullStrategyDialogEvents.Closed(),
+					)
+					.expectNone();
+
+				// Both sides ahead -> Force push with lease confirmation -> stale lease error shows git output + command with NO Retry button.
+				const rejectedDivergedError: CommandError = {
+					message:
+						"Push of `main` to `origin` (`origin/main`) was rejected (1 local, 2 remote).",
+					output:
+						"!\trefs/heads/main:refs/heads/main\t[rejected] (non-fast-forward)",
+					command: "git push -- origin refs/heads/main:refs/heads/main",
+					exitCode: 1,
+					failureClass: {
+						kind: "PushRejected",
+						branch: "main",
+						branchIdentity: "6d61696e",
+						expectedLocalOid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+						remote: "origin",
+						remoteIdentity: "6f726967696e",
+						expectedPushEndpointIdentity: "2f746d702f6f726967696e2e676974",
+						upstream: "origin/main",
+						upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
+						dstRefIdentity: "726566732f68656164732f6d61696e",
+						expectedRemoteOid: "2222222222222222222222222222222222222222",
+						ahead: 1,
+						behind: 2,
+						canPull: true,
+						canForceWithLease: true,
+						setUpstream: false,
+					},
+				};
+				const divergedDialogKey =
+					"push-rejected-repo-1-6d61696e-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-6f726967696e-2f746d702f6f726967696e2e676974-2222222222222222222222222222222222222222";
+				const staleLeaseError: CommandError = {
+					message: "! [rejected] main -> main (stale info)",
+					output: "! [rejected] main -> main (stale info)",
+					command:
+						"git push --force-with-lease=refs/heads/main:2222222222222222222222222222222222222222 -- origin refs/heads/main:refs/heads/main",
+					exitCode: 1,
+					failureClass: { kind: "Other" },
+				};
+				scene
+					.click(pushBtn)
+					.expectExact(PushCurrentBranch)
+					.fail(PushCurrentBranch, rejectedDivergedError)
+					.expectNone()
+					.childEmit(
+						PushRejectedDialog,
+						divergedDialogKey,
+						PushRejectedDialogEvents.ConfirmedForceWithLease({
+							branchIdentity: "6d61696e",
+							expectedLocalOid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+							remoteIdentity: "6f726967696e",
+							expectedPushEndpointIdentity: "2f746d702f6f726967696e2e676974",
+							dstRefIdentity: "726566732f68656164732f6d61696e",
+							expectedRemoteOid: "2222222222222222222222222222222222222222",
+							setUpstream: false,
+						}),
+					)
+					.expectExact(PushCurrentBranch)
+					.fail(PushCurrentBranch, staleLeaseError)
+					.expectNone()
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/Force push with lease failed/u)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/stale info/u)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/Run in terminal: git push --force-with-lease=/u)
+					.expect(HtmlLocator.role("button", { name: "Retry" }))
+					.toBeAbsent()
+					.click(HtmlLocator.role("button", { name: "Dismiss" }))
+					.expectNone();
+
+				// Ordinary push failure shows git output, equivalent terminal command, and Retry without auto-retrying (AC-046, AC-093).
+				const networkError: CommandError = {
+					message: "fatal: could not read Username",
+					output: "fatal: could not read Username",
+					command: "git push -- origin refs/heads/main:refs/heads/main",
+					exitCode: 128,
+					failureClass: { kind: "Other" },
+				};
+				scene
+					.click(pushBtn)
+					.expectExact(PushCurrentBranch)
+					.fail(PushCurrentBranch, networkError)
+					.expectNone()
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/Push failed/u)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/could not read Username/u)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/Run in terminal: git push -- origin/u)
+					.click(HtmlLocator.role("button", { name: "Retry" }))
+					.expectExact(PushCurrentBranch)
+					.resolve(PushCurrentBranch, {
+						branch: "main",
+						remote: "origin",
+						upstream: "origin/main",
+						command: "git push -- origin refs/heads/main:refs/heads/main",
+						setUpstream: false,
+						forcedWithLease: false,
+					})
+					.expectNone()
+					.expect(HtmlLocator.role("alert"))
+					.toBeAbsent();
+			}),
+	);
+
+	it.effect(
+		"offers explicit-target Pull when a first push without an upstream is rejected",
+		() =>
+			Effect.gen(function* () {
+				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, {
+						byRepository: {
+							"repo-1": {
+								autoFetch: { state: "idle" },
+								lastTrigger: "tabOpen",
+								pullTarget: {
+									kind: "noUpstream",
+									branch: "topic",
+								},
+								pushTarget: {
+									kind: "singleRemote",
+									branch: "topic",
+									branchIdentity: "746f706963",
+									remote: "origin",
+									remoteIdentity: "6f726967696e",
+								},
+								statusRevision: 1,
+								triggerRevision: 1,
+								pullTargetRevision: 1,
+								pushTargetRevision: 1,
+							},
+						},
+					})
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: twoTabsSnapshot,
+						}),
+					);
+
+				const pushBtn = HtmlLocator.role("button", { name: "Push" });
+				const rejectedFirstPushError: CommandError = {
+					message:
+						"Push of `topic` to `origin` (`origin/topic`) was rejected (1 local, 1 remote).",
+					output:
+						"!\trefs/heads/topic:refs/heads/topic\t[rejected] (non-fast-forward)",
+					command:
+						"git push --set-upstream -- origin refs/heads/topic:refs/heads/topic",
+					exitCode: 1,
+					failureClass: {
+						kind: "PushRejected",
+						branch: "topic",
+						branchIdentity: "746f706963",
+						expectedLocalOid: "cccccccccccccccccccccccccccccccccccccccc",
+						remote: "origin",
+						remoteIdentity: "6f726967696e",
+						expectedPushEndpointIdentity: "2f746d702f6f726967696e2e676974",
+						upstream: "origin/topic",
+						upstreamIdentity: null,
+						dstRefIdentity: "726566732f68656164732f746f706963",
+						expectedRemoteOid: "dddddddddddddddddddddddddddddddddddddddd",
+						ahead: 1,
+						behind: 1,
+						canPull: true,
+						canForceWithLease: true,
+						setUpstream: true,
+					},
+				};
+				const firstPushDialogKey =
+					"push-rejected-repo-1-746f706963-cccccccccccccccccccccccccccccccccccccccc-6f726967696e-2f746d702f6f726967696e2e676974-dddddddddddddddddddddddddddddddddddddddd";
+				const divergentError: CommandError = {
+					message: "Diverged",
+					output: "",
+					command: "git pull -- origin refs/heads/topic",
+					exitCode: null,
+					failureClass: {
+						kind: "DivergentPullWithoutStrategy",
+						branch: "topic",
+						branchIdentity: "746f706963",
+						upstream: "origin/topic",
+						upstreamIdentity: "6f726967696e:726566732f68656164732f746f706963",
+						ahead: 1,
+						behind: 1,
+					},
+				};
+
+				scene
+					.click(pushBtn)
+					.expectExact(PushCurrentBranch)
+					.fail(PushCurrentBranch, rejectedFirstPushError)
+					.expectNone()
+					.childEmit(
+						PushRejectedDialog,
+						firstPushDialogKey,
+						PushRejectedDialogEvents.RequestedPull({
+							branchIdentity: "746f706963",
+							upstreamIdentity: null,
+							remoteIdentity: "6f726967696e",
+							dstRefIdentity: "726566732f68656164732f746f706963",
+							setUpstream: true,
+						}),
+					)
+					.expectExact(PullCurrentBranch)
+					.fail(PullCurrentBranch, divergentError)
+					.expectNone()
+					.childEmit(
+						PullStrategyDialog,
+						"pull-strategy-repo-1-746f706963-6f726967696e:726566732f68656164732f746f706963-1-1",
+						PullStrategyDialogEvents.SelectedStrategy({
+							strategy: "rebase",
+							branchIdentity: "746f706963",
+							upstreamIdentity: "6f726967696e:726566732f68656164732f746f706963",
+						}),
+					)
+					.expectExact(PullCurrentBranch)
+					.resolve(PullCurrentBranch, {
+						branch: "topic",
+						upstream: "origin/topic",
+						command: "git pull --rebase -- origin refs/heads/topic",
+						strategy: "rebase",
+						stoppedWithConflicts: false,
+						operation: "none",
+					})
+					.expectNone();
 			}),
 	);
 });

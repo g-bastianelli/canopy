@@ -5,7 +5,10 @@ use tauri::{AppHandle, State};
 use crate::commands::BackendState;
 use crate::git::error::CommandError;
 use crate::git::fetch::{self, FetchResult};
-use crate::git::pull::{self, PullResult, PullStrategy, PullTarget, RepositoryPullTarget};
+use crate::git::pull::{
+    self, PullExplicitTarget, PullResult, PullStrategy, PullTarget, RepositoryPullTarget,
+};
+use crate::git::push::{self, PushMode, PushResult, PushTarget, RepositoryPushTarget};
 use crate::git::runner::ProcessRunner;
 use crate::repositories::events::{
     AutoFetchStatusEvent, RepositoryEventSink, SyncTriggeredEvent, TauriEventSink,
@@ -60,6 +63,10 @@ pub(crate) fn get_latest_sync_triggers(state: State<'_, BackendState>) -> Vec<Sy
     state.repositories().latest_sync_triggers()
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "verifies branch, upstream, and optional explicit remote target identities"
+)]
 pub(crate) async fn pull_current_branch_inner(
     runner: &Arc<ProcessRunner>,
     repositories: &Arc<RepositoryRegistry>,
@@ -67,6 +74,7 @@ pub(crate) async fn pull_current_branch_inner(
     strategy: PullStrategy,
     expected_branch_identity: Option<String>,
     expected_upstream_identity: Option<String>,
+    explicit_target: Option<PullExplicitTarget>,
     events: &Arc<dyn RepositoryEventSink>,
 ) -> Result<PullResult, CommandError> {
     let runner = Arc::clone(runner);
@@ -76,12 +84,13 @@ pub(crate) async fn pull_current_branch_inner(
             strategy.operation_name(),
             events,
             move |repo_path| {
-                pull::run_pull(
+                pull::run_pull_with_target(
                     &runner,
                     &repo_path,
                     strategy,
                     expected_branch_identity.as_deref(),
                     expected_upstream_identity.as_deref(),
+                    explicit_target.as_ref(),
                 )
             },
         )
@@ -97,6 +106,7 @@ pub(crate) async fn pull_current_branch(
     strategy: PullStrategy,
     expected_branch_identity: Option<String>,
     expected_upstream_identity: Option<String>,
+    explicit_target: Option<PullExplicitTarget>,
     app_handle: AppHandle,
     state: State<'_, BackendState>,
 ) -> Result<PullResult, CommandError> {
@@ -109,6 +119,7 @@ pub(crate) async fn pull_current_branch(
         strategy,
         expected_branch_identity,
         expected_upstream_identity,
+        explicit_target,
         &events,
     )
     .await
@@ -169,6 +180,96 @@ pub(crate) async fn get_pull_targets(
 ) -> Result<Vec<RepositoryPullTarget>, CommandError> {
     let runner = state.runner().await?;
     Ok(get_pull_targets_inner(&runner, state.repositories()).await)
+}
+
+pub(crate) async fn push_current_branch_inner(
+    runner: &Arc<ProcessRunner>,
+    repositories: &Arc<RepositoryRegistry>,
+    repository_id: &RepositoryId,
+    mode: PushMode,
+    events: &Arc<dyn RepositoryEventSink>,
+) -> Result<PushResult, CommandError> {
+    let runner = Arc::clone(runner);
+    repositories
+        .run_mutating_fetch_operation(
+            repository_id,
+            mode.operation_name(),
+            events,
+            move |repo_path| push::run_push(&runner, &repo_path, &mode),
+        )
+        .await
+}
+
+/// Pushes the checked-out branch to its upstream or selected remote through the
+/// per-repository mutating operation entry point (AC-043, AC-044, AC-045,
+/// AC-046, AC-071, AC-074, AC-075, AC-084).
+#[tauri::command]
+pub(crate) async fn push_current_branch(
+    repository_id: RepositoryId,
+    mode: PushMode,
+    app_handle: AppHandle,
+    state: State<'_, BackendState>,
+) -> Result<PushResult, CommandError> {
+    let runner = state.runner().await?;
+    let events: Arc<dyn RepositoryEventSink> = Arc::new(TauriEventSink::new(app_handle));
+    push_current_branch_inner(&runner, state.repositories(), &repository_id, mode, &events).await
+}
+
+pub(crate) async fn get_push_target_inner(
+    runner: &Arc<ProcessRunner>,
+    repositories: &Arc<RepositoryRegistry>,
+    repository_id: &RepositoryId,
+) -> Result<PushTarget, CommandError> {
+    let runner = Arc::clone(runner);
+    repositories
+        .run_read_operation(repository_id, move |repo_path| {
+            push::read_push_target(&runner, &repo_path)
+        })
+        .await
+}
+
+/// Reads whether Push is available for the current branch of `repository_id`.
+#[tauri::command]
+pub(crate) async fn get_push_target(
+    repository_id: RepositoryId,
+    state: State<'_, BackendState>,
+) -> Result<PushTarget, CommandError> {
+    let runner = state.runner().await?;
+    get_push_target_inner(&runner, state.repositories(), &repository_id).await
+}
+
+pub(crate) async fn get_push_targets_inner(
+    runner: &Arc<ProcessRunner>,
+    repositories: &Arc<RepositoryRegistry>,
+) -> Vec<RepositoryPushTarget> {
+    let sessions = repositories.list();
+    let mut results = Vec::with_capacity(sessions.len());
+    for session in sessions {
+        match get_push_target_inner(runner, repositories, &session.id).await {
+            Ok(target) => results.push(RepositoryPushTarget {
+                repository_id: session.id,
+                target,
+            }),
+            Err(error) => {
+                if error != CommandError::repository_not_found(session.id.as_str()) {
+                    results.push(RepositoryPushTarget {
+                        repository_id: session.id,
+                        target: PushTarget::Unavailable { error },
+                    });
+                }
+            }
+        }
+    }
+    results
+}
+
+/// Reads Push availability for every currently open repository session.
+#[tauri::command]
+pub(crate) async fn get_push_targets(
+    state: State<'_, BackendState>,
+) -> Result<Vec<RepositoryPushTarget>, CommandError> {
+    let runner = state.runner().await?;
+    Ok(get_push_targets_inner(&runner, state.repositories()).await)
 }
 
 #[cfg(test)]
@@ -1042,6 +1143,7 @@ sleep 30
                 PullStrategy::Default,
                 None,
                 None,
+                None,
                 &sink,
             )
             .await
@@ -1060,6 +1162,7 @@ sleep 30
                 &registries,
                 &session.id,
                 PullStrategy::Default,
+                None,
                 None,
                 None,
                 &sink,
@@ -1083,6 +1186,7 @@ sleep 30
                 PullStrategy::Rebase,
                 Some(branch_id),
                 Some(upstream_id),
+                None,
                 &sink,
             )
             .await
@@ -1090,29 +1194,19 @@ sleep 30
             assert_eq!(rebase_res.command, "git pull --rebase");
 
             let snapshot = test_sink.snapshot();
-            assert!(snapshot.contains(&RecordedSyncEvent::OpStarted(
-                session.id.clone(),
-                "pull".to_owned()
-            )));
-            assert!(snapshot.contains(&RecordedSyncEvent::OpFinished(
-                session.id.clone(),
-                "pull".to_owned(),
-                true
-            )));
-            assert!(snapshot.contains(&RecordedSyncEvent::OpFinished(
-                session.id.clone(),
-                "pull".to_owned(),
-                false
-            )));
-            assert!(snapshot.contains(&RecordedSyncEvent::OpStarted(
-                session.id.clone(),
-                "pull with rebase".to_owned()
-            )));
-            assert!(snapshot.contains(&RecordedSyncEvent::OpFinished(
-                session.id.clone(),
-                "pull with rebase".to_owned(),
-                true
-            )));
+            for expected in [
+                RecordedSyncEvent::OpStarted(session.id.clone(), "pull".to_owned()),
+                RecordedSyncEvent::OpFinished(session.id.clone(), "pull".to_owned(), true),
+                RecordedSyncEvent::OpFinished(session.id.clone(), "pull".to_owned(), false),
+                RecordedSyncEvent::OpStarted(session.id.clone(), "pull with rebase".to_owned()),
+                RecordedSyncEvent::OpFinished(
+                    session.id.clone(),
+                    "pull with rebase".to_owned(),
+                    true,
+                ),
+            ] {
+                assert!(snapshot.contains(&expected), "missing event: {expected:?}");
+            }
         });
     }
 
@@ -1183,6 +1277,7 @@ sleep 30
                     &prep,
                     &pid,
                     PullStrategy::Rebase,
+                    None,
                     None,
                     None,
                     &psink,
@@ -1297,6 +1392,7 @@ exec git-upload-pack \"$@\"
                     &prep,
                     &pid,
                     PullStrategy::Default,
+                    None,
                     None,
                     None,
                     &psink,
@@ -1416,6 +1512,7 @@ exec git-upload-pack \"$@\"
                     PullStrategy::Default,
                     None,
                     None,
+                    None,
                     &psink,
                 )
                 .await
@@ -1516,6 +1613,294 @@ exec git-upload-pack \"$@\"
                 "expected Unavailable variant, got {:?}",
                 broken_target.target
             );
+        });
+    }
+
+    fn install_blocking_pre_push_hook(
+        runner: &ProcessRunner,
+        repo_dir: &Path,
+        started_marker: &Path,
+        release_marker: &Path,
+    ) {
+        let hooks_dir = repo_dir.join(".git").join("hooks");
+        fs::create_dir_all(&hooks_dir).expect("create hooks dir");
+        runner
+            .run_git(
+                repo_dir,
+                GitRunMode::Mutation,
+                ["config", "core.hooksPath", &hooks_dir.to_string_lossy()],
+            )
+            .expect("pin core.hooksPath");
+        let hook_path = hooks_dir.join("pre-push");
+        let hook_script = format!(
+            "#!/bin/sh
+touch '{}'
+i=0
+while [ ! -f '{}' ] && [ \"$i\" -lt 500 ]; do
+  sleep 0.01
+  i=$((i + 1))
+done
+exit 0
+",
+            started_marker.display(),
+            release_marker.display()
+        );
+        write_executable(&hook_path, &hook_script);
+    }
+
+    #[test]
+    fn commit_delays_push_while_holding_operation_lock() {
+        tauri::async_runtime::block_on(async {
+            let temp = TempDir::new().expect("temp dir");
+            let runner = isolated_git_runner(temp.path());
+            let (_bare, _seed, local) = setup_cloned_repo_with_bare_remote(&runner, &temp);
+
+            let started_marker = temp.path().join("push-commit-started");
+            let release_marker = temp.path().join("push-commit-release");
+            install_blocking_pre_commit_hook(&runner, &local, &started_marker, &release_marker);
+
+            fs::write(local.join("staged.txt"), "s\n").expect("write staged");
+            runner
+                .run_git(&local, GitRunMode::Mutation, ["add", "staged.txt"])
+                .expect("stage file");
+
+            let test_sink = Arc::new(SyncTestEventSink::default());
+            let sink: Arc<dyn RepositoryEventSink> = test_sink.clone();
+            let registries = Arc::new(RepositoryRegistry::with_event_sink(Arc::clone(&sink)));
+            let session = registries
+                .open(&runner, local.clone())
+                .await
+                .expect("open repo");
+
+            let (cr, crep, csink, cid) = (
+                Arc::clone(&runner),
+                Arc::clone(&registries),
+                Arc::clone(&sink),
+                session.id.clone(),
+            );
+            let commit_handle = tauri::async_runtime::spawn(async move {
+                create_commit_inner(
+                    &cr,
+                    &crep,
+                    &cid,
+                    CommitRequest {
+                        summary: "slow hook commit".to_owned(),
+                        description: String::new(),
+                        amend: false,
+                        expected_head_hash: None,
+                    },
+                    &csink,
+                )
+                .await
+            });
+
+            wait_for_condition(Duration::from_secs(5), "commit hook started", || {
+                started_marker.exists()
+            });
+
+            let (pr, prep, psink, pid) = (
+                Arc::clone(&runner),
+                Arc::clone(&registries),
+                Arc::clone(&sink),
+                session.id.clone(),
+            );
+            let push_handle = tauri::async_runtime::spawn(async move {
+                push_current_branch_inner(
+                    &pr,
+                    &prep,
+                    &pid,
+                    PushMode::Default {
+                        expected_branch_identity: None,
+                        expected_upstream_identity: None,
+                        expected_remote_identity: None,
+                    },
+                    &psink,
+                )
+                .await
+            });
+
+            std::thread::sleep(Duration::from_millis(120));
+            assert!(
+                !test_sink.snapshot().iter().any(|ev| matches!(
+                    ev,
+                    RecordedSyncEvent::OpStarted(_, op) if op == "push"
+                )),
+                "push must wait while commit holds the operation lock"
+            );
+
+            fs::write(&release_marker, b"go").expect("release hook");
+            commit_handle
+                .await
+                .expect("join commit")
+                .expect("commit succeeds");
+            let push_res = push_handle
+                .await
+                .expect("join push")
+                .expect("push succeeds");
+            assert_eq!(push_res.remote, "origin");
+        });
+    }
+
+    #[test]
+    fn push_delays_commit_and_auto_fetch_while_running() {
+        tauri::async_runtime::block_on(async {
+            let temp = TempDir::new().expect("temp dir");
+            let runner = isolated_git_runner(temp.path());
+            let (_bare, _seed, local) = setup_cloned_repo_with_bare_remote(&runner, &temp);
+
+            git_commit(&runner, &local, "push.txt", "p\n", "commit to push");
+
+            let push_started = temp.path().join("pre-push-started");
+            let push_release = temp.path().join("pre-push-release");
+            install_blocking_pre_push_hook(&runner, &local, &push_started, &push_release);
+
+            fs::write(local.join("after-push.txt"), "a\n").expect("write file");
+            runner
+                .run_git(&local, GitRunMode::Mutation, ["add", "after-push.txt"])
+                .expect("stage after-push.txt");
+
+            let test_sink = Arc::new(SyncTestEventSink::default());
+            let sink: Arc<dyn RepositoryEventSink> = test_sink.clone();
+            let registries = Arc::new(RepositoryRegistry::with_event_sink_and_interval(
+                Arc::clone(&sink),
+                Duration::from_millis(80),
+            ));
+            let session = registries
+                .open(&runner, local.clone())
+                .await
+                .expect("open repo");
+
+            let (pr, prep, psink, pid) = (
+                Arc::clone(&runner),
+                Arc::clone(&registries),
+                Arc::clone(&sink),
+                session.id.clone(),
+            );
+            let push_handle = tauri::async_runtime::spawn(async move {
+                push_current_branch_inner(
+                    &pr,
+                    &prep,
+                    &pid,
+                    PushMode::Default {
+                        expected_branch_identity: None,
+                        expected_upstream_identity: None,
+                        expected_remote_identity: None,
+                    },
+                    &psink,
+                )
+                .await
+            });
+
+            wait_for_condition(Duration::from_secs(5), "pre-push hook started", || {
+                push_started.exists()
+            });
+
+            let (cr, crep, csink, cid) = (
+                Arc::clone(&runner),
+                Arc::clone(&registries),
+                Arc::clone(&sink),
+                session.id.clone(),
+            );
+            let commit_handle = tauri::async_runtime::spawn(async move {
+                create_commit_inner(
+                    &cr,
+                    &crep,
+                    &cid,
+                    CommitRequest {
+                        summary: "commit after push".to_owned(),
+                        description: String::new(),
+                        amend: false,
+                        expected_head_hash: None,
+                    },
+                    &csink,
+                )
+                .await
+            });
+
+            std::thread::sleep(Duration::from_millis(160));
+            let snap = test_sink.snapshot();
+            assert!(
+                !snap
+                    .iter()
+                    .any(|ev| matches!(ev, RecordedSyncEvent::OpStarted(_, op) if op == "commit"))
+            );
+            assert!(
+                !snap.iter().any(|ev| matches!(
+                    ev,
+                    RecordedSyncEvent::AutoFetch(_, AutoFetchState::Running)
+                ))
+            );
+
+            fs::write(&push_release, b"go").expect("release pre-push hook");
+            push_handle
+                .await
+                .expect("join push")
+                .expect("push succeeds");
+            commit_handle
+                .await
+                .expect("join commit")
+                .expect("commit succeeds");
+
+            let final_snap = test_sink.snapshot();
+            assert!(final_snap.contains(&RecordedSyncEvent::OpStarted(
+                session.id.clone(),
+                "push".to_owned()
+            )));
+            assert!(final_snap.contains(&RecordedSyncEvent::OpFinished(
+                session.id.clone(),
+                "push".to_owned(),
+                true
+            )));
+        });
+    }
+
+    #[test]
+    fn first_push_transitions_push_target_from_single_remote_to_upstream() {
+        tauri::async_runtime::block_on(async {
+            let temp = TempDir::new().expect("temp dir");
+            let runner = isolated_git_runner(temp.path());
+            let (_bare, _seed, local) = setup_cloned_repo_with_bare_remote(&runner, &temp);
+
+            runner
+                .run_git(&local, GitRunMode::Mutation, ["checkout", "-b", "feat/new"])
+                .expect("create branch");
+            git_commit(&runner, &local, "new.txt", "n\n", "new branch commit");
+
+            let test_sink = Arc::new(SyncTestEventSink::default());
+            let sink: Arc<dyn RepositoryEventSink> = test_sink;
+            let registries = Arc::new(RepositoryRegistry::with_event_sink(Arc::clone(&sink)));
+            let session = registries
+                .open(&runner, local.clone())
+                .await
+                .expect("open repo");
+
+            let before = get_push_target_inner(&runner, &registries, &session.id)
+                .await
+                .expect("get push target before");
+            assert!(matches!(before, PushTarget::SingleRemote { .. }));
+
+            let result = push_current_branch_inner(
+                &runner,
+                &registries,
+                &session.id,
+                PushMode::Default {
+                    expected_branch_identity: None,
+                    expected_upstream_identity: None,
+                    expected_remote_identity: None,
+                },
+                &sink,
+            )
+            .await
+            .expect("push succeeds");
+            assert!(result.set_upstream);
+
+            let after = get_push_target_inner(&runner, &registries, &session.id)
+                .await
+                .expect("get push target after");
+            assert!(matches!(
+                after,
+                PushTarget::Upstream { ref upstream, .. } if upstream == "origin/feat/new"
+            ));
         });
     }
 }

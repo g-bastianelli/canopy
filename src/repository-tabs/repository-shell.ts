@@ -3,13 +3,9 @@ import { Html, HtmlSubscription } from "effect/ui/html";
 import { PullRequestStateKey } from "../pull-requests";
 import { SyncStateKey } from "../sync";
 import { OperationStateKey } from "./operation-gate";
-import { syncUpdateHandlers } from "./repository-shell-sync";
+import { pushUpdateHandlers } from "./repository-shell-push";
 import {
-	applyCloseTabUpdate,
-	applyOpenTabUpdate,
-	applyRestoreTabsUpdate,
 	applySetActiveFailure,
-	applySetActiveUpdate,
 	closeTabRequestArgs,
 	createInitialShellModel,
 	findActiveTab,
@@ -17,6 +13,7 @@ import {
 	RepositoryShellMessage,
 	RepositoryShellModel,
 } from "./repository-shell-model";
+import { syncUpdateHandlers } from "./repository-shell-sync";
 import { renderRepositoryShell } from "./repository-shell-view";
 import { makeFocusCommand } from "./repository-shell-workspace";
 import {
@@ -29,6 +26,12 @@ import {
 	RestoreTabs,
 	SetActiveTab,
 } from "./tab-commands";
+import {
+	applyCloseTabUpdate,
+	applyOpenTabUpdate,
+	applyRestoreTabsUpdate,
+	applySetActiveUpdate,
+} from "./tab-snapshot-updates";
 import {
 	applyWorktreeOpenResult,
 	OpenWorktree,
@@ -226,6 +229,7 @@ export const RepositoryShellNoDeps = Html.component({
 			}),
 		ClickedDismissWorktreeNotice: ($) => $.evolve({ worktreeNotice: null }),
 		...syncUpdateHandlers,
+		...pushUpdateHandlers,
 		ClickedDismissPullRequestNotice: ($, { repositoryId, revision }) =>
 			$.evolve({
 				dismissedPrNoticeRevisionByRepository: {

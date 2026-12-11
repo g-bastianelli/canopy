@@ -45,10 +45,14 @@ import type {
 	PullResult,
 	PullStrategy,
 	PullTarget,
+	PushMode,
+	PushResult,
+	PushTarget,
 	RemoteBranchDeletePlan,
 	RepositoryClosedEvent,
 	RepositoryOperation,
 	RepositoryPullTarget,
+	RepositoryPushTarget,
 	RepositorySession,
 	ResolveConflictResult,
 	StashAndSwitchResult,
@@ -75,6 +79,9 @@ function formatFailureClass(failure: FailureClass): string {
 		}
 		case "DivergentPullWithoutStrategy": {
 			return `divergent:${failure.branch}:${failure.upstream}:${failure.ahead}:${failure.behind}`;
+		}
+		case "PushRejected": {
+			return `pushRejected:${failure.branch}:${failure.remote}:${failure.ahead}:${failure.behind}`;
 		}
 		case "Other": {
 			return "other";
@@ -1254,6 +1261,86 @@ describe("generated IPC bindings", () => {
 		expect(formatFailureClass(divergent)).toBe(
 			"divergent:main:origin/main:2:3",
 		);
+	});
+
+	it("exposes push IPC contract types", () => {
+		const upstreamTarget: PushTarget = {
+			kind: "upstream",
+			branch: "main",
+			branchIdentity: "6d61696e",
+			remote: "origin",
+			upstream: "origin/main",
+			upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
+		};
+		const targets: ReadonlyArray<PushTarget> = [
+			upstreamTarget,
+			{
+				kind: "singleRemote",
+				branch: "feat/a",
+				branchIdentity: "666561742f61",
+				remote: "origin",
+				remoteIdentity: "6f726967696e",
+			},
+			{
+				kind: "multipleRemotes",
+				branch: "feat/b",
+				branchIdentity: "666561742f62",
+				remotes: [
+					{ name: "origin", identity: "6f726967696e" },
+					{ name: "fork", identity: "666f726b" },
+				],
+				defaultRemoteIdentity: "6f726967696e",
+			},
+			{ kind: "noRemote" },
+			{ kind: "detached" },
+			{ kind: "unborn", branch: "main" },
+		];
+		const repoTarget: RepositoryPushTarget = {
+			repositoryId: "repo-1",
+			target: upstreamTarget,
+		};
+		const mode: PushMode = {
+			kind: "forceWithLease",
+			expectedBranchIdentity: "6d61696e",
+			expectedLocalOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			remoteIdentity: "6f726967696e",
+			expectedPushEndpointIdentity: "2f746d702f6f726967696e2e676974",
+			dstRefIdentity: "726566732f68656164732f6d61696e",
+			expectedRemoteOid: "1111111111111111111111111111111111111111",
+			setUpstream: false,
+		};
+		const pushResult: PushResult = {
+			branch: "main",
+			remote: "origin",
+			upstream: "origin/main",
+			command: "git push -- origin refs/heads/main:refs/heads/main",
+			setUpstream: false,
+			forcedWithLease: false,
+		};
+		const rejected: FailureClass = {
+			kind: "PushRejected",
+			branch: "main",
+			branchIdentity: "6d61696e",
+			expectedLocalOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			remote: "origin",
+			remoteIdentity: "6f726967696e",
+			expectedPushEndpointIdentity: "2f746d702f6f726967696e2e676974",
+			upstream: "origin/main",
+			upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
+			dstRefIdentity: "726566732f68656164732f6d61696e",
+			expectedRemoteOid: "1111111111111111111111111111111111111111",
+			ahead: 1,
+			behind: 2,
+			canPull: true,
+			canForceWithLease: true,
+			setUpstream: false,
+		};
+
+		expect(targets).toHaveLength(6);
+		expect(repoTarget.target.kind).toBe("upstream");
+		expect(mode.kind).toBe("forceWithLease");
+		expect(pushResult.command).toContain("git push");
+		expect(formatFailureClass(rejected)).toBe("pushRejected:main:origin:1:2");
 	});
 
 	it("exposes pull request lookup IPC contract types", () => {

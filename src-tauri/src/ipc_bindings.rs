@@ -15,12 +15,15 @@ use crate::git::conflicts::{
 };
 use crate::git::diff::{DiffHunk, DiffLine, DiffLineKind, FileDiff};
 use crate::git::discard::{DiscardEntryKind, DiscardTarget, DiscardUnstagedResult};
-use crate::git::error::{CommandError, DivergentPullInfo, FailureClass};
+use crate::git::error::{CommandError, DivergentPullInfo, FailureClass, PushRejectedInfo};
 use crate::git::fetch::FetchResult;
 use crate::git::graph::GraphSnapshot;
 use crate::git::history::{DEFAULT_HISTORY_PAGE_SIZE, GraphCommit, HistoryPage};
 use crate::git::patch::DiffLineRef;
-use crate::git::pull::{PullResult, PullStrategy, PullTarget, RepositoryPullTarget};
+use crate::git::pull::{
+    PullExplicitTarget, PullResult, PullStrategy, PullTarget, RepositoryPullTarget,
+};
+use crate::git::push::{PushMode, PushRemoteOption, PushResult, PushTarget, RepositoryPushTarget};
 use crate::git::refs::{
     BranchUpstream, HeadState, LocalBranchRef, RemoteBranchRef, RepositoryRefs, TagRef,
 };
@@ -78,6 +81,32 @@ fn append_event_constants(output: &mut String) {
     );
 }
 
+fn sync_and_pr_declarations(cfg: &ts_rs::Config) -> [String; 21] {
+    [
+        FetchResult::decl(cfg),
+        PullStrategy::decl(cfg),
+        PullExplicitTarget::decl(cfg),
+        PullTarget::decl(cfg),
+        RepositoryPullTarget::decl(cfg),
+        PullResult::decl(cfg),
+        PushRemoteOption::decl(cfg),
+        PushTarget::decl(cfg),
+        RepositoryPushTarget::decl(cfg),
+        PushMode::decl(cfg),
+        PushResult::decl(cfg),
+        AutoFetchState::decl(cfg),
+        AutoFetchStatusEvent::decl(cfg),
+        SyncTrigger::decl(cfg),
+        SyncTriggeredEvent::decl(cfg),
+        RepositoryClosedEvent::decl(cfg),
+        PullRequestState::decl(cfg),
+        PullRequestSummary::decl(cfg),
+        BranchPullRequestBadge::decl(cfg),
+        PullRequestUnavailableReason::decl(cfg),
+        PullRequestLookupResult::decl(cfg),
+    ]
+}
+
 /// Renders the TypeScript IPC contract (`src/ipc/bindings.ts`) deterministically
 /// from Rust payload types and event channel constants.
 #[must_use]
@@ -92,6 +121,7 @@ pub fn render_typescript_bindings() -> String {
         PathSource::decl(&cfg),
         ExecutablesInfo::decl(&cfg),
         DivergentPullInfo::decl(&cfg),
+        PushRejectedInfo::decl(&cfg),
         FailureClass::decl(&cfg),
         CommandError::decl(&cfg),
         RepositoryId::decl(&cfg),
@@ -157,24 +187,12 @@ pub fn render_typescript_bindings() -> String {
         ConflictFile::decl(&cfg),
         ConflictResolution::decl(&cfg),
         ResolveConflictResult::decl(&cfg),
-        FetchResult::decl(&cfg),
-        PullStrategy::decl(&cfg),
-        PullTarget::decl(&cfg),
-        RepositoryPullTarget::decl(&cfg),
-        PullResult::decl(&cfg),
-        AutoFetchState::decl(&cfg),
-        AutoFetchStatusEvent::decl(&cfg),
-        SyncTrigger::decl(&cfg),
-        SyncTriggeredEvent::decl(&cfg),
-        RepositoryClosedEvent::decl(&cfg),
-        PullRequestState::decl(&cfg),
-        PullRequestSummary::decl(&cfg),
-        BranchPullRequestBadge::decl(&cfg),
-        PullRequestUnavailableReason::decl(&cfg),
-        PullRequestLookupResult::decl(&cfg),
     ];
 
-    for declaration in declarations {
+    for declaration in declarations
+        .into_iter()
+        .chain(sync_and_pr_declarations(&cfg))
+    {
         let _ = writeln!(output, "export {declaration}\n");
     }
 
@@ -199,6 +217,7 @@ mod tests {
         "export type PathSource =",
         "export type ExecutablesInfo =",
         "export type DivergentPullInfo =",
+        "export type PushRejectedInfo =",
         "export type FailureClass =",
         "export type CommandError =",
         "export type RepositoryId =",
@@ -267,9 +286,15 @@ mod tests {
         "export type ResolveConflictResult =",
         "export type FetchResult =",
         "export type PullStrategy =",
+        "export type PullExplicitTarget =",
         "export type PullTarget =",
         "export type RepositoryPullTarget =",
         "export type PullResult =",
+        "export type PushRemoteOption =",
+        "export type PushTarget =",
+        "export type RepositoryPushTarget =",
+        "export type PushMode =",
+        "export type PushResult =",
         "export type AutoFetchState =",
         "export type AutoFetchStatusEvent =",
         "export type SyncTrigger =",
