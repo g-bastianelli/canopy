@@ -1,84 +1,57 @@
-import { Effect, Layer, Schema } from "effect";
-import { Command, Component } from "effect/ui";
-import { Html, HtmlCommand } from "effect/ui/html";
-import { OperationStateKey, readOperationGate } from "../components";
-import type { WorkingCopyEntry } from "../ipc/bindings";
-import { WorkingCopyIpc } from "./working-copy-ipc";
+import { Schema } from "effect";
+import { Component, Mount } from "effect/ui";
+import { Html } from "effect/ui/html";
+import { ObserveDiffViewport } from "../commit-detail";
+import {
+	OperationStateKey,
+	readCompletedOperationRevision,
+	readOperationGate,
+} from "../components";
+import {
+	DiscardUnstagedChanges,
+	LoadWorkingCopyFileDiff,
+	StageWorkingCopyFile,
+	StageWorkingCopyLines,
+	UnstageWorkingCopyFile,
+	UnstageWorkingCopyLines,
+	workingCopyCommandLayers,
+} from "./working-copy-commands";
 import { WorkingCopyStatusSchema } from "./working-copy-ipc-schemas";
 import {
-	isDiscardableUnstagedEntry,
-	workingCopyEntryKey,
-} from "./working-copy-node";
+	isPanelBusy,
+	planConfirmedDiscardCommand,
+	planRequestedDiscard,
+	toggleDiscardSelectionKeys,
+} from "./working-copy-discard-transitions";
 import {
-	type DiscardTargetItem,
-	WORKING_COPY_SECTION_PAGE_SIZE,
-	DiscardTargetItemSchema,
 	WorkingCopyPanelEvents,
 	WorkingCopyPanelMessage,
 	WorkingCopyPanelModel,
+	applyFailedWorkingCopyDiff,
+	applyLineToggle,
+	applyLoadedWorkingCopyDiff,
 } from "./working-copy-panel-model";
 import {
-	renderWorkingCopyPanel,
-	revealedStagedEntryRef,
-	revealedUnstagedEntryRef,
-} from "./working-copy-panel-view";
+	ObserveWorkingCopySync,
+	planEntryClickTransition,
+	planFileMutationCommand,
+	planInitialPanelTransition,
+	planLineMutationCommand,
+	planRetryDiffTransition,
+	planShowMoreTransition,
+	planWorkingCopySyncTransition,
+} from "./working-copy-panel-transitions";
+import { renderWorkingCopyPanel } from "./working-copy-panel-view";
 
-function assertNeverSection(value: never): never {
-	throw new Error(`Unexpected working-copy section: ${JSON.stringify(value)}`);
-}
-
-function toDiscardTargetItem(entry: WorkingCopyEntry): DiscardTargetItem {
-	return {
-		path: entry.path,
-		pathBytes: [...entry.pathBytes],
-		kind: entry.changeType === "untracked" ? "untracked" : "tracked",
-	};
-}
-
-function isPanelBusy(
-	operations: { readonly runningByRepository: Record<string, string> },
-	repositoryId: string,
-	discarding: boolean,
-): boolean {
-	return discarding || readOperationGate(operations, repositoryId).busy;
-}
-
-export class DiscardUnstagedChanges extends Command.Service<DiscardUnstagedChanges>()(
-	"working-copy/DiscardUnstagedChanges",
-	{
-		args: {
-			repositoryId: Schema.String,
-			targets: Schema.Array(DiscardTargetItemSchema),
-		},
-		success: WorkingCopyPanelMessage,
-	},
-) {
-	static readonly layer = this.toLayer(
-		Effect.gen(function* () {
-			const ipc = yield* WorkingCopyIpc;
-			return (args: {
-				readonly repositoryId: string;
-				readonly targets: ReadonlyArray<DiscardTargetItem>;
-			}) =>
-				ipc
-					.discardUnstagedChanges(
-						args.repositoryId,
-						args.targets.map((target) => ({
-							pathBytes: [...target.pathBytes],
-							kind: target.kind,
-						})),
-					)
-					.pipe(
-						Effect.match({
-							onSuccess: (result) =>
-								WorkingCopyPanelMessage.SucceededDiscard({ result }),
-							onFailure: (error) =>
-								WorkingCopyPanelMessage.FailedDiscard({ error }),
-						}),
-					);
-		}),
-	);
-}
+export {
+	DiscardUnstagedChanges,
+	LoadWorkingCopyFileDiff,
+	ObserveWorkingCopySync,
+	StageWorkingCopyFile,
+	StageWorkingCopyLines,
+	UnstageWorkingCopyFile,
+	UnstageWorkingCopyLines,
+};
 
 export const WorkingCopyPanelNoDeps = Html.component({
 	name: "WorkingCopyPanel",
@@ -87,161 +60,105 @@ export const WorkingCopyPanelNoDeps = Html.component({
 		headCommitHash: Schema.NullOr(Schema.String),
 		status: WorkingCopyStatusSchema,
 		selectedEntryKey: Schema.NullOr(Schema.String),
+		statusRevision: Schema.optionalKey(Schema.Finite),
 	}),
 	model: WorkingCopyPanelModel,
 	message: WorkingCopyPanelMessage,
 	events: WorkingCopyPanelEvents,
-	reads: { operations: OperationStateKey },
+	reads: {
+		operations: {
+			owner: OperationStateKey,
+			onChange: () => WorkingCopyPanelMessage.ChangedOperationState(),
+		},
+	},
 }).make({
-	init: () => ({
-		unstagedLimit: WORKING_COPY_SECTION_PAGE_SIZE,
-		stagedLimit: WORKING_COPY_SECTION_PAGE_SIZE,
-		focusSection: null,
-		focusIndex: null,
-		selectedForDiscardKeys: [],
-		pendingDiscard: null,
-		discarding: false,
-		discardError: null,
-	}),
+	init: ($) => {
+		const initial = planInitialPanelTransition(
+			$.props.repositoryId,
+			$.props.selectedEntryKey,
+			$.props.status.entries,
+			$.props.statusRevision ?? 0,
+		);
+		return initial.cmd !== null
+			? $.set(initial.model).run(initial.cmd)
+			: initial.model;
+	},
 	update: {
-		ClickedEntry: ($, { entryKey }) =>
-			$.evolve({ focusSection: null, focusIndex: null }).emit(
-				WorkingCopyPanelEvents.SelectedEntry({ entryKey }),
-			),
+		ClickedEntry: ($, { entryKey }) => {
+			const plan = planEntryClickTransition(
+				$.model,
+				$.props.repositoryId,
+				$.props.status.entries,
+				entryKey,
+			);
+			return plan === null
+				? $.evolve({ focusSection: null, focusIndex: null }).emit(
+						WorkingCopyPanelEvents.SelectedEntry({ entryKey }),
+					)
+				: $.set(plan.model)
+						.emit(WorkingCopyPanelEvents.SelectedEntry({ entryKey }))
+						.run(plan.cmd);
+		},
 		ClickedShowMore: ($, { section }) => {
-			switch (section) {
-				case "unstaged": {
-					const previousLimit = $.model.unstagedLimit;
-					return $.evolve({
-						unstagedLimit: previousLimit + WORKING_COPY_SECTION_PAGE_SIZE,
-						focusSection: "unstaged",
-						focusIndex: previousLimit,
-					}).run(
-						HtmlCommand.Focus.make({
-							ref: revealedUnstagedEntryRef,
-							options: { preventScroll: false },
-						}).pipe(Command.asNoop),
-					);
-				}
-				case "staged": {
-					const previousLimit = $.model.stagedLimit;
-					return $.evolve({
-						stagedLimit: previousLimit + WORKING_COPY_SECTION_PAGE_SIZE,
-						focusSection: "staged",
-						focusIndex: previousLimit,
-					}).run(
-						HtmlCommand.Focus.make({
-							ref: revealedStagedEntryRef,
-							options: { preventScroll: false },
-						}).pipe(Command.asNoop),
-					);
-				}
-				default: {
-					return assertNeverSection(section);
-				}
-			}
+			const plan = planShowMoreTransition($.model, section);
+			return $.evolve(plan.patch).run(plan.cmd);
 		},
 		ClickedClose: ($) => $.emit(WorkingCopyPanelEvents.RequestedClose()),
 		ToggledDiscardSelection: ($, { entryKey }) => {
-			const isDiscardable = $.props.status.entries.some(
-				(entry) =>
-					isDiscardableUnstagedEntry(entry) &&
-					workingCopyEntryKey(entry) === entryKey,
+			const nextKeys = toggleDiscardSelectionKeys(
+				$.props.status.entries,
+				$.model.selectedForDiscardKeys,
+				entryKey,
 			);
-			if (!isDiscardable) {
-				return $.model;
-			}
-			const nextKeys = $.model.selectedForDiscardKeys.includes(entryKey)
-				? $.model.selectedForDiscardKeys.filter((key) => key !== entryKey)
-				: [...$.model.selectedForDiscardKeys, entryKey];
-			return $.evolve({ selectedForDiscardKeys: nextKeys });
+			return nextKeys === null
+				? $.model
+				: $.evolve({ selectedForDiscardKeys: nextKeys });
 		},
 		RequestedDiscardSingle: ($, { entryKey }) => {
-			if (
-				isPanelBusy(
-					$.reads.operations,
-					$.props.repositoryId,
-					$.model.discarding,
-				)
-			) {
-				return $.model;
-			}
-			const match = $.props.status.entries.find(
-				(entry) =>
-					isDiscardableUnstagedEntry(entry) &&
-					workingCopyEntryKey(entry) === entryKey,
+			const pendingDiscard = planRequestedDiscard(
+				"single",
+				$.reads.operations,
+				$.props.repositoryId,
+				$.props.status.entries,
+				$.model.selectedForDiscardKeys,
+				$.model.discarding,
+				entryKey,
 			);
-			if (match === undefined) {
-				return $.model;
-			}
-			return $.evolve({
-				pendingDiscard: {
-					mode: "single",
-					targets: [toDiscardTargetItem(match)],
-					hasConflictedExcluded: false,
-				},
-				discardError: null,
-			}).emit(WorkingCopyPanelEvents.DialogOpenChanged({ open: true }));
+			return pendingDiscard === null
+				? $.model
+				: $.evolve({ pendingDiscard, discardError: null }).emit(
+						WorkingCopyPanelEvents.DialogOpenChanged({ open: true }),
+					);
 		},
 		RequestedDiscardSelected: ($) => {
-			if (
-				isPanelBusy(
-					$.reads.operations,
-					$.props.repositoryId,
-					$.model.discarding,
-				)
-			) {
-				return $.model;
-			}
-			const selectedSet = new Set($.model.selectedForDiscardKeys);
-			const targets = $.props.status.entries
-				.filter(
-					(entry) =>
-						isDiscardableUnstagedEntry(entry) &&
-						selectedSet.has(workingCopyEntryKey(entry)),
-				)
-				.map(toDiscardTargetItem);
-			if (targets.length === 0) {
-				return $.model;
-			}
-			return $.evolve({
-				pendingDiscard: {
-					mode: "selected",
-					targets,
-					hasConflictedExcluded: false,
-				},
-				discardError: null,
-			}).emit(WorkingCopyPanelEvents.DialogOpenChanged({ open: true }));
+			const pendingDiscard = planRequestedDiscard(
+				"selected",
+				$.reads.operations,
+				$.props.repositoryId,
+				$.props.status.entries,
+				$.model.selectedForDiscardKeys,
+				$.model.discarding,
+			);
+			return pendingDiscard === null
+				? $.model
+				: $.evolve({ pendingDiscard, discardError: null }).emit(
+						WorkingCopyPanelEvents.DialogOpenChanged({ open: true }),
+					);
 		},
 		RequestedDiscardAll: ($) => {
-			if (
-				isPanelBusy(
-					$.reads.operations,
-					$.props.repositoryId,
-					$.model.discarding,
-				)
-			) {
-				return $.model;
-			}
-			const targets = $.props.status.entries
-				.filter(isDiscardableUnstagedEntry)
-				.map(toDiscardTargetItem);
-			if (targets.length === 0) {
-				return $.model;
-			}
-			const hasConflictedExcluded = $.props.status.entries.some(
-				(entry) =>
-					entry.side === "unstaged" &&
-					(entry.conflicted || entry.changeType === "conflicted"),
+			const pendingDiscard = planRequestedDiscard(
+				"all",
+				$.reads.operations,
+				$.props.repositoryId,
+				$.props.status.entries,
+				$.model.selectedForDiscardKeys,
+				$.model.discarding,
 			);
-			return $.evolve({
-				pendingDiscard: {
-					mode: "all",
-					targets,
-					hasConflictedExcluded,
-				},
-				discardError: null,
-			}).emit(WorkingCopyPanelEvents.DialogOpenChanged({ open: true }));
+			return pendingDiscard === null
+				? $.model
+				: $.evolve({ pendingDiscard, discardError: null }).emit(
+						WorkingCopyPanelEvents.DialogOpenChanged({ open: true }),
+					);
 		},
 		CancelledDiscard: ($) => {
 			if ($.model.pendingDiscard === null) {
@@ -252,61 +169,185 @@ export const WorkingCopyPanelNoDeps = Html.component({
 			);
 		},
 		ConfirmedDiscard: ($) => {
-			if (
-				$.model.pendingDiscard === null ||
-				isPanelBusy(
-					$.reads.operations,
-					$.props.repositoryId,
-					$.model.discarding,
-				)
-			) {
-				return $.model;
-			}
-			const targets = $.model.pendingDiscard.targets;
-			return $.evolve({
-				pendingDiscard: null,
-				discarding: true,
-				discardError: null,
-			})
-				.emit(WorkingCopyPanelEvents.DialogOpenChanged({ open: false }))
-				.run(
-					DiscardUnstagedChanges.make({
-						repositoryId: $.props.repositoryId,
-						targets,
-					}),
-				);
+			const cmd = planConfirmedDiscardCommand(
+				$.reads.operations,
+				$.props.repositoryId,
+				$.model,
+			);
+			return cmd === null
+				? $.model
+				: $.evolve({
+						pendingDiscard: null,
+						discarding: true,
+						discardError: null,
+					})
+						.emit(WorkingCopyPanelEvents.DialogOpenChanged({ open: false }))
+						.run(cmd);
 		},
 		SucceededDiscard: ($) =>
-			$.evolve({
-				discarding: false,
-				selectedForDiscardKeys: [],
-			}),
+			$.evolve({ discarding: false, selectedForDiscardKeys: [] }),
 		FailedDiscard: ($, { error }) =>
-			$.evolve({
-				discarding: false,
-				discardError: error,
-			}),
+			$.evolve({ discarding: false, discardError: error }),
 		DismissedDiscardError: ($) => $.evolve({ discardError: null }),
 		CommittedChanges: ($, { hash, amended }) =>
 			$.emit(WorkingCopyPanelEvents.Committed({ hash, amended })),
 		RequestedReload: ($) => $.emit(WorkingCopyPanelEvents.RequestedReload()),
+		ObservedWorkingCopySync: ($, { selectedEntryKey, statusRevision }) => {
+			const plan = planWorkingCopySyncTransition(
+				$.model,
+				$.props.repositoryId,
+				$.props.status.entries,
+				selectedEntryKey,
+				statusRevision,
+			);
+			return plan.cmd !== null
+				? $.set(plan.model).run(plan.cmd)
+				: $.set(plan.model);
+		},
+		ChangedOperationState: ($) => {
+			const completedRevision = readCompletedOperationRevision(
+				$.reads.operations,
+				$.props.repositoryId,
+			);
+			return completedRevision <= $.model.lastSeenCompletedOperationRevision
+				? $.model
+				: $.evolve({ lastSeenCompletedOperationRevision: completedRevision });
+		},
+		RequestedRetryFileDiff: ($) => {
+			const plan = planRetryDiffTransition(
+				$.model,
+				$.props.repositoryId,
+				$.props.status.entries,
+				$.props.selectedEntryKey,
+			);
+			return plan !== null ? $.set(plan.model).run(plan.cmd) : $.model;
+		},
+		SucceededLoadFileDiff: ($, { entryKey, diff, generation }) =>
+			applyLoadedWorkingCopyDiff($.model, entryKey, diff, generation),
+		FailedLoadFileDiff: ($, { entryKey, error, generation }) =>
+			applyFailedWorkingCopyDiff($.model, entryKey, error, generation),
+		ScrolledDiff: ($, { top }) => $.evolve({ diffScrollTop: Math.max(0, top) }),
+		ResizedDiffViewport: ($, { height }) =>
+			height > 0 && height !== $.model.diffViewportHeight
+				? $.evolve({ diffViewportHeight: height })
+				: $.model,
+		ToggledDiffLine: ($, { hunkIndex, lineIndex, shiftKey }) =>
+			applyLineToggle($.model, hunkIndex, lineIndex, shiftKey),
+		ClearedLineSelection: ($) =>
+			$.evolve({ selectedLineKeys: [], selectionAnchorKey: null }),
+		ClickedStageFile: ($, { pathBytes, oldPathBytes }) => {
+			const cmd = planFileMutationCommand(
+				"unstaged",
+				$.reads.operations,
+				$.props.repositoryId,
+				$.model.discarding,
+				pathBytes,
+				oldPathBytes,
+			);
+			return cmd !== null
+				? $.evolve({ mutationError: null }).run(cmd)
+				: $.model;
+		},
+		ClickedUnstageFile: ($, { pathBytes, oldPathBytes }) => {
+			const cmd = planFileMutationCommand(
+				"staged",
+				$.reads.operations,
+				$.props.repositoryId,
+				$.model.discarding,
+				pathBytes,
+				oldPathBytes,
+			);
+			return cmd !== null
+				? $.evolve({ mutationError: null }).run(cmd)
+				: $.model;
+		},
+		ClickedStageLines: ($) => {
+			const cmd = planLineMutationCommand(
+				"unstaged",
+				$.reads.operations,
+				$.props.repositoryId,
+				$.props.status.entries,
+				$.props.selectedEntryKey,
+				$.model,
+			);
+			return cmd !== null
+				? $.evolve({ mutationError: null }).run(cmd)
+				: $.model;
+		},
+		ClickedUnstageLines: ($) => {
+			const cmd = planLineMutationCommand(
+				"staged",
+				$.reads.operations,
+				$.props.repositoryId,
+				$.props.status.entries,
+				$.props.selectedEntryKey,
+				$.model,
+			);
+			return cmd !== null
+				? $.evolve({ mutationError: null }).run(cmd)
+				: $.model;
+		},
+		SucceededStageFile: ($) =>
+			$.evolve({ mutationError: null }).emit(
+				WorkingCopyPanelEvents.MutatedWorkingCopy(),
+			),
+		FailedStageFile: ($, { error }) =>
+			$.evolve({ mutationError: { action: "Stage file", error } }),
+		SucceededUnstageFile: ($) =>
+			$.evolve({ mutationError: null }).emit(
+				WorkingCopyPanelEvents.MutatedWorkingCopy(),
+			),
+		FailedUnstageFile: ($, { error }) =>
+			$.evolve({ mutationError: { action: "Unstage file", error } }),
+		SucceededStageLines: ($) =>
+			$.evolve({
+				mutationError: null,
+				selectedLineKeys: [],
+				selectionAnchorKey: null,
+			}).emit(WorkingCopyPanelEvents.MutatedWorkingCopy()),
+		FailedStageLines: ($, { error }) =>
+			$.evolve({ mutationError: { action: "Stage lines", error } }),
+		SucceededUnstageLines: ($) =>
+			$.evolve({
+				mutationError: null,
+				selectedLineKeys: [],
+				selectionAnchorKey: null,
+			}).emit(WorkingCopyPanelEvents.MutatedWorkingCopy()),
+		FailedUnstageLines: ($, { error }) =>
+			$.evolve({ mutationError: { action: "Unstage lines", error } }),
+		DismissedMutationError: ($) => $.evolve({ mutationError: null }),
 	},
-	view: (h, model) =>
-		renderWorkingCopyPanel(
+	view: (h, model) => {
+		const gate = readOperationGate(h.reads.operations, h.props.repositoryId);
+		return renderWorkingCopyPanel(
 			h,
 			h.props.repositoryId,
 			h.props.headCommitHash,
 			h.props.status,
 			h.props.selectedEntryKey,
 			model,
+			gate,
 			isPanelBusy(h.reads.operations, h.props.repositoryId, model.discarding),
-		),
+			ObserveWorkingCopySync({
+				selectedEntryKey: h.props.selectedEntryKey,
+				statusRevision: h.props.statusRevision ?? 0,
+			}).pipe(
+				Mount.map(({ selectedEntryKey, statusRevision }) =>
+					WorkingCopyPanelMessage.ObservedWorkingCopySync({
+						selectedEntryKey,
+						statusRevision,
+					}),
+				),
+			),
+			ObserveDiffViewport({ diffGeneration: model.diffScrollResetToken }).pipe(
+				Mount.map((height) =>
+					WorkingCopyPanelMessage.ResizedDiffViewport({ height }),
+				),
+			),
+		);
+	},
 });
 
 export const WorkingCopyPanel = WorkingCopyPanelNoDeps.pipe(
-	Component.provide(
-		DiscardUnstagedChanges.layer.pipe(
-			Layer.provideMerge(WorkingCopyIpc.layerTauri),
-		),
-	),
+	Component.provide(workingCopyCommandLayers),
 );

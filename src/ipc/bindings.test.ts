@@ -11,6 +11,7 @@ import type {
 	CreateBranchResult,
 	DeleteLocalBranchResult,
 	DiffLineKind,
+	DiffLineRef,
 	DiscardEntryKind,
 	DiscardTarget,
 	DiscardUnstagedResult,
@@ -25,6 +26,7 @@ import type {
 	RepositoryOperation,
 	RepositorySession,
 	WorkingCopyChangeType,
+	WorkingCopyFileDiff,
 	WorkingCopySide,
 	WorkingCopyStatus,
 } from "./bindings";
@@ -244,6 +246,26 @@ function isFileDiff(value: unknown): value is FileDiff {
 		value !== null &&
 		"path" in value &&
 		"hunks" in value
+	);
+}
+
+function isDiffLineRef(value: unknown): value is DiffLineRef {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		"hunkIndex" in value &&
+		"lineIndex" in value
+	);
+}
+
+function isWorkingCopyFileDiff(value: unknown): value is WorkingCopyFileDiff {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		"side" in value &&
+		"diff" in value &&
+		"canStageLines" in value &&
+		"diffFingerprint" in value
 	);
 }
 
@@ -671,6 +693,40 @@ describe("generated IPC bindings", () => {
 		expect(
 			Schema.decodeUnknownSync(WorkingCopyStatusSchema)(rawStatus),
 		).toEqual(status);
+
+		const DiffLineRefSchema = Schema.declare<DiffLineRef>(isDiffLineRef);
+		const lineRef: DiffLineRef = { hunkIndex: 0, lineIndex: 2 };
+		const rawLineRef: unknown = lineRef;
+		expect(Schema.decodeUnknownSync(DiffLineRefSchema)(rawLineRef)).toEqual(
+			lineRef,
+		);
+
+		const WorkingCopyFileDiffSchema = Schema.declare<WorkingCopyFileDiff>(
+			isWorkingCopyFileDiff,
+		);
+		const wcDiff: WorkingCopyFileDiff = {
+			side: "unstaged",
+			diff: {
+				path: "src/app.ts",
+				oldPath: null,
+				status: "modified",
+				isBinary: false,
+				additions: 1,
+				deletions: 0,
+				oldMode: "100644",
+				newMode: "100644",
+				isTruncated: false,
+				hunks: [],
+			},
+			isUntracked: false,
+			isConflicted: false,
+			canStageLines: true,
+			diffFingerprint: "abcd-10",
+		};
+		const rawWcDiff: unknown = wcDiff;
+		expect(
+			Schema.decodeUnknownSync(WorkingCopyFileDiffSchema)(rawWcDiff),
+		).toEqual(wcDiff);
 	});
 
 	it("exposes DiscardTarget and DiscardUnstagedResult contract types", () => {

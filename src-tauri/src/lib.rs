@@ -10,6 +10,18 @@ mod updater;
 use std::sync::Arc;
 use tauri::{Emitter, Manager};
 
+fn configure_worktree_profile(context: &mut tauri::Context<tauri::Wry>) {
+    if tauri::is_dev()
+        && let Some((_, worktree)) = context.config().identifier.rsplit_once(".dev-")
+        && let Ok(profile) = <[u8; 16]>::try_from(worktree.as_bytes())
+    {
+        // Keep WebKit data per worktree across reloads and restarts.
+        for window in &mut context.config_mut().app.windows {
+            window.profile_identifier.get_or_insert(profile);
+        }
+    }
+}
+
 /// Starts the Canopy desktop app and blocks until it exits.
 ///
 /// # Panics
@@ -22,15 +34,7 @@ use tauri::{Emitter, Manager};
 )]
 pub fn run() {
     let mut context = tauri::generate_context!();
-    if tauri::is_dev()
-        && let Some((_, worktree)) = context.config().identifier.rsplit_once(".dev-")
-        && let Ok(profile) = <[u8; 16]>::try_from(worktree.as_bytes())
-    {
-        // Keep WebKit data per worktree across reloads and restarts.
-        for window in &mut context.config_mut().app.windows {
-            window.profile_identifier.get_or_insert(profile);
-        }
-    }
+    configure_worktree_profile(&mut context);
 
     let backend = commands::BackendState::new_pending();
 
@@ -95,6 +99,11 @@ pub fn run() {
             commands::commit_detail::get_commit_file_diff,
             commands::working_copy::get_working_copy_status,
             commands::working_copy::discard_unstaged_changes,
+            commands::working_copy::get_working_copy_file_diff,
+            commands::working_copy::stage_file,
+            commands::working_copy::unstage_file,
+            commands::working_copy::stage_lines,
+            commands::working_copy::unstage_lines,
             commands::worktrees::open_worktree,
             commands::branches::validate_new_branch_name,
             commands::branches::create_branch,

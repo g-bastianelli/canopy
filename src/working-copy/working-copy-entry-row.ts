@@ -1,5 +1,5 @@
 import type { Html } from "effect/ui/html";
-import { renderSplitFilePath } from "../components";
+import { type OperationGate, renderSplitFilePath } from "../components";
 import type { WorkingCopyEntry } from "../ipc/bindings";
 import {
 	describeWorkingCopyChangeType,
@@ -67,19 +67,60 @@ function renderEntryButton(
 	);
 }
 
+function busyTitle(gate: OperationGate): string | undefined {
+	if (!gate.busy) {
+		return undefined;
+	}
+	return gate.operation !== null && gate.operation.trim().length > 0
+		? `Waiting for ${gate.operation}`
+		: "Waiting for running git operation";
+}
+
 export function renderWorkingCopyEntryRow(
 	h: Html.H<WorkingCopyPanelMessage>,
 	entry: WorkingCopyEntry,
 	selectedKey: string | null,
 	focusRef: ReturnType<typeof Html.ref<"button">> | null,
 	selectedForDiscard: ReadonlySet<string>,
+	gate: OperationGate,
 	busy: boolean,
 ) {
 	const key = workingCopyEntryKey(entry);
 	const fileButton = renderEntryButton(h, entry, key, selectedKey, focusRef);
+	const isUnstaged = entry.side === "unstaged";
+	const disabledTitle = busyTitle(gate);
+	const stageActionButton = h.button
+		.attr("type", "button")
+		.class("shell-button", "shell-button-ghost", "working-copy-row-action")
+		.disabled(busy)
+		.attrs({
+			"aria-label": isUnstaged
+				? `Stage ${entry.path}`
+				: `Unstage ${entry.path}`,
+			"data-action": isUnstaged ? "stage-file" : "unstage-file",
+			...(disabledTitle ? { title: disabledTitle } : {}),
+		})
+		.on(
+			"click",
+			isUnstaged
+				? WorkingCopyPanelMessage.ClickedStageFile({
+						pathBytes: entry.pathBytes,
+						oldPathBytes:
+							entry.changeType === "renamed" ? entry.oldPathBytes : null,
+					})
+				: WorkingCopyPanelMessage.ClickedUnstageFile({
+						pathBytes: entry.pathBytes,
+						oldPathBytes:
+							entry.changeType === "renamed" ? entry.oldPathBytes : null,
+					}),
+		)
+		.children(isUnstaged ? "Stage" : "Unstage");
 
 	if (!isDiscardableUnstagedEntry(entry)) {
-		return h.li.key(key).class("working-copy-file-item").children(fileButton);
+		return h.li
+			.key(key)
+			.class("working-copy-file-item")
+			.children(fileButton, stageActionButton);
 	}
 
 	const isChecked = selectedForDiscard.has(key);
@@ -99,6 +140,7 @@ export function renderWorkingCopyEntryRow(
 					WorkingCopyPanelMessage.ToggledDiscardSelection({ entryKey: key }),
 				),
 			fileButton,
+			stageActionButton,
 			h.button
 				.attr("type", "button")
 				.class("working-copy-file-discard")

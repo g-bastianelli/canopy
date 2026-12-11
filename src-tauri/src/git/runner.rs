@@ -158,6 +158,40 @@ impl ProcessRunner {
         spawn_git_output_with_stdin(&mut command, display_command, stdin_bytes)
     }
 
+    /// Runs `git` with `stdin_bytes` piped to standard input. On a non-zero
+    /// exit, detects whether `index.lock` is held and returns a typed
+    /// `CommandError` without deleting the lock file.
+    pub(crate) fn run_git_with_stdin<I, S>(
+        &self,
+        cwd: &Path,
+        mode: GitRunMode,
+        args: I,
+        stdin_bytes: &[u8],
+    ) -> Result<ProcessOutput, CommandError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let output = self.run_git_output_with_stdin(cwd, mode, args, stdin_bytes)?;
+        if output.success {
+            return Ok(output);
+        }
+
+        let failure_class = self
+            .detect_index_lock(cwd)
+            .map_or(FailureClass::Other, |lock_path| FailureClass::IndexLocked {
+                lock_path: lock_path.to_string_lossy().into_owned(),
+            });
+
+        Err(CommandError::from_git_failure(
+            output.command,
+            output.exit_code,
+            &output.stdout,
+            &output.stderr,
+            failure_class,
+        ))
+    }
+
     /// Runs a read-only `git config` probe with `GIT_CONFIG` cleared and optional
     /// discovery ceiling enforcement via `GIT_CEILING_DIRECTORIES`.
     pub(crate) fn run_git_config_probe<I, S>(
@@ -1132,5 +1166,44 @@ exit 128
             .collect();
         assert_eq!(ignored.len(), 1000);
         assert!(!ignored.contains(&b"README.md".as_slice()));
+    }
+
+    #[test]
+    fn run_git_with_stdin_reports_index_locked_and_preserves_lock_file() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("repo");
+        fs::create_dir_all(&repo_dir).expect("create repo dir");
+        init_throwaway_repo(&runner, &repo_dir);
+
+        let lock_rel = runner
+            .run_git(
+                &repo_dir,
+                GitRunMode::Read,
+                ["rev-parse", "--git-path", "index.lock"],
+            )
+            .expect("resolve index.lock path");
+        let lock_path = repo_dir
+            .join(String::from_utf8_lossy(strip_single_trailing_lf(&lock_rel.stdout)).as_ref());
+        fs::write(&lock_path, "locked\n").expect("create index.lock");
+
+        fs::write(repo_dir.join("README.md"), "hello\nworld\n").expect("update README");
+        let patch = b"diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1,2 @@\n hello\n+world\n";
+        let err = runner
+            .run_git_with_stdin(
+                &repo_dir,
+                GitRunMode::Mutation,
+                ["apply", "--cached", "-"],
+                patch,
+            )
+            .expect_err("apply --cached must fail while index.lock is held");
+
+        assert_eq!(
+            err.failure_class,
+            FailureClass::IndexLocked {
+                lock_path: lock_path.to_string_lossy().into_owned(),
+            }
+        );
+        assert!(lock_path.exists(), "Canopy must never delete index.lock");
     }
 }

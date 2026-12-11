@@ -1,9 +1,12 @@
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
+import { FileDiffSchema } from "../commit-detail";
 import type {
+	DiffLineRef,
 	DiscardUnstagedResult,
 	RepositoryOperation,
 	WorkingCopyChangeType,
 	WorkingCopyEntry,
+	WorkingCopyFileDiff,
 	WorkingCopySide,
 	WorkingCopyStatus,
 } from "../ipc/bindings";
@@ -89,6 +92,29 @@ export const RepositoryOperationSchema = Schema.declare<RepositoryOperation>(
 	isRepositoryOperation,
 );
 
+function isDiffLineRef(value: unknown): value is DiffLineRef {
+	return (
+		isRecord(value) &&
+		isNonNegativeInt(value["hunkIndex"]) &&
+		isNonNegativeInt(value["lineIndex"])
+	);
+}
+
+function isWorkingCopyFileDiff(value: unknown): value is WorkingCopyFileDiff {
+	return (
+		isRecord(value) &&
+		isWorkingCopySide(value["side"]) &&
+		Option.isSome(Schema.decodeUnknownOption(FileDiffSchema)(value["diff"])) &&
+		typeof value["isUntracked"] === "boolean" &&
+		typeof value["isConflicted"] === "boolean" &&
+		typeof value["canStageLines"] === "boolean" &&
+		typeof value["diffFingerprint"] === "string"
+	);
+}
+
+export const WorkingCopySideSchema =
+	Schema.declare<WorkingCopySide>(isWorkingCopySide);
+
 export const WorkingCopyStatusSchema =
 	Schema.declare<WorkingCopyStatus>(isWorkingCopyStatus);
 
@@ -105,3 +131,9 @@ function isDiscardUnstagedResult(
 
 export const DiscardUnstagedResultSchema =
 	Schema.declare<DiscardUnstagedResult>(isDiscardUnstagedResult);
+
+export const DiffLineRefSchema = Schema.declare<DiffLineRef>(isDiffLineRef);
+
+export const WorkingCopyFileDiffSchema = Schema.declare<WorkingCopyFileDiff>(
+	isWorkingCopyFileDiff,
+);

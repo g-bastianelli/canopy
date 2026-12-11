@@ -5,8 +5,10 @@ use tauri::{AppHandle, State};
 use crate::commands::BackendState;
 use crate::git::discard::{self, DiscardTarget, DiscardUnstagedResult};
 use crate::git::error::CommandError;
+use crate::git::patch::DiffLineRef;
 use crate::git::runner::ProcessRunner;
-use crate::git::status::{WorkingCopyStatus, read_working_copy_status};
+use crate::git::staging::{self, WorkingCopyFileDiff};
+use crate::git::status::{WorkingCopySide, WorkingCopyStatus, read_working_copy_status};
 use crate::repositories::events::{RepositoryEventSink, TauriEventSink};
 use crate::repositories::registry::{RepositoryId, RepositoryRegistry};
 
@@ -30,6 +32,119 @@ pub(crate) async fn discard_unstaged_changes_inner(
     repositories
         .run_mutating_operation(repository_id, operation, events, move |repo_path| {
             discard::discard_unstaged_changes(&runner, &repo_path, &targets)
+        })
+        .await
+}
+
+pub(crate) async fn get_working_copy_file_diff_inner(
+    runner: &Arc<ProcessRunner>,
+    repositories: &Arc<RepositoryRegistry>,
+    repository_id: &RepositoryId,
+    side: WorkingCopySide,
+    path_bytes: Vec<u8>,
+    old_path_bytes: Option<Vec<u8>>,
+) -> Result<WorkingCopyFileDiff, CommandError> {
+    let runner = Arc::clone(runner);
+    repositories
+        .run_read_operation(repository_id, move |repo_path| {
+            staging::read_working_copy_file_diff(
+                &runner,
+                &repo_path,
+                side,
+                &path_bytes,
+                old_path_bytes.as_deref(),
+            )
+        })
+        .await
+}
+
+pub(crate) async fn stage_file_inner(
+    runner: &Arc<ProcessRunner>,
+    repositories: &Arc<RepositoryRegistry>,
+    repository_id: &RepositoryId,
+    path_bytes: Vec<u8>,
+    old_path_bytes: Option<Vec<u8>>,
+    events: &Arc<dyn RepositoryEventSink>,
+) -> Result<(), CommandError> {
+    let runner = Arc::clone(runner);
+    let operation = format!("stage {}", String::from_utf8_lossy(&path_bytes));
+    repositories
+        .run_mutating_operation(repository_id, operation, events, move |repo_path| {
+            staging::stage_file(&runner, &repo_path, &path_bytes, old_path_bytes.as_deref())
+        })
+        .await
+}
+
+pub(crate) async fn unstage_file_inner(
+    runner: &Arc<ProcessRunner>,
+    repositories: &Arc<RepositoryRegistry>,
+    repository_id: &RepositoryId,
+    path_bytes: Vec<u8>,
+    old_path_bytes: Option<Vec<u8>>,
+    events: &Arc<dyn RepositoryEventSink>,
+) -> Result<(), CommandError> {
+    let runner = Arc::clone(runner);
+    let operation = format!("unstage {}", String::from_utf8_lossy(&path_bytes));
+    repositories
+        .run_mutating_operation(repository_id, operation, events, move |repo_path| {
+            staging::unstage_file(&runner, &repo_path, &path_bytes, old_path_bytes.as_deref())
+        })
+        .await
+}
+
+pub(crate) async fn stage_lines_inner(
+    runner: &Arc<ProcessRunner>,
+    repositories: &Arc<RepositoryRegistry>,
+    repository_id: &RepositoryId,
+    path_bytes: Vec<u8>,
+    selected_lines: Vec<DiffLineRef>,
+    expected_fingerprint: String,
+    events: &Arc<dyn RepositoryEventSink>,
+) -> Result<(), CommandError> {
+    let runner = Arc::clone(runner);
+    let operation = format!("stage lines in {}", String::from_utf8_lossy(&path_bytes));
+    repositories
+        .run_mutating_operation(repository_id, operation, events, move |repo_path| {
+            staging::stage_lines(
+                &runner,
+                &repo_path,
+                &path_bytes,
+                &selected_lines,
+                &expected_fingerprint,
+            )
+        })
+        .await
+}
+
+pub(crate) struct UnstageLinesRequest {
+    pub(crate) path_bytes: Vec<u8>,
+    pub(crate) old_path_bytes: Option<Vec<u8>>,
+    pub(crate) selected_lines: Vec<DiffLineRef>,
+    pub(crate) expected_fingerprint: String,
+}
+
+pub(crate) async fn unstage_lines_inner(
+    runner: &Arc<ProcessRunner>,
+    repositories: &Arc<RepositoryRegistry>,
+    repository_id: &RepositoryId,
+    request: UnstageLinesRequest,
+    events: &Arc<dyn RepositoryEventSink>,
+) -> Result<(), CommandError> {
+    let runner = Arc::clone(runner);
+    let operation = format!(
+        "unstage lines in {}",
+        String::from_utf8_lossy(&request.path_bytes)
+    );
+    repositories
+        .run_mutating_operation(repository_id, operation, events, move |repo_path| {
+            staging::unstage_lines(
+                &runner,
+                &repo_path,
+                &request.path_bytes,
+                request.old_path_bytes.as_deref(),
+                &request.selected_lines,
+                &request.expected_fingerprint,
+            )
         })
         .await
 }
@@ -71,10 +186,133 @@ pub(crate) async fn discard_unstaged_changes(
     .await
 }
 
+/// Returns the structured unified diff for a staged, unstaged, or untracked
+/// working-copy entry (AC-020, AC-021, AC-022).
+#[tauri::command]
+pub(crate) async fn get_working_copy_file_diff(
+    repository_id: RepositoryId,
+    side: WorkingCopySide,
+    path_bytes: Vec<u8>,
+    old_path_bytes: Option<Vec<u8>>,
+    state: State<'_, BackendState>,
+) -> Result<WorkingCopyFileDiff, CommandError> {
+    let runner = state.runner().await?;
+    get_working_copy_file_diff_inner(
+        &runner,
+        state.repositories(),
+        &repository_id,
+        side,
+        path_bytes,
+        old_path_bytes,
+    )
+    .await
+}
+
+/// Stages an entire working-copy file through the per-repository mutating
+/// operation entry point (AC-019, AC-071).
+#[tauri::command]
+pub(crate) async fn stage_file(
+    repository_id: RepositoryId,
+    path_bytes: Vec<u8>,
+    old_path_bytes: Option<Vec<u8>>,
+    app_handle: AppHandle,
+    state: State<'_, BackendState>,
+) -> Result<(), CommandError> {
+    let runner = state.runner().await?;
+    let events: Arc<dyn RepositoryEventSink> = Arc::new(TauriEventSink::new(app_handle));
+    stage_file_inner(
+        &runner,
+        state.repositories(),
+        &repository_id,
+        path_bytes,
+        old_path_bytes,
+        &events,
+    )
+    .await
+}
+
+/// Unstages an entire staged file through the per-repository mutating
+/// operation entry point (AC-019, AC-071).
+#[tauri::command]
+pub(crate) async fn unstage_file(
+    repository_id: RepositoryId,
+    path_bytes: Vec<u8>,
+    old_path_bytes: Option<Vec<u8>>,
+    app_handle: AppHandle,
+    state: State<'_, BackendState>,
+) -> Result<(), CommandError> {
+    let runner = state.runner().await?;
+    let events: Arc<dyn RepositoryEventSink> = Arc::new(TauriEventSink::new(app_handle));
+    unstage_file_inner(
+        &runner,
+        state.repositories(),
+        &repository_id,
+        path_bytes,
+        old_path_bytes,
+        &events,
+    )
+    .await
+}
+
+/// Stages selected changed lines of an unstaged text file through the
+/// per-repository mutating operation entry point (AC-020, AC-071).
+#[tauri::command]
+pub(crate) async fn stage_lines(
+    repository_id: RepositoryId,
+    path_bytes: Vec<u8>,
+    selected_lines: Vec<DiffLineRef>,
+    expected_fingerprint: String,
+    app_handle: AppHandle,
+    state: State<'_, BackendState>,
+) -> Result<(), CommandError> {
+    let runner = state.runner().await?;
+    let events: Arc<dyn RepositoryEventSink> = Arc::new(TauriEventSink::new(app_handle));
+    stage_lines_inner(
+        &runner,
+        state.repositories(),
+        &repository_id,
+        path_bytes,
+        selected_lines,
+        expected_fingerprint,
+        &events,
+    )
+    .await
+}
+
+/// Unstages selected changed lines of a staged text file through the
+/// per-repository mutating operation entry point (AC-021, AC-071).
+#[tauri::command]
+pub(crate) async fn unstage_lines(
+    repository_id: RepositoryId,
+    path_bytes: Vec<u8>,
+    old_path_bytes: Option<Vec<u8>>,
+    selected_lines: Vec<DiffLineRef>,
+    expected_fingerprint: String,
+    app_handle: AppHandle,
+    state: State<'_, BackendState>,
+) -> Result<(), CommandError> {
+    let runner = state.runner().await?;
+    let events: Arc<dyn RepositoryEventSink> = Arc::new(TauriEventSink::new(app_handle));
+    unstage_lines_inner(
+        &runner,
+        state.repositories(),
+        &repository_id,
+        UnstageLinesRequest {
+            path_bytes,
+            old_path_bytes,
+            selected_lines,
+            expected_fingerprint,
+        },
+        &events,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::git::discard::DiscardEntryKind;
+    use crate::git::error::FailureClass;
     use crate::git::runner::{GitRunMode, ProcessRunner};
     use crate::git::status::{RepositoryOperation, WorkingCopyChangeType, WorkingCopySide};
     use crate::repositories::events::{
@@ -289,6 +527,199 @@ mod tests {
             .await
             .expect_err("closed session must fail");
             assert!(err.message.contains("is not open"));
+        });
+    }
+
+    fn init_repo_with_app_file(runner: &ProcessRunner, repo_dir: &std::path::Path) {
+        fs::create_dir_all(repo_dir).expect("create repo dir");
+        runner
+            .run_git(repo_dir, GitRunMode::Mutation, ["init", "-b", "main"])
+            .expect("git init");
+        runner
+            .run_git(
+                repo_dir,
+                GitRunMode::Mutation,
+                ["config", "user.name", "Test"],
+            )
+            .expect("config user.name");
+        runner
+            .run_git(
+                repo_dir,
+                GitRunMode::Mutation,
+                ["config", "user.email", "test@example.com"],
+            )
+            .expect("config user.email");
+        runner
+            .run_git(
+                repo_dir,
+                GitRunMode::Mutation,
+                ["config", "core.hooksPath", "/dev/null"],
+            )
+            .expect("config hooksPath");
+        runner
+            .run_git(
+                repo_dir,
+                GitRunMode::Mutation,
+                ["config", "commit.gpgsign", "false"],
+            )
+            .expect("config gpgsign");
+
+        fs::write(repo_dir.join("app.txt"), "one\ntwo\n").expect("write app");
+        runner
+            .run_git(repo_dir, GitRunMode::Mutation, ["add", "app.txt"])
+            .expect("git add");
+        runner
+            .run_git(repo_dir, GitRunMode::Mutation, ["commit", "-m", "init"])
+            .expect("git commit");
+        fs::write(repo_dir.join("app.txt"), "one\ntwo-edited\n").expect("edit app");
+    }
+
+    #[test]
+    fn staging_commands_emit_operation_events_and_report_index_lock() {
+        tauri::async_runtime::block_on(async {
+            let runner = real_git_runner();
+            let registry = Arc::new(RepositoryRegistry::new());
+            let sink = Arc::new(TestEventSink::default());
+            let events: Arc<dyn RepositoryEventSink> = sink.clone();
+            let temp = TempDir::new().expect("temp dir");
+            let repo_dir = temp.path().join("repo");
+            init_repo_with_app_file(&runner, &repo_dir);
+
+            let session = registry
+                .open(&runner, repo_dir.clone())
+                .await
+                .expect("open session");
+
+            let diff = get_working_copy_file_diff_inner(
+                &runner,
+                &registry,
+                &session.id,
+                WorkingCopySide::Unstaged,
+                b"app.txt".to_vec(),
+                None,
+            )
+            .await
+            .expect("get diff");
+            assert!(diff.can_stage_lines);
+
+            stage_lines_inner(
+                &runner,
+                &registry,
+                &session.id,
+                b"app.txt".to_vec(),
+                vec![DiffLineRef {
+                    hunk_index: 0,
+                    line_index: 1,
+                }],
+                diff.diff_fingerprint.clone(),
+                &events,
+            )
+            .await
+            .expect("stage lines");
+
+            let staged_diff = get_working_copy_file_diff_inner(
+                &runner,
+                &registry,
+                &session.id,
+                WorkingCopySide::Staged,
+                b"app.txt".to_vec(),
+                None,
+            )
+            .await
+            .expect("get staged diff");
+            unstage_lines_inner(
+                &runner,
+                &registry,
+                &session.id,
+                UnstageLinesRequest {
+                    path_bytes: b"app.txt".to_vec(),
+                    old_path_bytes: None,
+                    selected_lines: vec![DiffLineRef {
+                        hunk_index: 0,
+                        line_index: 1,
+                    }],
+                    expected_fingerprint: staged_diff.diff_fingerprint,
+                },
+                &events,
+            )
+            .await
+            .expect("unstage lines");
+
+            stage_file_inner(
+                &runner,
+                &registry,
+                &session.id,
+                b"app.txt".to_vec(),
+                None,
+                &events,
+            )
+            .await
+            .expect("stage file");
+
+            unstage_file_inner(
+                &runner,
+                &registry,
+                &session.id,
+                b"app.txt".to_vec(),
+                None,
+                &events,
+            )
+            .await
+            .expect("unstage file");
+
+            let recorded = sink.snapshot();
+            assert_eq!(recorded.len(), 8);
+            assert!(matches!(
+                &recorded[0],
+                RecordedOpEvent::Started(id, op) if id == &session.id && op == "stage lines in app.txt"
+            ));
+            assert!(matches!(
+                &recorded[1],
+                RecordedOpEvent::Finished(id, op, true) if id == &session.id && op == "stage lines in app.txt"
+            ));
+        });
+    }
+
+    #[test]
+    fn staging_commands_report_index_lock_without_deleting_lock_file() {
+        tauri::async_runtime::block_on(async {
+            let runner = real_git_runner();
+            let registry = Arc::new(RepositoryRegistry::new());
+            let sink = Arc::new(TestEventSink::default());
+            let events: Arc<dyn RepositoryEventSink> = sink.clone();
+            let temp = TempDir::new().expect("temp dir");
+            let repo_dir = temp.path().join("repo");
+            init_repo_with_app_file(&runner, &repo_dir);
+
+            let session = registry
+                .open(&runner, repo_dir.clone())
+                .await
+                .expect("open session");
+
+            let lock_path = repo_dir.join(".git").join("index.lock");
+            fs::write(&lock_path, "locked\n").expect("write index.lock");
+            let locked_err = stage_file_inner(
+                &runner,
+                &registry,
+                &session.id,
+                b"app.txt".to_vec(),
+                None,
+                &events,
+            )
+            .await
+            .expect_err("locked stage must fail");
+            assert!(matches!(
+                locked_err.failure_class,
+                FailureClass::IndexLocked { .. }
+            ));
+            assert!(lock_path.exists());
+
+            let recorded = sink.snapshot();
+            assert_eq!(recorded.len(), 2);
+            assert!(matches!(
+                &recorded[1],
+                RecordedOpEvent::Finished(id, op, false) if id == &session.id && op == "stage app.txt"
+            ));
         });
     }
 }

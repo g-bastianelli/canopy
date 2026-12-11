@@ -74,11 +74,15 @@ export type DiffHunk = { header: string, oldStart: number, oldCount: number, new
 
 export type FileDiff = { path: string, oldPath: string | null, status: FileChangeStatus, isBinary: boolean, additions: number | null, deletions: number | null, oldMode: string | null, newMode: string | null, isTruncated: boolean, hunks: Array<DiffHunk>, };
 
+export type DiffLineRef = { hunkIndex: number, lineIndex: number, };
+
 export type WorkingCopySide = "staged" | "unstaged";
 
 export type WorkingCopyChangeType = "added" | "modified" | "deleted" | "renamed" | "copied" | "typeChanged" | "untracked" | "conflicted";
 
 export type WorkingCopyEntry = { path: string, oldPath: string | null, pathBytes: Array<number>, oldPathBytes: Array<number> | null, changeType: WorkingCopyChangeType, side: WorkingCopySide, conflicted: boolean, };
+
+export type WorkingCopyFileDiff = { side: WorkingCopySide, diff: FileDiff, isUntracked: boolean, isConflicted: boolean, canStageLines: boolean, diffFingerprint: string, };
 
 export type RepositoryOperation = "none" | "merge" | "rebase" | "cherryPick";
 

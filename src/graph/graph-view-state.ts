@@ -77,6 +77,7 @@ export function applySnapshotLoaded(
 			? model.hoverOverflowRowId
 			: null,
 		suppressedHoverOverflowRowId: null,
+		workingCopyRevision: model.workingCopyRevision + 1,
 	};
 }
 
@@ -163,6 +164,10 @@ export function applyReloadedGraph(
 		keyboardScrollRevision: scrollAdjusted
 			? model.keyboardScrollRevision + 1
 			: model.keyboardScrollRevision,
+		workingCopyRevision:
+			workingCopyError === null
+				? model.workingCopyRevision + 1
+				: model.workingCopyRevision,
 	};
 }
 
