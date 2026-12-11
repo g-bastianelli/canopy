@@ -7,7 +7,7 @@ import type {
 	FileChangeStatus,
 	FileDiff,
 } from "../ipc/bindings";
-import { renderDiffStatCounts, renderSplitFilePath } from "./file-path-label";
+import { renderDiffStatCounts, renderSplitFilePath } from "../components";
 
 export const DIFF_ROW_HEIGHT = 20;
 export const DEFAULT_DIFF_VIEWPORT_HEIGHT = 360;

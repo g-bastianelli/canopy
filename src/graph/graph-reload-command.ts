@@ -1,8 +1,18 @@
 import { Effect, Schema, Stream } from "effect";
 import { Command } from "effect/ui";
-import type { HistoryPage } from "../ipc/bindings";
+import type {
+	CommandError,
+	HistoryPage,
+	WorkingCopyStatus,
+} from "../ipc/bindings";
+import { EMPTY_WORKING_COPY_STATUS, WorkingCopyIpc } from "../working-copy";
 import { GraphIpc } from "./graph-ipc";
 import { GraphViewMessage } from "./graph-view-model";
+
+interface WorkingCopyReloadOutcome {
+	readonly status: WorkingCopyStatus;
+	readonly error: CommandError | null;
+}
 
 export class ReloadGraphPages extends Command.Service<ReloadGraphPages>()(
 	"graph/ReloadGraphPages",
@@ -18,12 +28,13 @@ export class ReloadGraphPages extends Command.Service<ReloadGraphPages>()(
 	static readonly layer = this.toLayer(
 		Effect.gen(function* () {
 			const ipc = yield* GraphIpc;
+			const workingCopyIpc = yield* WorkingCopyIpc;
 			return (args: {
 				readonly repositoryId: string;
 				readonly pageCount: number;
 				readonly generation: number;
-			}) =>
-				Effect.gen(function* () {
+			}) => {
+				const loadPages = Effect.gen(function* () {
 					const snapshot = yield* ipc.getGraphSnapshot(args.repositoryId);
 					const extraPages: Array<HistoryPage> = [];
 					let hasMore = snapshot.history.hasMore;
@@ -43,12 +54,37 @@ export class ReloadGraphPages extends Command.Service<ReloadGraphPages>()(
 						nextOffset = page.nextOffset;
 					}
 					return { snapshot, extraPages };
-				}).pipe(
+				});
+
+				const fetchWorkingCopy = workingCopyIpc
+					.getWorkingCopyStatus(args.repositoryId)
+					.pipe(
+						Effect.match({
+							onSuccess: (status): WorkingCopyReloadOutcome => ({
+								status,
+								error: null,
+							}),
+							onFailure: (error): WorkingCopyReloadOutcome => ({
+								status: EMPTY_WORKING_COPY_STATUS,
+								error,
+							}),
+						}),
+					);
+
+				return Effect.all(
+					{
+						pages: loadPages,
+						workingCopyOutcome: fetchWorkingCopy,
+					},
+					{ concurrency: "unbounded" },
+				).pipe(
 					Effect.match({
-						onSuccess: ({ snapshot, extraPages }) =>
+						onSuccess: ({ pages, workingCopyOutcome }) =>
 							GraphViewMessage.SucceededReloadGraph({
-								snapshot,
-								extraPages,
+								snapshot: pages.snapshot,
+								extraPages: pages.extraPages,
+								workingCopy: workingCopyOutcome.status,
+								workingCopyError: workingCopyOutcome.error,
 								generation: args.generation,
 							}),
 						onFailure: (error) =>
@@ -58,6 +94,7 @@ export class ReloadGraphPages extends Command.Service<ReloadGraphPages>()(
 							}),
 					}),
 				);
+			};
 		}),
 	);
 }

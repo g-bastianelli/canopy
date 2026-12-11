@@ -15,9 +15,17 @@ import type {
 	GraphCommit,
 	GraphSnapshot,
 	HistoryPage,
+	WorkingCopyEntry,
+	WorkingCopyStatus,
 	WorktreeInfo,
 } from "../ipc/bindings";
 import { OperationStateKey } from "../components";
+import {
+	EMPTY_WORKING_COPY_STATUS,
+	workingCopyEntryKey,
+	WorkingCopyPanel,
+	WorkingCopyPanelEvents,
+} from "../working-copy";
 import {
 	CreateBranch,
 	DeleteLocalBranch,
@@ -62,6 +70,22 @@ function commitHashAt(
 	index: number,
 ): string {
 	return commitAt(commits, index).hash;
+}
+
+function makeTestWorkingCopyEntry(
+	path: string,
+	side: WorkingCopyEntry["side"],
+	changeType: WorkingCopyEntry["changeType"],
+): WorkingCopyEntry {
+	return {
+		path,
+		oldPath: null,
+		pathBytes: Array.from(new TextEncoder().encode(path)),
+		oldPathBytes: null,
+		changeType,
+		side,
+		conflicted: changeType === "conflicted",
+	};
 }
 
 function makeChainCommits(count: number, startIndex = 0): Array<GraphCommit> {
@@ -168,6 +192,8 @@ describe("GraphView Story", () => {
 								hasMore: true,
 								nextOffset: 100,
 							}),
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 1,
 						}),
 					)
@@ -231,6 +257,8 @@ describe("GraphView Story", () => {
 								hasMore: true,
 								nextOffset: 100,
 							}),
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 1,
 						}),
 					)
@@ -305,6 +333,8 @@ describe("GraphView Story", () => {
 								nextOffset: 100,
 							}),
 							extraPages: [reloadedPage2],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 2,
 						}),
 					)
@@ -348,6 +378,8 @@ describe("GraphView Story", () => {
 									nextOffset: null,
 								},
 							],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 3,
 						}),
 					)
@@ -383,6 +415,8 @@ describe("GraphView Story", () => {
 								hasMore: true,
 								nextOffset: 100,
 							}),
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 1,
 						}),
 					)
@@ -471,6 +505,8 @@ describe("GraphView Story", () => {
 								nextOffset: null,
 							}),
 							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 2,
 						}),
 					)
@@ -489,6 +525,8 @@ describe("GraphView Story", () => {
 								nextOffset: null,
 							}),
 							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 3,
 						}),
 					)
@@ -525,6 +563,8 @@ describe("GraphView Story", () => {
 								hasMore: false,
 								nextOffset: null,
 							}),
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 1,
 						}),
 					)
@@ -569,6 +609,8 @@ describe("GraphView Story", () => {
 						GraphViewMessage.SucceededReloadGraph({
 							snapshot: makeSnapshot([]),
 							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 2,
 						}),
 					)
@@ -593,6 +635,8 @@ describe("GraphView Story", () => {
 								nextOffset: 100,
 							}),
 							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 3,
 						}),
 					)
@@ -649,6 +693,8 @@ describe("GraphView Story", () => {
 						LoadGraphSnapshot,
 						GraphViewMessage.SucceededLoadSnapshot({
 							snapshot: makeSnapshot(initialCommits),
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 1,
 						}),
 					)
@@ -678,6 +724,8 @@ describe("GraphView Story", () => {
 						GraphViewMessage.SucceededReloadGraph({
 							snapshot: makeSnapshot(initialCommits),
 							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 2,
 						}),
 					)
@@ -708,6 +756,8 @@ describe("GraphView Story", () => {
 						GraphViewMessage.SucceededReloadGraph({
 							snapshot: makeSnapshot([sustainedTop, ...initialCommits]),
 							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 3,
 						}),
 					)
@@ -727,6 +777,8 @@ describe("GraphView Story", () => {
 						GraphViewMessage.SucceededReloadGraph({
 							snapshot: makeSnapshot([sustainedTop, ...initialCommits]),
 							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 4,
 						}),
 					)
@@ -759,6 +811,8 @@ describe("GraphView Story", () => {
 								hasMore: true,
 								nextOffset: 100,
 							}),
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 1,
 						}),
 					)
@@ -822,6 +876,8 @@ describe("GraphView Story", () => {
 								nextOffset: 100,
 							}),
 							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 3,
 						}),
 					)
@@ -946,6 +1002,8 @@ describe("GraphView HtmlScene", () => {
 						LoadGraphSnapshot,
 						GraphViewMessage.SucceededLoadSnapshot({
 							snapshot,
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 1,
 						}),
 					)
@@ -1048,6 +1106,8 @@ describe("GraphView HtmlScene", () => {
 						LoadGraphSnapshot,
 						GraphViewMessage.SucceededLoadSnapshot({
 							snapshot,
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 1,
 						}),
 					)
@@ -1078,6 +1138,8 @@ describe("GraphView HtmlScene", () => {
 						LoadGraphSnapshot,
 						GraphViewMessage.SucceededLoadSnapshot({
 							snapshot: makeSnapshot([]),
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 1,
 						}),
 					)
@@ -1098,6 +1160,8 @@ describe("GraphView HtmlScene", () => {
 						LoadGraphSnapshot,
 						GraphViewMessage.SucceededLoadSnapshot({
 							snapshot: makeSnapshot([]),
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 2,
 						}),
 					)
@@ -1141,6 +1205,8 @@ describe("GraphView HtmlScene", () => {
 								hasMore: true,
 								nextOffset: 15,
 							}),
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 1,
 						}),
 					)
@@ -1221,6 +1287,8 @@ describe("GraphView HtmlScene", () => {
 								hasMore: true,
 								nextOffset: 15,
 							}),
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 1,
 						}),
 					)
@@ -1322,6 +1390,8 @@ describe("GraphView HtmlScene", () => {
 						LoadGraphSnapshot,
 						GraphViewMessage.SucceededLoadSnapshot({
 							snapshot: makeSnapshot([]),
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 2,
 						}),
 					)
@@ -1352,6 +1422,8 @@ describe("GraphView HtmlScene", () => {
 						LoadGraphSnapshot,
 						GraphViewMessage.SucceededLoadSnapshot({
 							snapshot: makeSnapshot(commits),
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 1,
 						}),
 					)
@@ -1415,6 +1487,8 @@ describe("GraphView HtmlScene", () => {
 						LoadGraphSnapshot,
 						GraphViewMessage.SucceededLoadSnapshot({
 							snapshot: makeSnapshot(commits),
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 1,
 						}),
 					)
@@ -1472,6 +1546,8 @@ describe("GraphView HtmlScene", () => {
 						GraphViewMessage.SucceededReloadGraph({
 							snapshot: makeSnapshot(updatedCommits),
 							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 3,
 						}),
 					)
@@ -1582,6 +1658,8 @@ describe("GraphView HtmlScene", () => {
 						LoadGraphSnapshot,
 						GraphViewMessage.SucceededLoadSnapshot({
 							snapshot,
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 1,
 						}),
 					)
@@ -1708,6 +1786,8 @@ describe("GraphView HtmlScene", () => {
 						LoadGraphSnapshot,
 						GraphViewMessage.SucceededLoadSnapshot({
 							snapshot,
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 1,
 						}),
 					)
@@ -1845,6 +1925,8 @@ describe("GraphView HtmlScene", () => {
 						LoadGraphSnapshot,
 						GraphViewMessage.SucceededLoadSnapshot({
 							snapshot,
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 1,
 						}),
 					)
@@ -1977,6 +2059,8 @@ describe("GraphView HtmlScene", () => {
 						LoadGraphSnapshot,
 						GraphViewMessage.SucceededLoadSnapshot({
 							snapshot,
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 1,
 						}),
 					)
@@ -2040,6 +2124,8 @@ describe("GraphView HtmlScene", () => {
 						GraphViewMessage.SucceededReloadGraph({
 							snapshot,
 							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 2,
 						}),
 					)
@@ -2108,6 +2194,8 @@ describe("GraphView HtmlScene", () => {
 						GraphViewMessage.SucceededReloadGraph({
 							snapshot,
 							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 3,
 						}),
 					);
@@ -2168,6 +2256,8 @@ describe("GraphView HtmlScene", () => {
 						LoadGraphSnapshot,
 						GraphViewMessage.SucceededLoadSnapshot({
 							snapshot,
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 1,
 						}),
 					)
@@ -2286,6 +2376,8 @@ describe("GraphView HtmlScene", () => {
 								hasMore: true,
 								nextOffset: 100,
 							}),
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 1,
 						}),
 					)
@@ -2370,6 +2462,8 @@ describe("GraphView HtmlScene", () => {
 						GraphViewMessage.SucceededReloadGraph({
 							snapshot: makeSnapshot(page1Commits.slice(0, 2)),
 							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 2,
 						}),
 					)
@@ -2441,6 +2535,8 @@ describe("GraphView HtmlScene", () => {
 						GraphViewMessage.SucceededReloadGraph({
 							snapshot: makeSnapshot(page1Commits.slice(0, 2)),
 							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 3,
 						}),
 					)
@@ -2497,6 +2593,8 @@ describe("GraphView HtmlScene", () => {
 						LoadGraphSnapshot,
 						GraphViewMessage.SucceededLoadSnapshot({
 							snapshot: makeSnapshot(commits),
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 1,
 						}),
 					)
@@ -2512,6 +2610,8 @@ describe("GraphView HtmlScene", () => {
 						GraphViewMessage.SucceededReloadGraph({
 							snapshot: makeSnapshot(commits),
 							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 2,
 						}),
 					)
@@ -2547,6 +2647,8 @@ describe("GraphView HtmlScene", () => {
 						GraphViewMessage.SucceededReloadGraph({
 							snapshot: makeSnapshot(commits),
 							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
 							generation: 3,
 						}),
 					)
@@ -2556,6 +2658,558 @@ describe("GraphView HtmlScene", () => {
 					action: "Delete branch",
 					error: cleanupError,
 				});
+			}),
+	);
+
+	it.effect(
+		"shows working-copy node above HEAD when dirty, hides when clean, and opens WorkingCopyPanel on selection (AC-017, AC-018)",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(3, 0);
+				const dirtyStatus: WorkingCopyStatus = {
+					entries: [
+						{
+							path: "src/app.ts",
+							oldPath: null,
+							pathBytes: Array.from(new TextEncoder().encode("src/app.ts")),
+							oldPathBytes: null,
+							changeType: "modified",
+							side: "unstaged",
+							conflicted: false,
+						},
+						{
+							path: "notes.txt",
+							oldPath: null,
+							pathBytes: Array.from(new TextEncoder().encode("notes.txt")),
+							oldPathBytes: null,
+							changeType: "untracked",
+							side: "unstaged",
+							conflicted: false,
+						},
+						{
+							path: "README.md",
+							oldPath: null,
+							pathBytes: Array.from(new TextEncoder().encode("README.md")),
+							oldPathBytes: null,
+							changeType: "added",
+							side: "staged",
+							conflicted: false,
+						},
+					],
+					changedFileCount: 3,
+					operation: "none",
+				};
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-wc",
+					repositoryName: "canopy",
+				});
+
+				const wcRow = Locator.attr("data-row-kind", "working-copy");
+
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-wc",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits),
+							workingCopy: dirtyStatus,
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.expect(wcRow)
+					.toExist()
+					.expect(wcRow)
+					.toHaveAttribute("aria-rowindex", "2")
+					.expect(wcRow)
+					.toHaveText("Working copy · 3 changed files")
+					.expect(Locator.attr("data-commit-hash", commits[0]!.hash))
+					.toHaveAttribute("aria-rowindex", "3")
+					.click(wcRow)
+					.expectNone()
+					.expect(wcRow)
+					.toHaveAttribute("aria-selected", "true");
+
+				expect(JSON.stringify(scene.view)).toContain(
+					'"key":"repo-wc:working-copy"',
+				);
+				expect(JSON.stringify(scene.view)).toContain('"changedFileCount":3');
+
+				scene
+					.childEmit(
+						WorkingCopyPanel,
+						"repo-wc:working-copy",
+						WorkingCopyPanelEvents.RequestedClose(),
+					)
+					.expect(wcRow)
+					.toHaveAttribute("aria-selected", "false");
+			}),
+	);
+
+	it.effect(
+		"reloads working-copy node and keeps selection on repository-changed, clearing when clean even with more pages (AC-015)",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(100, 0);
+				const initialDirty: WorkingCopyStatus = {
+					entries: [
+						makeTestWorkingCopyEntry("src/main.ts", "unstaged", "modified"),
+					],
+					changedFileCount: 1,
+					operation: "none",
+				};
+				const stagedAfterAdd: WorkingCopyStatus = {
+					entries: [
+						makeTestWorkingCopyEntry("src/main.ts", "staged", "modified"),
+					],
+					changedFileCount: 1,
+					operation: "none",
+				};
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-wc-reload",
+					repositoryName: "canopy",
+				});
+				const wcRow = Locator.attr("data-row-kind", "working-copy");
+
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-wc-reload",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits, {
+								hasMore: true,
+								nextOffset: 100,
+							}),
+							workingCopy: initialDirty,
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.expect(wcRow)
+					.toHaveText("Working copy · 1 changed file")
+					.click(wcRow)
+					.expect(wcRow)
+					.toHaveAttribute("aria-selected", "true")
+					// External `git add` triggers repository-changed: file moves to staged, selection stays.
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-wc-reload",
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-wc-reload",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits, {
+								hasMore: true,
+								nextOffset: 100,
+							}),
+							extraPages: [],
+							workingCopy: stagedAfterAdd,
+							workingCopyError: null,
+							generation: 2,
+						}),
+					)
+					.expect(wcRow)
+					.toHaveAttribute("aria-selected", "true");
+
+				expect(JSON.stringify(scene.view)).toContain('"side":"staged"');
+
+				// Working copy becomes clean: node disappears and selection clears even while hasMore is true.
+				scene
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-wc-reload",
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-wc-reload",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits, {
+								hasMore: true,
+								nextOffset: 100,
+							}),
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 3,
+						}),
+					)
+					.expect(wcRow)
+					.toBeAbsent();
+
+				expect(JSON.stringify(scene.view)).not.toContain(
+					'"key":"repo-wc-reload:working-copy"',
+				);
+			}),
+	);
+
+	it.effect(
+		"shows working-copy node alone in a repository with no commits yet and falls back to empty state when clean (AC-086)",
+		() =>
+			Effect.gen(function* () {
+				const unbornDirty: WorkingCopyStatus = {
+					entries: [
+						{
+							path: "README.md",
+							oldPath: null,
+							pathBytes: Array.from(new TextEncoder().encode("README.md")),
+							oldPathBytes: null,
+							changeType: "untracked",
+							side: "unstaged",
+							conflicted: false,
+						},
+					],
+					changedFileCount: 1,
+					operation: "none",
+				};
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-unborn",
+					repositoryName: "canopy",
+				});
+				const wcRow = Locator.attr("data-row-kind", "working-copy");
+
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-unborn",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot([]),
+							workingCopy: unbornDirty,
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.expect(HtmlLocator.role("heading", { name: "No commits yet" }))
+					.toBeAbsent()
+					.expect(wcRow)
+					.toExist()
+					.expect(wcRow)
+					.toHaveText("Working copy · 1 changed file")
+					.click(wcRow)
+					.expect(wcRow)
+					.toHaveAttribute("aria-selected", "true")
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-unborn",
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-unborn",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot([]),
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 2,
+						}),
+					)
+					.expect(wcRow)
+					.toBeAbsent()
+					.expect(HtmlLocator.role("heading", { name: "No commits yet" }))
+					.toExist();
+			}),
+	);
+
+	it.effect(
+		"keeps graph history visible when working-copy status fails and allows dismissing or retrying",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(4, 0);
+				const wcError: CommandError = {
+					message: "fatal: broken submodule .git",
+					output: "fatal: broken submodule .git",
+					command: "git status --porcelain=v2 -z",
+					exitCode: 128,
+					failureClass: { kind: "Other" },
+				};
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-wc-err",
+					repositoryName: "canopy",
+				});
+
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-wc-err",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits),
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: wcError,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/fatal: broken submodule \.git/u)
+					.expect(Locator.text("Commit message 0"))
+					.toExist()
+					.click(HtmlLocator.role("button", { name: "Dismiss" }))
+					.expect(HtmlLocator.role("alert"))
+					.toBeAbsent();
+			}),
+	);
+
+	it.effect(
+		"clears selected working-copy entry when removed on reload so re-adding it does not re-select",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(4, 0);
+				const entryA = makeTestWorkingCopyEntry(
+					"src/a.ts",
+					"unstaged",
+					"modified",
+				);
+				const entryB = makeTestWorkingCopyEntry(
+					"src/b.ts",
+					"unstaged",
+					"modified",
+				);
+				const keyA = workingCopyEntryKey(entryA);
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-wc-entry-sel",
+					repositoryName: "canopy",
+				});
+				const wcRow = Locator.attr("data-row-kind", "working-copy");
+
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-wc-entry-sel",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits),
+							workingCopy: {
+								entries: [entryA, entryB],
+								changedFileCount: 2,
+								operation: "none",
+							},
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.click(wcRow)
+					.childEmit(
+						WorkingCopyPanel,
+						"repo-wc-entry-sel:working-copy",
+						WorkingCopyPanelEvents.SelectedEntry({ entryKey: keyA }),
+					);
+
+				expect(JSON.stringify(scene.view)).toContain(
+					`"selectedEntryKey":"${keyA}"`,
+				);
+
+				// Reload removes entryA while keeping entryB: selectedEntryKey must clear.
+				scene
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-wc-entry-sel",
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-wc-entry-sel",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							workingCopy: {
+								entries: [entryB],
+								changedFileCount: 1,
+								operation: "none",
+							},
+							workingCopyError: null,
+							generation: 2,
+						}),
+					);
+
+				expect(JSON.stringify(scene.view)).toContain('"selectedEntryKey":null');
+
+				// Re-adding entryA on a subsequent reload must NOT resurrect the stale selection.
+				scene
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-wc-entry-sel",
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-wc-entry-sel",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							workingCopy: {
+								entries: [entryA, entryB],
+								changedFileCount: 2,
+								operation: "none",
+							},
+							workingCopyError: null,
+							generation: 3,
+						}),
+					);
+
+				expect(JSON.stringify(scene.view)).toContain('"selectedEntryKey":null');
+			}),
+	);
+
+	it.effect(
+		"preserves working-copy node and entry selection when status refresh fails during reload",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(4, 0);
+				const entryA = makeTestWorkingCopyEntry(
+					"src/a.ts",
+					"unstaged",
+					"modified",
+				);
+				const keyA = workingCopyEntryKey(entryA);
+				const wcError: CommandError = {
+					message: "fatal: broken submodule .git",
+					output: "fatal: broken submodule .git",
+					command: "git status --porcelain=v2 -z",
+					exitCode: 128,
+					failureClass: { kind: "Other" },
+				};
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-wc-reload-err",
+					repositoryName: "canopy",
+				});
+				const wcRow = Locator.attr("data-row-kind", "working-copy");
+
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-wc-reload-err",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits),
+							workingCopy: {
+								entries: [entryA],
+								changedFileCount: 1,
+								operation: "none",
+							},
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.click(wcRow)
+					.childEmit(
+						WorkingCopyPanel,
+						"repo-wc-reload-err:working-copy",
+						WorkingCopyPanelEvents.SelectedEntry({ entryKey: keyA }),
+					)
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-wc-reload-err",
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-wc-reload-err",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: wcError,
+							generation: 2,
+						}),
+					)
+					.expect(wcRow)
+					.toHaveAttribute("aria-selected", "true")
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/fatal: broken submodule \.git/u);
+
+				expect(JSON.stringify(scene.view)).toContain(
+					`"selectedEntryKey":"${keyA}"`,
+				);
 			}),
 	);
 });

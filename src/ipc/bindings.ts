@@ -74,6 +74,16 @@ export type DiffHunk = { header: string, oldStart: number, oldCount: number, new
 
 export type FileDiff = { path: string, oldPath: string | null, status: FileChangeStatus, isBinary: boolean, additions: number | null, deletions: number | null, oldMode: string | null, newMode: string | null, isTruncated: boolean, hunks: Array<DiffHunk>, };
 
+export type WorkingCopySide = "staged" | "unstaged";
+
+export type WorkingCopyChangeType = "added" | "modified" | "deleted" | "renamed" | "copied" | "typeChanged" | "untracked" | "conflicted";
+
+export type WorkingCopyEntry = { path: string, oldPath: string | null, pathBytes: Array<number>, oldPathBytes: Array<number> | null, changeType: WorkingCopyChangeType, side: WorkingCopySide, conflicted: boolean, };
+
+export type RepositoryOperation = "none" | "merge" | "rebase" | "cherryPick";
+
+export type WorkingCopyStatus = { entries: Array<WorkingCopyEntry>, changedFileCount: number, operation: RepositoryOperation, };
+
 export type ParadevWorkspace = { id: string, worktreePath: string, branch: string | null, url: string | null, };
 
 export type OpenWorktreeResult = { "kind": "openedInParadev", workspace: ParadevWorkspace, } | { "kind": "openedInCanopyTab", snapshot: TabsSnapshot, paradevError: CommandError | null, } | { "kind": "missing", name: string, path: string, reason: string | null, };

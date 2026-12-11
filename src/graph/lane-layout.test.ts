@@ -252,4 +252,66 @@ describe("computeGraphLayout", () => {
 			["A", 0],
 		]);
 	});
+
+	it("places working-copy directly above HEAD on a side branch below newer commits", () => {
+		const commits = [
+			commit("M2", "M1"),
+			commit("M1", "R"),
+			commit("F2", "F1"),
+			commit("F1", "R"),
+			commit("R"),
+		];
+
+		const result = computeGraphLayout(commits, {
+			workingCopy: { parentCommitHash: "F2", changedFileCount: 3 },
+		});
+
+		expect(result.rows.map((row) => [row.id, row.col])).toEqual([
+			["M2", 0],
+			["M1", 0],
+			["working-copy", 1],
+			["F2", 1],
+			["F1", 1],
+			["R", 0],
+		]);
+		expect(result.rows[2]?.after).toEqual(["R", "F2"]);
+		expect(result.rows[3]?.before).toEqual(["R", "F2"]);
+	});
+
+	it("places working-copy when HEAD is reached on a later history page", () => {
+		const commits = [
+			commit("M2", "M1"),
+			commit("M1", "R"),
+			commit("H", "R"),
+			commit("R"),
+		];
+		const workingCopy = { parentCommitHash: "H", changedFileCount: 2 };
+
+		const pageOne = computeGraphLayout(commits.slice(0, 2), { workingCopy });
+		expect(pageOne.rows.map((row) => row.id)).toEqual(["M2", "M1"]);
+
+		const combined = appendGraphLayoutPage(pageOne, commits.slice(2), {
+			workingCopy,
+		});
+		expect(combined.rows.map((row) => [row.id, row.col])).toEqual([
+			["M2", 0],
+			["M1", 0],
+			["working-copy", 1],
+			["H", 1],
+			["R", 0],
+		]);
+	});
+
+	it("places a parentless unborn working-copy node even when other branches exist", () => {
+		const commits = [commit("A")];
+
+		const result = computeGraphLayout(commits, {
+			workingCopy: { parentCommitHash: null, changedFileCount: 1 },
+		});
+
+		expect(result.rows.map((row) => [row.id, row.col])).toEqual([
+			["working-copy", 0],
+			["A", 0],
+		]);
+	});
 });

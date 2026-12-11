@@ -37,14 +37,13 @@ import {
 	leaveOverflowPatch,
 	toggleOverflowPatch,
 } from "./graph-row-view";
-import { resolveCommitHashForRowId } from "./graph-selection";
 import {
 	createInitialGraphModel,
 	GraphViewMessage,
 	GraphViewModel,
-	pruneVisibleOverflow,
 } from "./graph-view-model";
 import { renderGraphView } from "./graph-view-render";
+import { pruneVisibleOverflow, selectRowPatch } from "./graph-view-state";
 import {
 	planNextPageTransition,
 	transitionFailedLoadSnapshot,
@@ -117,9 +116,9 @@ export const GraphViewNoDeps = Html.component({
 			const cmd = buildActionCommand($.props.repositoryId, plan.action);
 			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
 		},
-		SucceededLoadSnapshot: ($, { snapshot, generation }) => {
+		SucceededLoadSnapshot: ($, payload) => {
 			const plan = withCompletedOperationRevision(
-				transitionSucceededLoadSnapshot($.model, snapshot, generation),
+				transitionSucceededLoadSnapshot($.model, payload),
 				$.reads.operations,
 				$.props.repositoryId,
 			);
@@ -131,14 +130,9 @@ export const GraphViewNoDeps = Html.component({
 			const cmd = buildActionCommand($.props.repositoryId, plan.action);
 			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
 		},
-		SucceededReloadGraph: ($, { snapshot, extraPages, generation }) => {
+		SucceededReloadGraph: ($, payload) => {
 			const plan = withCompletedOperationRevision(
-				transitionSucceededReloadGraph(
-					$.model,
-					snapshot,
-					extraPages,
-					generation,
-				),
+				transitionSucceededReloadGraph($.model, payload),
 				$.reads.operations,
 				$.props.repositoryId,
 			);
@@ -151,6 +145,7 @@ export const GraphViewNoDeps = Html.component({
 			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
 		},
 		DismissedReloadError: ($) => $.evolve({ reloadError: null }),
+		DismissedWorkingCopyError: ($) => $.evolve({ workingCopyError: null }),
 		Scrolled: ($, { top }) => {
 			const plan = planNextPageTransition(
 				pruneVisibleOverflow({ ...$.model, scrollTop: Math.max(0, top) }),
@@ -166,19 +161,15 @@ export const GraphViewNoDeps = Html.component({
 			const cmd = buildActionCommand($.props.repositoryId, plan.action);
 			return cmd !== null ? $.set(plan.model).run(cmd) : plan.model;
 		},
-		ClickedRow: ($, { rowId }) =>
-			$.evolve({
-				selectedRowId: rowId,
-				selectedCommitHash: resolveCommitHashForRowId(
-					$.model.data?.rows,
-					rowId,
-				),
-				openOverflowRowId: null,
-				hoverOverflowRowId: null,
-				suppressedHoverOverflowRowId: null,
-			}),
+		ClickedRow: ($, { rowId }) => $.evolve(selectRowPatch($.model, rowId)),
 		ClearedSelection: ($) =>
-			$.evolve({ selectedRowId: null, selectedCommitHash: null }),
+			$.evolve({
+				selectedRowId: null,
+				selectedCommitHash: null,
+				selectedWorkingCopyEntryKey: null,
+			}),
+		SelectedWorkingCopyEntry: ($, { entryKey }) =>
+			$.evolve({ selectedWorkingCopyEntryKey: entryKey }),
 		SelectedParentCommit: ($, { hash }) => {
 			const plan = transitionSelectedParentCommit($.model, hash);
 			const next = resolveSelectionTransition($.props.repositoryId, plan);

@@ -1,17 +1,25 @@
-import type { CommandError, GraphSnapshot, HistoryPage } from "../ipc/bindings";
-import { applyNextPageLoaded, needsNextPage } from "./graph-data";
+import type {
+	CommandError,
+	GraphSnapshot,
+	HistoryPage,
+	WorkingCopyStatus,
+} from "../ipc/bindings";
+import { WORKING_COPY_ROW_ID } from "../working-copy";
+import { needsNextPage } from "./graph-data";
 import {
 	resolveCommitHashForRowId,
 	resolveCommitHashSelection,
 	resolveRowNavSelection,
 	type RowNavDirection,
 } from "./graph-selection";
+import type { GraphViewModel } from "./graph-view-model";
 import {
+	applyNextPageFailure,
+	applyNextPageToModel,
 	applyReloadedGraph,
 	applyReloadFailure,
 	applySnapshotLoaded,
-	type GraphViewModel,
-} from "./graph-view-model";
+} from "./graph-view-state";
 
 export type GraphTransitionAction =
 	| {
@@ -147,17 +155,25 @@ export function transitionRepositoryChanged(
 
 export function transitionSucceededLoadSnapshot(
 	model: GraphViewModel,
-	snapshot: GraphSnapshot,
-	generation: number,
+	payload: {
+		readonly snapshot: GraphSnapshot;
+		readonly workingCopy: WorkingCopyStatus;
+		readonly workingCopyError: CommandError | null;
+		readonly generation: number;
+	},
 ): GraphTransitionPlan {
-	if (generation !== model.requestGeneration) {
+	if (payload.generation !== model.requestGeneration) {
 		return { model, action: null };
 	}
-	const loadedModel = applySnapshotLoaded(model, snapshot);
-	if (model.pendingReload) {
-		return startReloadPages(loadedModel, true);
-	}
-	return planNextPageTransition(loadedModel);
+	const loadedModel = applySnapshotLoaded(
+		model,
+		payload.snapshot,
+		payload.workingCopy,
+		payload.workingCopyError,
+	);
+	return model.pendingReload
+		? startReloadPages(loadedModel, true)
+		: planNextPageTransition(loadedModel);
 }
 
 export function transitionFailedLoadSnapshot(
@@ -184,29 +200,36 @@ export function transitionFailedLoadSnapshot(
 
 export function transitionSucceededReloadGraph(
 	model: GraphViewModel,
-	snapshot: GraphSnapshot,
-	extraPages: ReadonlyArray<HistoryPage>,
-	generation: number,
+	payload: {
+		readonly snapshot: GraphSnapshot;
+		readonly extraPages: ReadonlyArray<HistoryPage>;
+		readonly workingCopy: WorkingCopyStatus;
+		readonly workingCopyError: CommandError | null;
+		readonly generation: number;
+	},
 ): GraphTransitionPlan {
-	if (generation !== model.requestGeneration) {
+	if (payload.generation !== model.requestGeneration) {
 		return { model, action: null };
 	}
-	if (model.pendingReload) {
-		// Skip at most one superseded intermediate result so transient ref
-		// deletions do not clamp scroll/selection, then apply non-empty updates
-		// under sustained changes so the graph never starves.
-		const isEmptyRegression =
-			snapshot.history.commits.length === 0 &&
-			model.data !== null &&
-			model.data.commits.length > 0;
-		if (!model.skippedSupersededReload || isEmptyRegression) {
-			return startReloadPages(model, false, true);
-		}
-		const updatedModel = applyReloadedGraph(model, snapshot, extraPages);
-		return startReloadPages(updatedModel, false, false);
+	if (
+		model.pendingReload &&
+		(!model.skippedSupersededReload ||
+			(payload.snapshot.history.commits.length === 0 &&
+				model.data !== null &&
+				model.data.commits.length > 0))
+	) {
+		return startReloadPages(model, false, true);
 	}
-	const reloadedModel = applyReloadedGraph(model, snapshot, extraPages);
-	return planNextPageTransition(reloadedModel);
+	const updated = applyReloadedGraph(
+		model,
+		payload.snapshot,
+		payload.extraPages,
+		payload.workingCopy,
+		payload.workingCopyError,
+	);
+	return model.pendingReload
+		? startReloadPages(updated, false, false)
+		: planNextPageTransition(updated);
 }
 
 export function transitionFailedReloadGraph(
@@ -241,6 +264,10 @@ function applyRowSelectionPlan(
 			model.data.rows,
 			selection.rowId,
 		),
+		selectedWorkingCopyEntryKey:
+			selection.rowId === WORKING_COPY_ROW_ID
+				? model.selectedWorkingCopyEntryKey
+				: null,
 		openOverflowRowId: null,
 		hoverOverflowRowId: null,
 		suppressedHoverOverflowRowId: null,
@@ -294,29 +321,13 @@ export function transitionSucceededNextPage(
 	page: HistoryPage,
 	generation: number,
 ): GraphTransitionPlan {
-	if (generation !== model.nextPageGeneration || model.data === null) {
+	if (generation !== model.nextPageGeneration) {
 		return { model, action: null };
 	}
-	const nextData = applyNextPageLoaded(model.data, page);
-	const selectionStillExists =
-		model.selectedRowId !== null &&
-		nextData.rows.some((row) => row.id === model.selectedRowId);
-	const nextSelectedRowId =
-		selectionStillExists || nextData.hasMore ? model.selectedRowId : null;
-	return planNextPageTransition({
-		...model,
-		data: nextData,
-		loadedPageCount: model.loadedPageCount + 1,
-		loadingNextPage: false,
-		nextPageError: null,
-		blockedNextPageOffset: null,
-		selectedRowId: nextSelectedRowId,
-		selectedCommitHash:
-			nextSelectedRowId === null
-				? null
-				: (resolveCommitHashForRowId(nextData.rows, nextSelectedRowId) ??
-					model.selectedCommitHash),
-	});
+	const updated = applyNextPageToModel(model, page);
+	return updated === null
+		? { model, action: null }
+		: planNextPageTransition(updated);
 }
 
 export function transitionFailedNextPage(
@@ -324,15 +335,7 @@ export function transitionFailedNextPage(
 	error: CommandError,
 	generation: number,
 ): GraphViewModel {
-	if (generation !== model.nextPageGeneration) {
-		return model;
-	}
-	return {
-		...model,
-		loadingNextPage: false,
-		nextPageError: error,
-		blockedNextPageOffset: model.data?.nextOffset ?? null,
-	};
+	return applyNextPageFailure(model, error, generation);
 }
 
 export function transitionRetriedNextPage(

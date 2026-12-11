@@ -1,5 +1,6 @@
 export { renderCloseIcon } from "./close-icon";
 export { renderCommandErrorNotice } from "./command-error-surface";
+export { renderDiffStatCounts, renderSplitFilePath } from "./file-path-label";
 export { renderLoadingSkeleton } from "./loading-skeleton";
 export {
 	type OperationGate,

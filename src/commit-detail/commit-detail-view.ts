@@ -3,7 +3,9 @@ import type { Html } from "effect/ui/html";
 import {
 	renderCloseIcon,
 	renderCommandErrorNotice,
+	renderDiffStatCounts,
 	renderLoadingSkeleton,
+	renderSplitFilePath,
 } from "../components";
 import type { ChangedFile, CommitDetail } from "../ipc/bindings";
 import {
@@ -17,7 +19,6 @@ import {
 	renderDiffView,
 	renderFileStatusBadge,
 } from "./diff-view";
-import { renderDiffStatCounts, renderSplitFilePath } from "./file-path-label";
 
 function renderPanelHeader(h: Html.H<CommitDetailMessage>, commitHash: string) {
 	return h.div

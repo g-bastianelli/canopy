@@ -16,7 +16,11 @@ import type {
 	HistoryPage,
 	LocalBranchDeletePlan,
 	OpenWorktreeResult,
+	RepositoryOperation,
 	RepositorySession,
+	WorkingCopyChangeType,
+	WorkingCopySide,
+	WorkingCopyStatus,
 } from "./bindings";
 
 function assertNever(value: never): never {
@@ -234,6 +238,84 @@ function isFileDiff(value: unknown): value is FileDiff {
 		value !== null &&
 		"path" in value &&
 		"hunks" in value
+	);
+}
+
+function formatWorkingCopySide(side: WorkingCopySide): string {
+	switch (side) {
+		case "staged": {
+			return "S";
+		}
+		case "unstaged": {
+			return "U";
+		}
+		default: {
+			return assertNever(side);
+		}
+	}
+}
+
+function formatWorkingCopyChangeType(
+	changeType: WorkingCopyChangeType,
+): string {
+	switch (changeType) {
+		case "added": {
+			return "A";
+		}
+		case "modified": {
+			return "M";
+		}
+		case "deleted": {
+			return "D";
+		}
+		case "renamed": {
+			return "R";
+		}
+		case "copied": {
+			return "C";
+		}
+		case "typeChanged": {
+			return "T";
+		}
+		case "untracked": {
+			return "?";
+		}
+		case "conflicted": {
+			return "!";
+		}
+		default: {
+			return assertNever(changeType);
+		}
+	}
+}
+
+function formatRepositoryOperation(op: RepositoryOperation): string {
+	switch (op) {
+		case "none": {
+			return "none";
+		}
+		case "merge": {
+			return "merge";
+		}
+		case "rebase": {
+			return "rebase";
+		}
+		case "cherryPick": {
+			return "cherryPick";
+		}
+		default: {
+			return assertNever(op);
+		}
+	}
+}
+
+function isWorkingCopyStatus(value: unknown): value is WorkingCopyStatus {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		"entries" in value &&
+		"changedFileCount" in value &&
+		"operation" in value
 	);
 }
 
@@ -496,5 +578,35 @@ describe("generated IPC bindings", () => {
 		);
 		expect(formatDeleteResult(refusedCurrent)).toBe("current:main");
 		expect(formatDeleteResult(refusedWt)).toBe("worktree:feat/wt:wt-1");
+	});
+
+	it("exposes WorkingCopyStatus contract types", () => {
+		expect(formatWorkingCopySide("staged")).toBe("S");
+		expect(formatWorkingCopySide("unstaged")).toBe("U");
+		expect(formatWorkingCopyChangeType("untracked")).toBe("?");
+		expect(formatWorkingCopyChangeType("conflicted")).toBe("!");
+		expect(formatRepositoryOperation("cherryPick")).toBe("cherryPick");
+
+		const WorkingCopyStatusSchema =
+			Schema.declare<WorkingCopyStatus>(isWorkingCopyStatus);
+		const status: WorkingCopyStatus = {
+			entries: [
+				{
+					path: "src/app.ts",
+					oldPath: null,
+					pathBytes: Array.from(new TextEncoder().encode("src/app.ts")),
+					oldPathBytes: null,
+					changeType: "modified",
+					side: "unstaged",
+					conflicted: false,
+				},
+			],
+			changedFileCount: 1,
+			operation: "merge",
+		};
+		const rawStatus: unknown = status;
+		expect(
+			Schema.decodeUnknownSync(WorkingCopyStatusSchema)(rawStatus),
+		).toEqual(status);
 	});
 });

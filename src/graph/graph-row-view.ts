@@ -1,6 +1,7 @@
 import type { View } from "effect/ui";
 import { Html, HtmlKeyboard } from "effect/ui/html";
 import type { GraphCommit } from "../ipc/bindings";
+import { formatWorkingCopyRowLabel } from "../working-copy";
 import type { WorktreeLabel } from "../worktrees";
 import { BranchContextMenuOpener } from "./graph-branch-state";
 import { renderRefsCell } from "./graph-ref-pills";
@@ -119,7 +120,7 @@ function describeRowColumns(row: GraphLayoutRow<GraphCommit>) {
 		}
 		case "workingCopy": {
 			return {
-				subject: `${row.node.changedFileCount} changed files`,
+				subject: formatWorkingCopyRowLabel(row.node.changedFileCount),
 				author: "",
 				timestamp: "",
 				timestampTitle: "",
@@ -186,6 +187,12 @@ export function renderGraphRow(
 			"aria-selected": `${isSelected}`,
 			tabindex: focusable ? "0" : "-1",
 			...(commitHash !== undefined ? { "data-commit-hash": commitHash } : {}),
+			...(row.node.kind === "workingCopy"
+				? {
+						"data-row-kind": "working-copy",
+						"data-changed-file-count": String(row.node.changedFileCount),
+					}
+				: {}),
 		})
 		.on("click", GraphViewMessage.ClickedRow({ rowId: row.id }))
 		.on("keydown", makeRowShortcuts(row.id, commitContext), {
