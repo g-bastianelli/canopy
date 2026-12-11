@@ -2,9 +2,12 @@ import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_HISTORY_PAGE_SIZE, REPOSITORY_EVENTS } from "./bindings";
 import type {
+	AmendContext,
+	AmendUnavailableReason,
 	BranchNameValidation,
 	CommandError,
 	CommitDetail,
+	CommitResult,
 	CreateBranchResult,
 	DeleteLocalBranchResult,
 	DiffLineKind,
@@ -336,6 +339,49 @@ function isWorkingCopyStatus(value: unknown): value is WorkingCopyStatus {
 	);
 }
 
+function formatAmendUnavailableReason(reason: AmendUnavailableReason): string {
+	switch (reason) {
+		case "noCommit": {
+			return "noCommit";
+		}
+		case "mergeInProgress": {
+			return "mergeInProgress";
+		}
+		case "rebaseInProgress": {
+			return "rebaseInProgress";
+		}
+		case "cherryPickInProgress": {
+			return "cherryPickInProgress";
+		}
+		default: {
+			return assertNever(reason);
+		}
+	}
+}
+
+function formatAmendContext(context: AmendContext): string {
+	switch (context.kind) {
+		case "available": {
+			return `available:${context.headHash}:${context.onUpstream}`;
+		}
+		case "unavailable": {
+			return `unavailable:${formatAmendUnavailableReason(context.reason)}`;
+		}
+		default: {
+			return assertNever(context);
+		}
+	}
+}
+
+function isCommitResult(value: unknown): value is CommitResult {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		"hash" in value &&
+		"amended" in value
+	);
+}
+
 describe("generated IPC bindings", () => {
 	it("exposes the repository event channel constants", () => {
 		expect(REPOSITORY_EVENTS).toEqual({
@@ -647,5 +693,34 @@ describe("generated IPC bindings", () => {
 		expect(result.restoredTrackedCount).toBe(1);
 		expect(result.deletedUntrackedCount).toBe(1);
 		expect(result.skippedConflictedCount).toBe(0);
+	});
+
+	it("exposes AmendContext and CommitResult contract types", () => {
+		const available: AmendContext = {
+			kind: "available",
+			headHash: "1111111111111111111111111111111111111111",
+			summary: "feat: initial",
+			description: "body",
+			onUpstream: true,
+			upstreamName: "origin/main",
+		};
+		const unavailable: AmendContext = {
+			kind: "unavailable",
+			reason: "mergeInProgress",
+		};
+		expect(formatAmendContext(available)).toBe(
+			"available:1111111111111111111111111111111111111111:true",
+		);
+		expect(formatAmendContext(unavailable)).toBe("unavailable:mergeInProgress");
+
+		const CommitResultSchema = Schema.declare<CommitResult>(isCommitResult);
+		const result: CommitResult = {
+			hash: "2222222222222222222222222222222222222222",
+			amended: true,
+		};
+		const rawResult: unknown = result;
+		expect(Schema.decodeUnknownSync(CommitResultSchema)(rawResult)).toEqual(
+			result,
+		);
 	});
 });

@@ -6,6 +6,7 @@ use crate::commands::worktrees::OpenWorktreeResult;
 use crate::git::branches::{
     BranchNameValidation, CreateBranchResult, DeleteLocalBranchResult, LocalBranchDeletePlan,
 };
+use crate::git::commit::{AmendContext, AmendUnavailableReason, CommitResult};
 use crate::git::commit_detail::{ChangedFile, CommitDetail, FileChangeStatus};
 use crate::git::diff::{DiffHunk, DiffLine, DiffLineKind, FileDiff};
 use crate::git::discard::{DiscardEntryKind, DiscardTarget, DiscardUnstagedResult};
@@ -109,6 +110,9 @@ pub fn render_typescript_bindings() -> String {
         CreateBranchResult::decl(&cfg),
         LocalBranchDeletePlan::decl(&cfg),
         DeleteLocalBranchResult::decl(&cfg),
+        AmendUnavailableReason::decl(&cfg),
+        AmendContext::decl(&cfg),
+        CommitResult::decl(&cfg),
     ];
 
     for declaration in declarations {
@@ -181,6 +185,9 @@ mod tests {
             "export type CreateBranchResult =",
             "export type LocalBranchDeletePlan =",
             "export type DeleteLocalBranchResult =",
+            "export type AmendUnavailableReason =",
+            "export type AmendContext =",
+            "export type CommitResult =",
         ] {
             assert!(first.contains(expected), "missing `{expected}` in bindings");
         }

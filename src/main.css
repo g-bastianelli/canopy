@@ -1685,9 +1685,9 @@ body {
 
 .working-copy-body {
 	display: flex;
-	flex: 1;
+	flex: 1 1 0;
 	flex-direction: column;
-	min-height: 0;
+	min-height: 48px;
 	overflow-y: auto;
 }
 
@@ -1841,6 +1841,190 @@ body {
 	color: var(--color-danger);
 	font-size: var(--font-size-xs);
 	font-weight: 600;
+}
+
+.commit-form {
+	display: flex;
+	flex: 0 1 auto;
+	flex-direction: column;
+	gap: var(--space-2);
+	min-height: 0;
+	max-height: calc(100% - 88px);
+	padding: var(--space-2) var(--space-3) var(--space-3);
+	border-top: 1px solid var(--color-border);
+	background: var(--color-surface);
+}
+
+.commit-form-scroll {
+	display: flex;
+	flex: 0 1 auto;
+	flex-direction: column;
+	gap: var(--space-2);
+	min-height: 0;
+	overflow-y: auto;
+}
+
+.commit-form-header {
+	display: flex;
+	flex: none;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+}
+
+.commit-form-kicker {
+	color: var(--color-text-muted);
+	font-size: var(--font-size-xs);
+	font-weight: 650;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+}
+
+.commit-amend-toggle {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	color: var(--color-text-muted);
+	font-size: var(--font-size-sm);
+	font-weight: 550;
+	cursor: pointer;
+	user-select: none;
+}
+
+.commit-amend-toggle-disabled {
+	opacity: var(--opacity-disabled);
+	cursor: not-allowed;
+}
+
+.commit-amend-checkbox {
+	margin: 0;
+	accent-color: var(--color-accent);
+	cursor: inherit;
+}
+
+.commit-amend-label {
+	color: var(--color-text);
+}
+
+.commit-amend-warning {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--space-2);
+	padding: var(--space-2);
+	border: 1px solid color-mix(in srgb, var(--color-warning) 50%, transparent);
+	border-radius: var(--radius-sm);
+	background: color-mix(
+		in srgb,
+		var(--color-warning) 10%,
+		var(--color-surface)
+	);
+	color: var(--color-warning);
+	font-size: var(--font-size-xs);
+	line-height: var(--line-height-ui);
+}
+
+.commit-amend-warning-icon {
+	flex: none;
+	margin-top: 1px;
+}
+
+.commit-form-fields {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+}
+
+.commit-field-sr-label {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+	border: 0;
+}
+
+.commit-summary-input,
+.commit-description-input {
+	box-sizing: border-box;
+	width: 100%;
+	padding: 0 var(--space-2);
+	border: 1px solid var(--color-border);
+	border-radius: var(--radius-sm);
+	background: var(--color-canvas);
+	color: var(--color-text);
+	font-family: var(--font-ui);
+	font-size: var(--font-size-row);
+	transition: border-color var(--duration-fast) var(--ease-standard);
+}
+
+.commit-summary-input {
+	height: 28px;
+}
+
+.commit-description-input {
+	min-height: 44px;
+	max-height: 160px;
+	padding: var(--space-2);
+	line-height: var(--line-height-ui);
+	resize: vertical;
+}
+
+.commit-summary-input::placeholder,
+.commit-description-input::placeholder {
+	color: var(--color-text-subtle);
+}
+
+.commit-summary-input:focus-visible,
+.commit-description-input:focus-visible {
+	border-color: var(--color-accent);
+}
+
+.commit-summary-input:disabled,
+.commit-description-input:disabled {
+	opacity: var(--opacity-disabled);
+	cursor: not-allowed;
+}
+
+.commit-form-hint {
+	flex: none;
+	margin: 0;
+	color: var(--color-text-muted);
+	font-size: var(--font-size-xs);
+	line-height: var(--line-height-ui);
+}
+
+.working-copy-commit-error .command-error {
+	padding: var(--space-2);
+	border: 1px solid var(--color-danger);
+	border-radius: var(--radius-sm);
+}
+
+.working-copy-commit-error .command-error-output {
+	max-height: 120px;
+	overflow: auto;
+}
+
+.commit-form-actions {
+	display: flex;
+	flex: none;
+	align-items: center;
+	justify-content: flex-end;
+}
+
+.commit-submit-button {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.commit-shortcut-hint {
+	color: inherit;
+	font-family: var(--font-mono);
+	font-size: var(--font-size-xs);
+	opacity: 0.75;
 }
 
 .commit-file-path,
@@ -2428,7 +2612,9 @@ body {
 	.context-menu-item,
 	.branch-dialog-input,
 	.working-copy-file-button,
-	.working-copy-file-discard {
+	.working-copy-file-discard,
+	.commit-summary-input,
+	.commit-description-input {
 		transition: none;
 	}
 }
