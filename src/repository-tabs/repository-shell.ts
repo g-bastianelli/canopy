@@ -1,6 +1,6 @@
-import { Effect, Stream } from "effect";
-import { Command, Component, Subscription } from "effect/ui";
-import { Html, HtmlCommand, HtmlSubscription } from "effect/ui/html";
+import { Component, Subscription } from "effect/ui";
+import { Html, HtmlSubscription } from "effect/ui/html";
+import { PullRequestStateKey } from "../pull-requests";
 import { SyncStateKey } from "../sync";
 import { OperationStateKey } from "./operation-gate";
 import { syncUpdateHandlers } from "./repository-shell-sync";
@@ -17,18 +17,18 @@ import {
 	RepositoryShellMessage,
 	RepositoryShellModel,
 } from "./repository-shell-model";
-import { renderRepositoryShell, tabButtonRef } from "./repository-shell-view";
-import { openRepositoryButtonRef } from "./repository-shell-workspace";
+import { renderRepositoryShell } from "./repository-shell-view";
+import { makeFocusCommand } from "./repository-shell-workspace";
 import {
 	CloseRepositoryTab,
 	LoadEnvironment,
+	menuActionsStream,
 	OpenRepositoryTab,
 	PickRepositoryFolder,
 	repositoryShellLayer,
 	RestoreTabs,
 	SetActiveTab,
 } from "./tab-commands";
-import { RepositoryTabsIpc } from "./tabs-ipc";
 import {
 	applyWorktreeOpenResult,
 	OpenWorktree,
@@ -45,28 +45,6 @@ export {
 	SetActiveTab,
 };
 
-const menuActionsStream = Stream.unwrap(
-	Effect.gen(function* () {
-		const ipc = yield* RepositoryTabsIpc;
-		return ipc.menuActions.pipe(
-			Stream.map((action) =>
-				action === "openRepository"
-					? RepositoryShellMessage.RequestedOpenRepository()
-					: RepositoryShellMessage.RequestedCloseActiveTab(),
-			),
-		);
-	}),
-);
-
-function makeFocusCommand(targetTabId: string | null) {
-	return HtmlCommand.Focus.make({
-		ref:
-			targetTabId !== null
-				? tabButtonRef(targetTabId)
-				: openRepositoryButtonRef,
-	}).pipe(Command.asNoop);
-}
-
 export const RepositoryShellNoDeps = Html.component({
 	name: "RepositoryShell",
 	model: RepositoryShellModel,
@@ -74,6 +52,7 @@ export const RepositoryShellNoDeps = Html.component({
 	reads: {
 		operations: OperationStateKey,
 		sync: SyncStateKey,
+		pullRequests: PullRequestStateKey,
 	},
 }).make({
 	init: ($) => $.set(createInitialShellModel()).run(LoadEnvironment.make({})),
@@ -247,6 +226,13 @@ export const RepositoryShellNoDeps = Html.component({
 			}),
 		ClickedDismissWorktreeNotice: ($) => $.evolve({ worktreeNotice: null }),
 		...syncUpdateHandlers,
+		ClickedDismissPullRequestNotice: ($, { repositoryId, revision }) =>
+			$.evolve({
+				dismissedPrNoticeRevisionByRepository: {
+					...$.model.dismissedPrNoticeRevisionByRepository,
+					[repositoryId]: revision,
+				},
+			}),
 		FocusedTabTrigger: ($, { tabId }) =>
 			$.evolve({ focusedTabId: tabId, pendingFocusHandoff: false }),
 		BlurredTabTrigger: ($, { tabId }) =>
@@ -276,8 +262,7 @@ export const RepositoryShellNoDeps = Html.component({
 				},
 			]),
 	],
-	view: (h, model) =>
-		renderRepositoryShell(h, model, h.reads.operations, h.reads.sync),
+	view: (h, model) => renderRepositoryShell(h, model, h.reads),
 });
 
 export const RepositoryShell = RepositoryShellNoDeps.pipe(

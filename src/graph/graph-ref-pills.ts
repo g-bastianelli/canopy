@@ -1,5 +1,7 @@
 import { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
+import type { OperationGate } from "../components";
+import type { PullRequestLookupResult } from "../ipc/bindings";
 import {
 	renderWorktreePill,
 	toWorktreeActivation,
@@ -11,6 +13,10 @@ import {
 	renderPillName,
 	renderRemoteBranchPillWithMenu,
 } from "./graph-branch-pills";
+import {
+	resolveBranchBadge,
+	wrapBranchPillWithPullRequest,
+} from "./graph-pull-request-pills";
 import {
 	type BranchContextMenuOpener,
 	branchContextMenuOverflowOpenerRef,
@@ -32,12 +38,16 @@ function renderRefPill(
 		readonly commitHash: string;
 		readonly commitSubject: string;
 	} | null,
-	isOpener = false,
+	isOpener: boolean,
+	pullRequestResult: PullRequestLookupResult | null,
+	operationGate: OperationGate,
 ): View.Content<GraphViewMessage> {
 	const title = describeLabelTitle(label);
+	const badge = resolveBranchBadge(label, commitContext, pullRequestResult);
+	const isMergedPr = badge?.state === "merged";
 	switch (label.kind) {
 		case "headBranch": {
-			return renderBranchPillWithMenu(
+			const pill = renderBranchPillWithMenu(
 				h,
 				{
 					key: label.key,
@@ -47,10 +57,18 @@ function renderRefPill(
 					labelName: label.name,
 					isLossyName: label.isLossyName,
 					hasRemote: label.hasRemote,
+					isMergedPr,
 					title,
 				},
 				commitContext,
 				isOpener,
+			);
+			return wrapBranchPillWithPullRequest(
+				h,
+				label,
+				pill,
+				badge,
+				operationGate,
 			);
 		}
 		case "detachedHead": {
@@ -61,7 +79,7 @@ function renderRefPill(
 				.children(detachedHeadIcon(h), renderPillName(h, label.name));
 		}
 		case "localBranch": {
-			return renderBranchPillWithMenu(
+			const pill = renderBranchPillWithMenu(
 				h,
 				{
 					key: label.key,
@@ -71,19 +89,34 @@ function renderRefPill(
 					labelName: label.name,
 					isLossyName: label.isLossyName,
 					hasRemote: label.hasRemote,
+					isMergedPr,
 					title,
 				},
 				commitContext,
 				isOpener,
 			);
+			return wrapBranchPillWithPullRequest(
+				h,
+				label,
+				pill,
+				badge,
+				operationGate,
+			);
 		}
 		case "remoteBranch": {
-			return renderRemoteBranchPillWithMenu(
+			const pill = renderRemoteBranchPillWithMenu(
 				h,
 				label,
 				title,
 				commitContext,
 				isOpener,
+			);
+			return wrapBranchPillWithPullRequest(
+				h,
+				label,
+				pill,
+				badge,
+				operationGate,
 			);
 		}
 		case "tag": {
@@ -156,6 +189,8 @@ export function renderRefsCell(
 			readonly commitSubject: string;
 		} | null;
 		readonly contextMenuOpener?: BranchContextMenuOpener | null;
+		readonly pullRequestResult?: PullRequestLookupResult | null;
+		readonly operationGate?: OperationGate;
 	},
 ): View.Content<GraphViewMessage> {
 	if (labels.length === 0 && worktrees.length === 0) {
@@ -164,6 +199,11 @@ export function renderRefsCell(
 			.attrs({ role: "gridcell" })
 			.children("");
 	}
+	const pullRequestResult = options.pullRequestResult ?? null;
+	const operationGate = options.operationGate ?? {
+		busy: false,
+		operation: null,
+	};
 	const { primary, overflow } = splitVisibleRefLabels(labels);
 	const [primaryWorktree, ...overflowWorktrees] = worktrees;
 	const overflowCount = overflow.length + overflowWorktrees.length;
@@ -191,7 +231,14 @@ export function renderRefsCell(
 		.attrs({ role: "gridcell" })
 		.children(
 			primary !== null
-				? renderRefPill(h, primary, options.commitContext, isPrimaryOpener)
+				? renderRefPill(
+						h,
+						primary,
+						options.commitContext,
+						isPrimaryOpener,
+						pullRequestResult,
+						operationGate,
+					)
 				: View.text(""),
 			primaryWorktree !== undefined
 				? renderWorktreeLabelPill(h, primaryWorktree)
@@ -224,7 +271,14 @@ export function renderRefsCell(
 										.attrs({ role: "group", "aria-label": "Additional refs" })
 										.children(
 											overflow.map((item) =>
-												renderRefPill(h, item, options.commitContext),
+												renderRefPill(
+													h,
+													item,
+													options.commitContext,
+													false,
+													pullRequestResult,
+													operationGate,
+												),
 											),
 											overflowWorktrees.map((item) =>
 												renderWorktreeLabelPill(h, item),

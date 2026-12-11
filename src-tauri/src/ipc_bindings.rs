@@ -31,6 +31,10 @@ use crate::git::status::{
     WorkingCopyStatus,
 };
 use crate::git::worktrees::WorktreeInfo;
+use crate::github::{
+    BranchPullRequestBadge, PullRequestLookupResult, PullRequestState, PullRequestSummary,
+    PullRequestUnavailableReason,
+};
 use crate::menu::{MENU_CLOSE_TAB_EVENT, MENU_OPEN_REPOSITORY_EVENT};
 use crate::paradev::ParadevWorkspace;
 use crate::repositories::events::{
@@ -158,6 +162,11 @@ pub fn render_typescript_bindings() -> String {
         AutoFetchStatusEvent::decl(&cfg),
         SyncTrigger::decl(&cfg),
         SyncTriggeredEvent::decl(&cfg),
+        PullRequestState::decl(&cfg),
+        PullRequestSummary::decl(&cfg),
+        BranchPullRequestBadge::decl(&cfg),
+        PullRequestUnavailableReason::decl(&cfg),
+        PullRequestLookupResult::decl(&cfg),
     ];
 
     for declaration in declarations {
@@ -263,6 +272,11 @@ mod tests {
             "export type AutoFetchStatusEvent =",
             "export type SyncTrigger =",
             "export type SyncTriggeredEvent =",
+            "export type PullRequestState =",
+            "export type PullRequestSummary =",
+            "export type BranchPullRequestBadge =",
+            "export type PullRequestUnavailableReason =",
+            "export type PullRequestLookupResult =",
         ] {
             assert!(first.contains(expected), "missing `{expected}` in bindings");
         }

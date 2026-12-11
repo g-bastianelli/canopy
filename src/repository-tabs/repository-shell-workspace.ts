@@ -1,7 +1,13 @@
 import { View } from "effect/ui";
-import { Html } from "effect/ui/html";
+import { Command } from "effect/ui";
+import { Html, HtmlCommand } from "effect/ui/html";
 import { GraphView } from "../graph";
 import type { TabEntry } from "../ipc/bindings";
+import {
+	type PullRequestStateValue,
+	renderPullRequestUnavailableNotice,
+	resolveActivePullRequestNotice,
+} from "../pull-requests";
 import { brandLockup, warningIcon } from "./missing-git-screen";
 import {
 	RepositoryShellMessage,
@@ -9,6 +15,46 @@ import {
 } from "./repository-shell-model";
 
 export const openRepositoryButtonRef = Html.ref("OpenRepository", "button");
+
+export function tabButtonRef(tabId: string) {
+	return Html.ref(`Tab:${tabId}`, "button");
+}
+
+export function makeFocusCommand(targetTabId: string | null) {
+	return HtmlCommand.Focus.make({
+		ref:
+			targetTabId !== null
+				? tabButtonRef(targetTabId)
+				: openRepositoryButtonRef,
+	}).pipe(Command.asNoop);
+}
+
+export function renderActivePullRequestNotice(
+	h: Html.H<RepositoryShellMessage>,
+	activeTab: TabEntry | null,
+	pullRequests: PullRequestStateValue,
+	model: RepositoryShellModel,
+) {
+	if (activeTab === null || activeTab.status !== "open") {
+		return View.text("");
+	}
+	const activePrNotice = resolveActivePullRequestNotice(
+		activeTab.repository.id,
+		activeTab.repository.name,
+		pullRequests,
+		model.dismissedPrNoticeRevisionByRepository,
+	);
+	return activePrNotice !== null
+		? renderPullRequestUnavailableNotice(
+				h,
+				activePrNotice.notice,
+				RepositoryShellMessage.ClickedDismissPullRequestNotice({
+					repositoryId: activePrNotice.repositoryId,
+					revision: activePrNotice.revision,
+				}),
+			)
+		: View.text("");
+}
 
 export function plusIcon<Msg>(h: Html.H<Msg>) {
 	return h.svg

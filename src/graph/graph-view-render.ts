@@ -7,6 +7,10 @@ import {
 	renderLoadingSkeleton,
 } from "../components";
 import type { HeadState } from "../ipc/bindings";
+import {
+	type PullRequestStateValue,
+	readRepositoryPullRequestState,
+} from "../pull-requests";
 import { findConflictedEntries } from "./graph-conflict-state";
 import { stashNodeId } from "./graph-data";
 import {
@@ -68,12 +72,23 @@ function renderEmptyRepository(
 		);
 }
 
+function hasAnyGraphErrorBanner(model: GraphViewModel): boolean {
+	return (
+		model.reloadError !== null ||
+		model.workingCopyError !== null ||
+		model.branchError !== null ||
+		model.stashError !== null ||
+		model.pullRequestError !== null
+	);
+}
+
 export function renderGraphView(
 	h: Html.H<GraphViewMessage>,
 	repositoryName: string,
 	repositoryId: string,
 	model: GraphViewModel,
 	operations: OperationStateValue,
+	pullRequests: PullRequestStateValue,
 	viewportMount: Mount.Issued<GraphViewMessage, never, HTMLElement, number>,
 ) {
 	if (model.phase === "loading" && model.data === null) {
@@ -139,10 +154,7 @@ export function renderGraphView(
 			data.head,
 			model.phase === "loading" || model.reloading,
 		);
-		return model.reloadError !== null ||
-			model.workingCopyError !== null ||
-			model.branchError !== null ||
-			model.stashError !== null
+		return hasAnyGraphErrorBanner(model)
 			? h.div
 					.class("graph-surface")
 					.attrs({ "data-repository-id": repositoryId })
@@ -171,6 +183,10 @@ export function renderGraphView(
 			(!hasAnySelection && row.rowIndex === 0),
 	);
 	const gate = readOperationGate(operations, repositoryId);
+	const pullRequestResult = readRepositoryPullRequestState(
+		pullRequests,
+		repositoryId,
+	).result;
 
 	return h.div.class("graph-workbench").children(
 		h.div
@@ -258,6 +274,8 @@ export function renderGraphView(
 										model.lastContextMenuOpener,
 										model.lastStashContextMenuOpener,
 										stashEntry,
+										pullRequestResult,
+										gate,
 									);
 								}),
 							),

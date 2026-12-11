@@ -136,7 +136,15 @@ export function renderGraphErrorBanners(
 					onDismiss: GraphViewMessage.DismissedStashError(),
 				})
 			: View.text("");
-	return [branchBanner, stashBanner];
+	const pullRequestBanner =
+		model.pullRequestError !== null
+			? renderCommandErrorNotice(h, {
+					action: "Open pull request",
+					error: model.pullRequestError,
+					onDismiss: GraphViewMessage.DismissedPullRequestError(),
+				})
+			: View.text("");
+	return [branchBanner, stashBanner, pullRequestBanner];
 }
 
 export function renderGraphOverlays(

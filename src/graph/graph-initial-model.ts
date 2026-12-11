@@ -35,6 +35,7 @@ export function createInitialGraphModel(
 		branchDialog: null,
 		branchDialogRevision: 0,
 		branchError: null,
+		pullRequestError: null,
 		workingCopyDialogOpen: false,
 		stashContextMenu: null,
 		lastStashContextMenuOpener: null,

@@ -1,5 +1,66 @@
 import { Schema } from "effect";
-import type { TabEntry } from "../ipc/bindings";
+import type { CommandError, TabEntry } from "../ipc/bindings";
+
+export function findActiveTab(
+	tabs: ReadonlyArray<TabEntry>,
+	activeTabId: string | null,
+): TabEntry | null {
+	if (tabs.length === 0) {
+		return null;
+	}
+	if (activeTabId !== null) {
+		const matched = tabs.find((tab) => tab.id === activeTabId);
+		if (matched !== undefined) {
+			return matched;
+		}
+	}
+	return tabs[0] ?? null;
+}
+
+export function reconciledActiveTabId(
+	tabs: ReadonlyArray<TabEntry>,
+	confirmedActiveTabId: string | null,
+): string | null {
+	return confirmedActiveTabId !== null &&
+		tabs.some((tab) => tab.id === confirmedActiveTabId)
+		? confirmedActiveTabId
+		: (findActiveTab(tabs, null)?.id ?? null);
+}
+
+export function applySetActiveFailure(
+	model: {
+		readonly selectionRevision: number;
+		readonly tabs: ReadonlyArray<TabEntry>;
+		readonly confirmedActiveTabId: string | null;
+	},
+	error: CommandError,
+	revision: number,
+) {
+	if (revision !== model.selectionRevision) {
+		return {};
+	}
+	return {
+		activeTabId: reconciledActiveTabId(model.tabs, model.confirmedActiveTabId),
+		pendingSelection: false,
+		shellError: { action: "Switch tab", error },
+	};
+}
+
+export function closeTabRequestArgs(
+	model: {
+		readonly pendingSelection: boolean;
+		readonly activeTabId: string | null;
+		readonly selectionRevision: number;
+	},
+	tabId: string,
+) {
+	const hasPending = model.pendingSelection && model.activeTabId !== null;
+	return {
+		tabId,
+		activeTabId: hasPending ? model.activeTabId : null,
+		selectionRevision: hasPending ? model.selectionRevision : null,
+	};
+}
 
 export const TabNavDirection = Schema.Literals([
 	"prev",

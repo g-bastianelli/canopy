@@ -1,7 +1,8 @@
 import { View } from "effect/ui";
-import { Html, HtmlKeyboard } from "effect/ui/html";
+import { type Html, HtmlKeyboard } from "effect/ui/html";
 import { type OperationGate, renderCloseIcon } from "../components";
 import type { PullTarget, TabEntry } from "../ipc/bindings";
+import type { PullRequestStateValue } from "../pull-requests";
 import {
 	readRepositorySyncState,
 	renderAutoFetchTabIndicator,
@@ -22,16 +23,14 @@ import {
 import {
 	openRepositoryButtonRef,
 	plusIcon,
+	renderActivePullRequestNotice,
 	renderShellWorkspace,
+	tabButtonRef,
 	tabPanelId,
 } from "./repository-shell-workspace";
 import type { PendingSyncAction } from "./sync-shell";
 
 export { openRepositoryButtonRef };
-
-export function tabButtonRef(tabId: string) {
-	return Html.ref(`Tab:${tabId}`, "button");
-}
 
 function assertNever(value: never): never {
 	throw new Error(`Unexpected tab entry: ${JSON.stringify(value)}`);
@@ -243,9 +242,13 @@ function renderTabBar(
 export function renderRepositoryShell(
 	h: Html.H<RepositoryShellMessage>,
 	model: RepositoryShellModel,
-	operations: OperationStateValue,
-	sync: SyncStateValue,
+	reads: {
+		readonly operations: OperationStateValue;
+		readonly sync: SyncStateValue;
+		readonly pullRequests: PullRequestStateValue;
+	},
 ) {
+	const { operations, sync, pullRequests } = reads;
 	if (model.phase === "missingGit") {
 		return renderMissingGitScreen(h);
 	}
@@ -289,6 +292,7 @@ export function renderRepositoryShell(
 			activeGate,
 			activePullTarget,
 		),
+		renderActivePullRequestNotice(h, activeTab, pullRequests, model),
 		activeGate.busy
 			? h.div
 					.class("operation-status-strip")

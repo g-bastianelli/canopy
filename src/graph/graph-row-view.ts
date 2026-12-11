@@ -1,6 +1,11 @@
 import type { View } from "effect/ui";
 import { Html } from "effect/ui/html";
-import type { GraphCommit, StashEntry } from "../ipc/bindings";
+import type { OperationGate } from "../components";
+import type {
+	GraphCommit,
+	PullRequestLookupResult,
+	StashEntry,
+} from "../ipc/bindings";
 import { formatWorkingCopyRowLabel } from "../working-copy";
 import type { WorktreeLabel } from "../worktrees";
 import type { BranchContextMenuOpener } from "./graph-branch-state";
@@ -143,6 +148,8 @@ export function renderGraphRow(
 	contextMenuOpener: BranchContextMenuOpener | null = null,
 	stashContextMenuOpener: StashContextMenuOpener | null = null,
 	stashEntry?: StashEntry,
+	pullRequestResult: PullRequestLookupResult | null = null,
+	operationGate: OperationGate = { busy: false, operation: null },
 ): View.Content<GraphViewMessage> {
 	const isSelected = row.id === selectedRowId;
 	const isMerge = row.parents.length > 1;
@@ -197,6 +204,8 @@ export function renderGraphRow(
 						isOverflowOpen: row.id === openOverflowRowId,
 						commitContext,
 						contextMenuOpener,
+						pullRequestResult,
+						operationGate,
 					}),
 			h.div
 				.class("graph-lanes-cell")

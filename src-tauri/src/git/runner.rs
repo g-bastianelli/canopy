@@ -492,13 +492,6 @@ impl ProcessRunner {
     }
 
     /// Runs `gh` non-interactively with an argument array in `cwd`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "foundation runner used by slice 3 pull-request integration (NOT-1001)"
-        )
-    )]
     pub(crate) fn run_gh<I, S>(&self, cwd: &Path, args: I) -> Result<ProcessOutput, CommandError>
     where
         I: IntoIterator<Item = S>,
@@ -537,14 +530,19 @@ impl ProcessRunner {
         })?;
         let display_command = format_command_line(binary, &args_vec);
 
-        let raw = Command::new(executable)
+        let mut command = Command::new(executable);
+        command
             .args(&args_vec)
             .current_dir(cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env("PATH", self.shell_env.path())
-            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_TERMINAL_PROMPT", "0");
+        if kind == ExecutableKind::Gh {
+            command.env("GH_PROMPT_DISABLED", "1");
+        }
+        let raw = command
             .output()
             .map_err(|error| CommandError::spawn_failed(display_command.clone(), &error))?;
 
