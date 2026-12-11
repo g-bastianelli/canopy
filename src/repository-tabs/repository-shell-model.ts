@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import type { CommandError, TabEntry, TabsSnapshot } from "../ipc/bindings";
+import { pruneRepositoryFetchErrors } from "../sync";
 import {
 	OpenWorktreeResultSchema,
 	WorktreeActivation,
@@ -32,6 +33,9 @@ export const RepositoryShellModel = Schema.Struct({
 	selectionRevision: Schema.Finite,
 	pendingSelection: Schema.Boolean,
 	shellError: Schema.NullOr(ShellErrorSchema),
+	fetchErrorsByRepository: Schema.Record(Schema.String, CommandErrorSchema),
+	pendingFetchRepositoryIds: Schema.Array(Schema.String),
+	expandedAutoFetchErrorRepositoryId: Schema.NullOr(Schema.String),
 	worktreeNotice: Schema.NullOr(WorktreeNotice),
 	openingWorktreePath: Schema.NullOr(Schema.String),
 	worktreeActivationRevision: Schema.Finite,
@@ -88,6 +92,12 @@ export const RepositoryShellMessage = UiSchema.TaggedEnum({
 		activationRevision: Schema.Finite,
 	},
 	ClickedDismissWorktreeNotice: {},
+	ClickedFetch: { repositoryId: Schema.String },
+	SucceededFetch: { repositoryId: Schema.String },
+	FailedFetch: { repositoryId: Schema.String, error: CommandErrorSchema },
+	ClickedDismissFetchError: { repositoryId: Schema.String },
+	ToggledAutoFetchError: { repositoryId: Schema.String },
+	ClickedDismissAutoFetchError: {},
 	FocusedTabTrigger: { tabId: Schema.String },
 	BlurredTabTrigger: { tabId: Schema.String },
 	FocusedOpenRepository: {},
@@ -104,6 +114,9 @@ export function createInitialShellModel(): RepositoryShellModel {
 		selectionRevision: 0,
 		pendingSelection: false,
 		shellError: null,
+		fetchErrorsByRepository: {},
+		pendingFetchRepositoryIds: [],
+		expandedAutoFetchErrorRepositoryId: null,
 		worktreeNotice: null,
 		openingWorktreePath: null,
 		worktreeActivationRevision: 0,
@@ -307,6 +320,16 @@ export function applyCloseTabUpdate(
 		model.pendingSelection &&
 		model.activeTabId !== null &&
 		snapshot.tabs.some((tab) => tab.id === model.activeTabId);
+	const openRepositoryIds = new Set(
+		snapshot.tabs.flatMap((tab) =>
+			tab.status === "open" ? [tab.repository.id] : [],
+		),
+	);
+	const expandedAutoFetchErrorRepositoryId =
+		model.expandedAutoFetchErrorRepositoryId !== null &&
+		openRepositoryIds.has(model.expandedAutoFetchErrorRepositoryId)
+			? model.expandedAutoFetchErrorRepositoryId
+			: null;
 	return reconcileSnapshotUpdate(model, snapshot, {
 		tabs: snapshot.tabs,
 		snapshotRevision: snapshot.revision,
@@ -316,5 +339,13 @@ export function applyCloseTabUpdate(
 			: snapshot.activeTabId,
 		pendingSelection: preservePendingSelection,
 		closingTabIds: remainingClosing,
+		fetchErrorsByRepository: pruneRepositoryFetchErrors(
+			model.fetchErrorsByRepository,
+			openRepositoryIds,
+		),
+		pendingFetchRepositoryIds: model.pendingFetchRepositoryIds.filter((id) =>
+			openRepositoryIds.has(id),
+		),
+		expandedAutoFetchErrorRepositoryId,
 	});
 }

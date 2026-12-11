@@ -38,6 +38,17 @@ fn setup_backend_state(app: &tauri::App) {
     updater::request_check(app.handle().clone(), false);
 }
 
+fn handle_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent) {
+    let id = event.id();
+    if id == menu::CHECK_FOR_UPDATES_MENU_ID {
+        updater::request_check(app.clone(), true);
+    } else if id == menu::OPEN_REPOSITORY_MENU_ID {
+        let _ = app.emit(menu::MENU_OPEN_REPOSITORY_EVENT, ());
+    } else if id == menu::CLOSE_TAB_MENU_ID {
+        let _ = app.emit(menu::MENU_CLOSE_TAB_EVENT, ());
+    }
+}
+
 /// Starts the Canopy desktop app and blocks until it exits.
 ///
 /// # Panics
@@ -69,14 +80,7 @@ pub fn run() {
             }
         })
         .on_menu_event(|app, event| {
-            let id = event.id();
-            if id == menu::CHECK_FOR_UPDATES_MENU_ID {
-                updater::request_check(app.clone(), true);
-            } else if id == menu::OPEN_REPOSITORY_MENU_ID {
-                let _ = app.emit(menu::MENU_OPEN_REPOSITORY_EVENT, ());
-            } else if id == menu::CLOSE_TAB_MENU_ID {
-                let _ = app.emit(menu::MENU_CLOSE_TAB_EVENT, ());
-            }
+            handle_menu_event(app, &event);
         })
         .setup(|app| {
             setup_backend_state(app);
@@ -123,6 +127,9 @@ pub fn run() {
             commands::branches::stash_and_switch,
             commands::commit::get_amend_context,
             commands::commit::create_commit,
+            commands::sync::fetch_all,
+            commands::sync::get_auto_fetch_statuses,
+            commands::sync::get_latest_sync_triggers,
         ]);
 
     let builder = if updater::is_plugin_configured(context.config().plugins.0.get("updater")) {
@@ -140,9 +147,9 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if matches!(event, tauri::RunEvent::Exit) {
-            tauri::async_runtime::block_on(
-                app_handle.state::<commands::BackendState>().tabs().flush(),
-            );
+            let backend = app_handle.state::<commands::BackendState>();
+            backend.repositories().shutdown();
+            tauri::async_runtime::block_on(backend.tabs().flush());
         }
     });
 }

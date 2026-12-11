@@ -10,6 +10,7 @@ import type {
 	TabEntry,
 	TabsSnapshot,
 } from "../ipc/bindings";
+import { EMPTY_SYNC_STATE, FetchAllRemotes, SyncStateKey } from "../sync";
 import { OperationStateKey } from "./operation-gate";
 import {
 	CloseRepositoryTab,
@@ -90,6 +91,7 @@ describe("RepositoryShell Story", () => {
 				const storyMissing = yield* Story.make(RepositoryShellNoDeps, {});
 				storyMissing
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -104,6 +106,7 @@ describe("RepositoryShell Story", () => {
 				const storyReady = yield* Story.make(RepositoryShellNoDeps, {});
 				storyReady
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -132,6 +135,7 @@ describe("RepositoryShell Story", () => {
 				const story = yield* Story.make(RepositoryShellNoDeps, {});
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -216,6 +220,7 @@ describe("RepositoryShell Story", () => {
 					.shared(OperationStateKey, {
 						runningByRepository: { "repo-1": "fetch" },
 					})
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -316,6 +321,7 @@ describe("RepositoryShell Story", () => {
 				const story = yield* Story.make(RepositoryShellNoDeps, {});
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -427,6 +433,7 @@ describe("RepositoryShell Story", () => {
 				const story = yield* Story.make(RepositoryShellNoDeps, {});
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -555,6 +562,7 @@ describe("RepositoryShell Story", () => {
 				const story = yield* Story.make(RepositoryShellNoDeps, {});
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -651,6 +659,7 @@ describe("RepositoryShell Story", () => {
 				const story = yield* Story.make(RepositoryShellNoDeps, {});
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -841,6 +850,7 @@ describe("RepositoryShell Scene", () => {
 				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -874,6 +884,7 @@ describe("RepositoryShell Scene", () => {
 					.shared(OperationStateKey, {
 						runningByRepository: { "repo-1": "fetch" },
 					})
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1031,6 +1042,7 @@ describe("RepositoryShell Scene", () => {
 				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1083,6 +1095,7 @@ describe("RepositoryShell Scene", () => {
 				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1179,6 +1192,7 @@ describe("RepositoryShell Scene", () => {
 				const story = yield* Story.make(RepositoryShellNoDeps, {});
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1275,6 +1289,7 @@ describe("RepositoryShell Scene", () => {
 				const story = yield* Story.make(RepositoryShellNoDeps, {});
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1341,6 +1356,7 @@ describe("RepositoryShell Scene", () => {
 				const story = yield* Story.make(RepositoryShellNoDeps, {});
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1451,6 +1467,7 @@ describe("RepositoryShell Scene", () => {
 				const story = yield* Story.make(RepositoryShellNoDeps, {});
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1519,6 +1536,7 @@ describe("RepositoryShell Scene", () => {
 				};
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1592,6 +1610,7 @@ describe("RepositoryShell Scene", () => {
 				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1649,6 +1668,7 @@ describe("RepositoryShell Scene", () => {
 					.shared(OperationStateKey, {
 						runningByRepository: { "repo-1": "fetch" },
 					})
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1704,6 +1724,7 @@ describe("RepositoryShell Scene", () => {
 				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1781,6 +1802,7 @@ describe("RepositoryShell Scene", () => {
 				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1849,6 +1871,7 @@ describe("RepositoryShell Scene", () => {
 				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1911,6 +1934,7 @@ describe("RepositoryShell Scene", () => {
 				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1956,6 +1980,7 @@ describe("RepositoryShell Scene", () => {
 				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -2041,6 +2066,174 @@ describe("RepositoryShell Scene", () => {
 					.toHaveText(/The worktree folder "wt-gone-newer" no longer exists/u)
 					.expect(HtmlLocator.role("alert"))
 					.toHaveText(/paradev fallback reason/u);
+			}),
+	);
+
+	it.effect(
+		"triggers manual fetch from toolbar, disables Fetch during mutations (AC-038, AC-071), and stays enabled during background auto-fetch (AC-080)",
+		() =>
+			Effect.gen(function* () {
+				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: twoTabsSnapshot,
+						}),
+					);
+
+				const fetchBtn = HtmlLocator.role("button", { name: "Fetch" });
+				scene.expect(fetchBtn).toBeDisabled(false);
+
+				// Background auto-fetch keeps Fetch enabled (D20 / AC-080).
+				scene
+					.shared(SyncStateKey, {
+						byRepository: {
+							"repo-1": {
+								autoFetch: { state: "running" },
+								lastTrigger: "tabOpen",
+								statusRevision: 2,
+								triggerRevision: 1,
+							},
+						},
+					})
+					.expect(fetchBtn)
+					.toBeDisabled(false)
+					.click(fetchBtn)
+					.expectExact(FetchAllRemotes)
+					.expect(HtmlLocator.role("button", { name: "Fetching\u2026" }))
+					.toBeDisabled()
+					.resolve(FetchAllRemotes, { command: "git fetch --all --prune" })
+					.expectNone()
+					.expect(fetchBtn)
+					.toBeDisabled(false);
+
+				// Running a user commit disables Fetch (AC-071).
+				scene
+					.shared(OperationStateKey, {
+						runningByRepository: { "repo-1": "commit" },
+					})
+					.expect(fetchBtn)
+					.toBeDisabled()
+					.expect(HtmlLocator.role("status"))
+					.toHaveText(/Running commit/u);
+			}),
+	);
+
+	it.effect(
+		"shows git's message and equivalent terminal command on failed manual fetch without waiting for input (AC-046)",
+		() =>
+			Effect.gen(function* () {
+				const fetchError: CommandError = {
+					message: "fatal: Could not read from remote repository.",
+					output: "fatal: Could not read from remote repository.",
+					command: "git fetch --all --prune",
+					exitCode: 128,
+					failureClass: { kind: "Other" },
+				};
+				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: twoTabsSnapshot,
+						}),
+					)
+					.click(HtmlLocator.role("button", { name: "Fetch" }))
+					.expectExact(FetchAllRemotes)
+					.fail(FetchAllRemotes, fetchError)
+					.expectNone()
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/Fetch failed/u)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/Could not read from remote repository/u)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/Run in terminal: git fetch --all --prune/u)
+					.click(HtmlLocator.role("button", { name: "Retry" }))
+					.expectExact(FetchAllRemotes)
+					.expect(HtmlLocator.role("button", { name: "Fetching\u2026" }))
+					.toBeDisabled()
+					.resolve(FetchAllRemotes, { command: "git fetch --all --prune" })
+					.expectNone()
+					.expect(HtmlLocator.role("alert"))
+					.toBeAbsent();
+			}),
+	);
+
+	it.effect(
+		"shows non-blocking tab indicator on auto-fetch failure with no dialog and expandable details (AC-040)",
+		() =>
+			Effect.gen(function* () {
+				const autoError: CommandError = {
+					message: "ssh: Could not resolve hostname github.com",
+					output: "ssh: Could not resolve hostname github.com",
+					command: "git fetch --all --prune",
+					exitCode: 128,
+					failureClass: { kind: "Other" },
+				};
+				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, {
+						byRepository: {
+							"repo-1": {
+								autoFetch: { state: "failed", error: autoError },
+								lastTrigger: "autoFetch",
+								statusRevision: 3,
+								triggerRevision: 2,
+							},
+						},
+					})
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: twoTabsSnapshot,
+						}),
+					)
+					.expect(HtmlLocator.role("dialog"))
+					.toBeAbsent()
+					.expect(Locator.attr("data-auto-fetch-error", "true"))
+					.toHaveAttribute("title", /Could not resolve hostname github\.com/u)
+					.click(Locator.attr("data-auto-fetch-error", "true"))
+					.expectNone()
+					.expect(HtmlLocator.role("dialog"))
+					.toBeAbsent()
+					.expect(HtmlLocator.role("status"))
+					.toHaveText(/Automatic fetch failed for canopy/u)
+					.expect(HtmlLocator.role("status"))
+					.toHaveText(/Could not resolve hostname github\.com/u)
+					.click(HtmlLocator.role("button", { name: "Dismiss" }))
+					.expectNone()
+					.expect(HtmlLocator.role("status"))
+					.toBeAbsent();
 			}),
 	);
 });

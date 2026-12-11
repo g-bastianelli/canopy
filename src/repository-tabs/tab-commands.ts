@@ -1,8 +1,11 @@
-import { Effect, Schema } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import { Command } from "effect/ui";
 import type { CommandError } from "../ipc/bindings";
+import { FetchAllRemotes, SyncIpc } from "../sync";
+import { WorktreeIpc } from "../worktrees";
 import { RepositoryShellMessage } from "./repository-shell-model";
 import { RepositoryTabsIpc, type RepositoryTabsService } from "./tabs-ipc";
+import { OpenWorktree } from "./worktree-shell";
 
 function ipcCommandHandler<Args, A>(
 	run: (
@@ -124,3 +127,22 @@ export class SetActiveTab extends Command.Service<SetActiveTab>()(
 		),
 	);
 }
+
+export const repositoryShellLayer = Layer.mergeAll(
+	LoadEnvironment.layer,
+	RestoreTabs.layer,
+	PickRepositoryFolder.layer,
+	OpenRepositoryTab.layer,
+	CloseRepositoryTab.layer,
+	SetActiveTab.layer,
+	OpenWorktree.layer,
+	FetchAllRemotes.layer,
+).pipe(
+	Layer.provideMerge(
+		Layer.mergeAll(
+			RepositoryTabsIpc.layerTauri,
+			WorktreeIpc.layerTauri,
+			SyncIpc.layerTauri,
+		),
+	),
+);

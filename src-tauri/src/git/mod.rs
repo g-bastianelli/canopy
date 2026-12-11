@@ -6,6 +6,7 @@ pub mod conflicts;
 pub mod diff;
 pub mod discard;
 pub mod error;
+pub mod fetch;
 pub mod graph;
 pub mod history;
 pub(crate) mod patch;

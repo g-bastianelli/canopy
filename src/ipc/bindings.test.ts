@@ -5,6 +5,8 @@ import type {
 	AmendContext,
 	AmendUnavailableReason,
 	ApplyStashResult,
+	AutoFetchState,
+	AutoFetchStatusEvent,
 	BranchNameValidation,
 	CheckoutBranchResult,
 	CheckoutTarget,
@@ -26,6 +28,7 @@ import type {
 	DiscardUnstagedResult,
 	DropStashResult,
 	FailureClass,
+	FetchResult,
 	FileChangeStatus,
 	FileDiff,
 	GraphSnapshot,
@@ -38,6 +41,8 @@ import type {
 	ResolveConflictResult,
 	StashAndSwitchResult,
 	StashEntry,
+	SyncTrigger,
+	SyncTriggeredEvent,
 	WorkingCopyChangeType,
 	WorkingCopyFileDiff,
 	WorkingCopySide,
@@ -554,12 +559,27 @@ function isCommitResult(value: unknown): value is CommitResult {
 	);
 }
 
+function formatAutoFetchState(status: AutoFetchState): string {
+	switch (status.state) {
+		case "idle":
+			return "idle";
+		case "running":
+			return "running";
+		case "failed":
+			return `failed:${status.error.message}`;
+		default:
+			return assertNever(status);
+	}
+}
+
 describe("generated IPC bindings", () => {
 	it("exposes the repository event channel constants", () => {
 		expect(REPOSITORY_EVENTS).toEqual({
 			repositoryChanged: "canopy://repository-changed",
 			operationStarted: "canopy://operation-started",
 			operationFinished: "canopy://operation-finished",
+			autoFetchStatus: "canopy://auto-fetch-status",
+			syncTriggered: "canopy://sync-triggered",
 		});
 	});
 
@@ -1068,5 +1088,46 @@ describe("generated IPC bindings", () => {
 		expect(formatStashAndSwitchResult(failedAfterStash)).toBe(
 			`failed:feat/b:${stash.hash}`,
 		);
+	});
+
+	it("exposes sync and auto-fetch IPC contract types", () => {
+		const fetchResult: FetchResult = { command: "git fetch --all --prune" };
+		const autoIdle: AutoFetchState = { state: "idle" };
+		const autoRunning: AutoFetchState = { state: "running" };
+		const autoFailed: AutoFetchState = {
+			state: "failed",
+			error: {
+				message: "fatal: could not read from remote",
+				output: "fatal: could not read from remote",
+				command: "git fetch --all --prune",
+				exitCode: 128,
+				failureClass: { kind: "Other" },
+			},
+		};
+		const statusEvent: AutoFetchStatusEvent = {
+			repositoryId: "repo-1",
+			status: autoFailed,
+			revision: 3,
+		};
+		const triggers: ReadonlyArray<SyncTrigger> = [
+			"tabOpen",
+			"manualFetch",
+			"autoFetch",
+		];
+		const manualTrigger: SyncTrigger = "manualFetch";
+		const syncEvent: SyncTriggeredEvent = {
+			repositoryId: "repo-1",
+			trigger: manualTrigger,
+			revision: 4,
+		};
+
+		expect(fetchResult.command).toBe("git fetch --all --prune");
+		expect(triggers).toHaveLength(3);
+		expect(formatAutoFetchState(autoIdle)).toBe("idle");
+		expect(formatAutoFetchState(autoRunning)).toBe("running");
+		expect(formatAutoFetchState(statusEvent.status)).toContain(
+			"could not read",
+		);
+		expect(syncEvent.trigger).toBe("manualFetch");
 	});
 });

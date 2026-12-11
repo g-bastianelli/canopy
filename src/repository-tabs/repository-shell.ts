@@ -1,8 +1,13 @@
-import { Effect, Layer, Stream } from "effect";
+import { Effect, Stream } from "effect";
 import { Command, Component, Subscription } from "effect/ui";
 import { Html, HtmlCommand, HtmlSubscription } from "effect/ui/html";
-import { WorktreeIpc } from "../worktrees";
-import { OperationStateKey } from "./operation-gate";
+import {
+	clearRepositoryFetchError,
+	FetchAllRemotes,
+	setRepositoryFetchError,
+	SyncStateKey,
+} from "../sync";
+import { OperationStateKey, readOperationGate } from "./operation-gate";
 import {
 	applyCloseTabUpdate,
 	applyOpenTabUpdate,
@@ -16,16 +21,14 @@ import {
 	RepositoryShellMessage,
 	RepositoryShellModel,
 } from "./repository-shell-model";
-import {
-	openRepositoryButtonRef,
-	renderRepositoryShell,
-	tabButtonRef,
-} from "./repository-shell-view";
+import { renderRepositoryShell, tabButtonRef } from "./repository-shell-view";
+import { openRepositoryButtonRef } from "./repository-shell-workspace";
 import {
 	CloseRepositoryTab,
 	LoadEnvironment,
 	OpenRepositoryTab,
 	PickRepositoryFolder,
+	repositoryShellLayer,
 	RestoreTabs,
 	SetActiveTab,
 } from "./tab-commands";
@@ -72,7 +75,10 @@ export const RepositoryShellNoDeps = Html.component({
 	name: "RepositoryShell",
 	model: RepositoryShellModel,
 	message: RepositoryShellMessage,
-	reads: { operations: OperationStateKey },
+	reads: {
+		operations: OperationStateKey,
+		sync: SyncStateKey,
+	},
 }).make({
 	init: ($) => $.set(createInitialShellModel()).run(LoadEnvironment.make({})),
 	update: {
@@ -244,6 +250,74 @@ export const RepositoryShellNoDeps = Html.component({
 					: {}),
 			}),
 		ClickedDismissWorktreeNotice: ($) => $.evolve({ worktreeNotice: null }),
+		ClickedFetch: ($, { repositoryId }) => {
+			if (
+				readOperationGate($.reads.operations, repositoryId).busy ||
+				$.model.pendingFetchRepositoryIds.includes(repositoryId)
+			) {
+				return $.model;
+			}
+			return $.evolve({
+				fetchErrorsByRepository: clearRepositoryFetchError(
+					$.model.fetchErrorsByRepository,
+					repositoryId,
+				),
+				pendingFetchRepositoryIds: [
+					...$.model.pendingFetchRepositoryIds,
+					repositoryId,
+				],
+			}).run(
+				FetchAllRemotes.make({ repositoryId }).pipe(
+					Command.match({
+						onSuccess: () =>
+							RepositoryShellMessage.SucceededFetch({ repositoryId }),
+						onFailure: (error) =>
+							RepositoryShellMessage.FailedFetch({ repositoryId, error }),
+					}),
+				),
+			);
+		},
+		SucceededFetch: ($, { repositoryId }) =>
+			$.evolve({
+				fetchErrorsByRepository: clearRepositoryFetchError(
+					$.model.fetchErrorsByRepository,
+					repositoryId,
+				),
+				pendingFetchRepositoryIds: $.model.pendingFetchRepositoryIds.filter(
+					(id) => id !== repositoryId,
+				),
+				expandedAutoFetchErrorRepositoryId:
+					$.model.expandedAutoFetchErrorRepositoryId === repositoryId
+						? null
+						: $.model.expandedAutoFetchErrorRepositoryId,
+			}),
+		FailedFetch: ($, { repositoryId, error }) =>
+			$.evolve({
+				fetchErrorsByRepository: setRepositoryFetchError(
+					$.model.fetchErrorsByRepository,
+					repositoryId,
+					error,
+				),
+				pendingFetchRepositoryIds: $.model.pendingFetchRepositoryIds.filter(
+					(id) => id !== repositoryId,
+				),
+			}),
+		ClickedDismissFetchError: ($, { repositoryId }) =>
+			$.evolve({
+				fetchErrorsByRepository: clearRepositoryFetchError(
+					$.model.fetchErrorsByRepository,
+					repositoryId,
+				),
+			}),
+		ToggledAutoFetchError: ($, { repositoryId }) =>
+			$.evolve({
+				expandedAutoFetchErrorRepositoryId:
+					$.model.expandedAutoFetchErrorRepositoryId === repositoryId
+						? null
+						: repositoryId,
+			}),
+		ClickedDismissAutoFetchError: ($) =>
+			$.evolve({ expandedAutoFetchErrorRepositoryId: null }),
 		FocusedTabTrigger: ($, { tabId }) =>
 			$.evolve({ focusedTabId: tabId, pendingFocusHandoff: false }),
 		BlurredTabTrigger: ($, { tabId }) =>
@@ -273,23 +347,10 @@ export const RepositoryShellNoDeps = Html.component({
 				},
 			]),
 	],
-	view: (h, model) => renderRepositoryShell(h, model, h.reads.operations),
+	view: (h, model) =>
+		renderRepositoryShell(h, model, h.reads.operations, h.reads.sync),
 });
 
 export const RepositoryShell = RepositoryShellNoDeps.pipe(
-	Component.provide(
-		Layer.mergeAll(
-			LoadEnvironment.layer,
-			RestoreTabs.layer,
-			PickRepositoryFolder.layer,
-			OpenRepositoryTab.layer,
-			CloseRepositoryTab.layer,
-			SetActiveTab.layer,
-			OpenWorktree.layer,
-		).pipe(
-			Layer.provideMerge(
-				Layer.mergeAll(RepositoryTabsIpc.layerTauri, WorktreeIpc.layerTauri),
-			),
-		),
-	),
+	Component.provide(repositoryShellLayer),
 );
