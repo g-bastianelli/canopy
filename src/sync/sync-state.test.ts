@@ -31,9 +31,11 @@ describe("SyncStateProvider Story", () => {
 					autoFetch: { state: "idle" },
 					lastTrigger: null,
 					pullTarget: null,
+					pushTarget: null,
 					statusRevision: 0,
 					triggerRevision: 0,
 					pullTargetRevision: 0,
+					pushTargetRevision: 0,
 				});
 
 				story.expectNone().subscription(
@@ -50,9 +52,11 @@ describe("SyncStateProvider Story", () => {
 					autoFetch: { state: "idle" },
 					lastTrigger: "tabOpen",
 					pullTarget: null,
+					pushTarget: null,
 					statusRevision: 0,
 					triggerRevision: 1,
 					pullTargetRevision: 0,
+					pushTargetRevision: 0,
 				});
 
 				story.expectNone().subscription(
@@ -69,9 +73,11 @@ describe("SyncStateProvider Story", () => {
 					autoFetch: { state: "running" },
 					lastTrigger: "tabOpen",
 					pullTarget: null,
+					pushTarget: null,
 					statusRevision: 2,
 					triggerRevision: 1,
 					pullTargetRevision: 0,
+					pushTargetRevision: 0,
 				});
 
 				story.expectNone().subscription(
@@ -88,9 +94,11 @@ describe("SyncStateProvider Story", () => {
 					autoFetch: { state: "failed", error: sampleError },
 					lastTrigger: "tabOpen",
 					pullTarget: null,
+					pushTarget: null,
 					statusRevision: 3,
 					triggerRevision: 1,
 					pullTargetRevision: 0,
+					pushTargetRevision: 0,
 				});
 
 				// Stale hydrated event must not overwrite newer failure state.
@@ -158,9 +166,11 @@ describe("SyncStateProvider Story", () => {
 					autoFetch: { state: "running" },
 					lastTrigger: "tabOpen",
 					pullTarget: null,
+					pushTarget: null,
 					statusRevision: 5,
 					triggerRevision: 2,
 					pullTargetRevision: 0,
+					pushTargetRevision: 0,
 				});
 
 				// Newer trigger arriving before hydrated status must not suppress the status failure.
@@ -188,9 +198,11 @@ describe("SyncStateProvider Story", () => {
 					autoFetch: { state: "failed", error: sampleError },
 					lastTrigger: "autoFetch",
 					pullTarget: null,
+					pushTarget: null,
 					statusRevision: 8,
 					triggerRevision: 9,
 					pullTargetRevision: 0,
+					pushTargetRevision: 0,
 				});
 
 				// Pull targets update monotonically per repository.
@@ -224,6 +236,43 @@ describe("SyncStateProvider Story", () => {
 					kind: "available",
 					branch: "main",
 					upstream: "origin/main",
+				});
+
+				// Push targets update monotonically per repository.
+				story.expectNone().subscription(
+					"sync",
+					SyncStateMessage.ReceivedSyncEvent({
+						event: SyncEvent.PushTargetUpdated({
+							repositoryId: "repo-1",
+							target: {
+								kind: "singleRemote",
+								branch: "main",
+								branchIdentity: "6d61696e",
+								remote: "origin",
+								remoteIdentity: "6f726967696e",
+							},
+							revision: 3,
+						}),
+					}),
+				);
+				story.expectNone().subscription(
+					"sync",
+					SyncStateMessage.ReceivedSyncEvent({
+						event: SyncEvent.PushTargetUpdated({
+							repositoryId: "repo-1",
+							target: { kind: "noRemote" },
+							revision: 2,
+						}),
+					}),
+				);
+				expect(
+					readRepositorySyncState(story.model, "repo-1").pushTarget,
+				).toEqual({
+					kind: "singleRemote",
+					branch: "main",
+					branchIdentity: "6d61696e",
+					remote: "origin",
+					remoteIdentity: "6f726967696e",
 				});
 
 				// Closing repo-1 removes it from byRepository so downstream state evicts it.

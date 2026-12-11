@@ -6,7 +6,12 @@ import {
 	readOperationGate,
 	renderCommandErrorNotice,
 } from "../components";
-import type { PullStrategy, PullTarget, TabEntry } from "../ipc/bindings";
+import type {
+	PullStrategy,
+	PullTarget,
+	PushTarget,
+	TabEntry,
+} from "../ipc/bindings";
 import {
 	clearRepositorySyncMapEntry,
 	FetchAllRemotes,
@@ -28,9 +33,11 @@ import {
 	applyPullSuccess,
 	planStartFetch,
 	planStartPull,
+} from "./sync-shell";
+import {
 	renderActivePullStrategyDialog,
 	renderActiveSyncErrorBanner,
-} from "./sync-shell";
+} from "./sync-shell-views";
 
 type RepositoryShellUpdateCtx = Component.Update<
 	RepositoryShellModel,
@@ -45,7 +52,7 @@ type RepositoryShellUpdateCtx = Component.Update<
 	}
 >;
 
-function dispatchPull(
+export function dispatchPull(
 	$: RepositoryShellUpdateCtx,
 	repositoryId: string,
 	strategy: PullStrategy,
@@ -238,6 +245,7 @@ export function renderShellFeedbackBanners(
 	activeRepoId: string | null,
 	activeGate: OperationGate,
 	activePullTarget: PullTarget | null,
+	activePushTarget: PushTarget | null,
 ) {
 	const activeSyncError =
 		activeRepoId !== null
@@ -267,6 +275,7 @@ export function renderShellFeedbackBanners(
 					gate: activeGate,
 					pendingAction: activePendingSync,
 					pullTarget: activePullTarget,
+					pushTarget: activePushTarget,
 					onRetryFetch: RepositoryShellMessage.ClickedFetch({
 						repositoryId: activeRepoId,
 					}),
@@ -287,6 +296,16 @@ export function renderShellFeedbackBanners(
 							: RepositoryShellMessage.ClickedPull({
 									repositoryId: activeRepoId,
 									strategy: "default",
+								}),
+					onRetryPush: (mode) =>
+						mode.kind === "setUpstream"
+							? RepositoryShellMessage.ConfirmedPushRemote({
+									repositoryId: activeRepoId,
+									remoteIdentity: mode.remoteIdentity,
+									branchIdentity: mode.expectedBranchIdentity,
+								})
+							: RepositoryShellMessage.ClickedPush({
+									repositoryId: activeRepoId,
 								}),
 					onDismiss: RepositoryShellMessage.ClickedDismissSyncError({
 						repositoryId: activeRepoId,

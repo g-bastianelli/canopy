@@ -23,7 +23,9 @@ export type ExecutablesInfo = { git: string | null, gh: string | null, paradev: 
 
 export type DivergentPullInfo = { branch: string, branchIdentity: string, upstream: string, upstreamIdentity: string, ahead: number, behind: number, };
 
-export type FailureClass = { "kind": "IndexLocked", lockPath: string, } | { "kind": "CheckoutBlockedByLocalChanges" } | { "kind": "DivergentPullWithoutStrategy" } & DivergentPullInfo | { "kind": "Other" };
+export type PushRejectedInfo = { branch: string, branchIdentity: string, remote: string, remoteIdentity: string, upstream: string, dstRefIdentity: string, expectedRemoteOid: string, ahead: number, behind: number, canPull: boolean, canForceWithLease: boolean, setUpstream: boolean, };
+
+export type FailureClass = { "kind": "IndexLocked", lockPath: string, } | { "kind": "CheckoutBlockedByLocalChanges" } | { "kind": "DivergentPullWithoutStrategy" } & DivergentPullInfo | { "kind": "PushRejected" } & PushRejectedInfo | { "kind": "Other" };
 
 export type CommandError = { message: string, output: string, command: string | null, exitCode: number | null, failureClass: FailureClass, };
 
@@ -162,6 +164,16 @@ export type PullTarget = { "kind": "available", branch: string, upstream: string
 export type RepositoryPullTarget = { repositoryId: RepositoryId, target: PullTarget, };
 
 export type PullResult = { branch: string, upstream: string, command: string, strategy: PullStrategy, stoppedWithConflicts: boolean, operation: RepositoryOperation, };
+
+export type PushRemoteOption = { name: string, identity: string, };
+
+export type PushTarget = { "kind": "upstream", branch: string, branchIdentity: string, remote: string, upstream: string, upstreamIdentity: string, } | { "kind": "singleRemote", branch: string, branchIdentity: string, remote: string, remoteIdentity: string, } | { "kind": "multipleRemotes", branch: string, branchIdentity: string, remotes: Array<PushRemoteOption>, defaultRemoteIdentity: string, } | { "kind": "noRemote" } | { "kind": "detached" } | { "kind": "unborn", branch: string, } | { "kind": "unavailable", error: CommandError, };
+
+export type RepositoryPushTarget = { repositoryId: RepositoryId, target: PushTarget, };
+
+export type PushMode = { "kind": "default" } | { "kind": "setUpstream", remoteIdentity: string, expectedBranchIdentity: string, } | { "kind": "forceWithLease", expectedBranchIdentity: string, remoteIdentity: string, dstRefIdentity: string, expectedRemoteOid: string, setUpstream: boolean, };
+
+export type PushResult = { branch: string, remote: string, upstream: string, command: string, setUpstream: boolean, forcedWithLease: boolean, };
 
 export type AutoFetchState = { "state": "idle" } | { "state": "running" } | { "state": "failed", error: CommandError, };
 

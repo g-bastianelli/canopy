@@ -20,6 +20,24 @@ pub struct DivergentPullInfo {
     pub behind: u32,
 }
 
+/// Details of a rejected branch update push after fetching the remote (D8, AC-045, AC-084).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PushRejectedInfo {
+    pub branch: String,
+    pub branch_identity: String,
+    pub remote: String,
+    pub remote_identity: String,
+    pub upstream: String,
+    pub dst_ref_identity: String,
+    pub expected_remote_oid: String,
+    pub ahead: u32,
+    pub behind: u32,
+    pub can_pull: bool,
+    pub can_force_with_lease: bool,
+    pub set_upstream: bool,
+}
+
 /// Machine-detectable failure classification returned to the UI without
 /// parsing localized git error messages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -31,6 +49,7 @@ pub enum FailureClass {
     },
     CheckoutBlockedByLocalChanges,
     DivergentPullWithoutStrategy(#[ts(inline)] Box<DivergentPullInfo>),
+    PushRejected(#[ts(inline)] Box<PushRejectedInfo>),
     Other,
 }
 
@@ -69,6 +88,12 @@ impl CommandError {
                 format!(
                     "Branch `{}` and upstream `{}` have diverged ({} local, {} upstream) and no pull strategy is configured.",
                     info.branch, info.upstream, info.ahead, info.behind
+                )
+            }
+            FailureClass::PushRejected(info) => {
+                format!(
+                    "Push of `{}` to `{}` (`{}`) was rejected ({} local, {} remote).",
+                    info.branch, info.remote, info.upstream, info.ahead, info.behind
                 )
             }
             FailureClass::Other => {
@@ -190,6 +215,22 @@ impl CommandError {
                 },
             )),
         }
+    }
+
+    pub(crate) fn push_rejected(
+        info: PushRejectedInfo,
+        command: String,
+        exit_code: Option<i32>,
+        stdout: &[u8],
+        stderr: &[u8],
+    ) -> Self {
+        Self::from_git_failure(
+            command,
+            exit_code,
+            stdout,
+            stderr,
+            FailureClass::PushRejected(Box::new(info)),
+        )
     }
 
     pub(crate) fn internal(message: impl Into<String>) -> Self {
@@ -404,6 +445,55 @@ mod tests {
                     "upstreamIdentity": "6f726967696e:726566732f68656164732f6d61696e",
                     "ahead": 2,
                     "behind": 3,
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn serializes_push_rejected_failure_class() {
+        let error = CommandError::push_rejected(
+            PushRejectedInfo {
+                branch: "main".to_owned(),
+                branch_identity: "6d61696e".to_owned(),
+                remote: "origin".to_owned(),
+                remote_identity: "6f726967696e".to_owned(),
+                upstream: "origin/main".to_owned(),
+                dst_ref_identity: "726566732f68656164732f6d61696e".to_owned(),
+                expected_remote_oid: "1111111111111111111111111111111111111111".to_owned(),
+                ahead: 1,
+                behind: 2,
+                can_pull: true,
+                can_force_with_lease: true,
+                set_upstream: false,
+            },
+            "git push -- origin refs/heads/main:refs/heads/main".to_owned(),
+            Some(1),
+            b"!\trefs/heads/main:refs/heads/main\t[rejected] (non-fast-forward)\n",
+            b"",
+        );
+        let value = serde_json::to_value(&error).expect("serialize CommandError");
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "message": "Push of `main` to `origin` (`origin/main`) was rejected (1 local, 2 remote).",
+                "output": "!\trefs/heads/main:refs/heads/main\t[rejected] (non-fast-forward)",
+                "command": "git push -- origin refs/heads/main:refs/heads/main",
+                "exitCode": 1,
+                "failureClass": {
+                    "kind": "PushRejected",
+                    "branch": "main",
+                    "branchIdentity": "6d61696e",
+                    "remote": "origin",
+                    "remoteIdentity": "6f726967696e",
+                    "upstream": "origin/main",
+                    "dstRefIdentity": "726566732f68656164732f6d61696e",
+                    "expectedRemoteOid": "1111111111111111111111111111111111111111",
+                    "ahead": 1,
+                    "behind": 2,
+                    "canPull": true,
+                    "canForceWithLease": true,
+                    "setUpstream": false,
                 }
             })
         );

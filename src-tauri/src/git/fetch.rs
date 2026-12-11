@@ -90,7 +90,7 @@ fn validate_fetch_refspec_bytes(remote: &[u8], spec: &[u8]) -> Result<(), Comman
     )))
 }
 
-fn parse_remotes_list(stdout: &[u8]) -> Result<Vec<Vec<u8>>, CommandError> {
+pub(crate) fn parse_remotes_list(stdout: &[u8]) -> Result<Vec<Vec<u8>>, CommandError> {
     let mut remotes = Vec::new();
     for line in stdout.split(|&byte| byte == b'\n') {
         if line.is_empty() {

@@ -83,6 +83,8 @@ describe("PullRequestStateProvider Story", () => {
 							statusRevision: 0,
 							triggerRevision: 1,
 							pullTargetRevision: 0,
+							pushTarget: null,
+							pushTargetRevision: 0,
 						},
 					},
 				};
@@ -115,6 +117,8 @@ describe("PullRequestStateProvider Story", () => {
 								statusRevision: 2,
 								triggerRevision: 1,
 								pullTargetRevision: 0,
+								pushTarget: null,
+								pushTargetRevision: 0,
 							},
 						},
 					})
@@ -131,6 +135,8 @@ describe("PullRequestStateProvider Story", () => {
 								statusRevision: 3,
 								triggerRevision: 4,
 								pullTargetRevision: 0,
+								pushTarget: null,
+								pushTargetRevision: 0,
 							},
 						},
 					})
@@ -169,6 +175,8 @@ describe("PullRequestStateProvider Story", () => {
 								statusRevision: 5,
 								triggerRevision: 6,
 								pullTargetRevision: 0,
+								pushTarget: null,
+								pushTargetRevision: 0,
 							},
 						},
 					})
@@ -202,6 +210,8 @@ describe("PullRequestStateProvider Story", () => {
 								statusRevision: 7,
 								triggerRevision: 7,
 								pullTargetRevision: 0,
+								pushTarget: null,
+								pushTargetRevision: 0,
 							},
 						},
 					})
@@ -241,9 +251,11 @@ describe("PullRequestStateProvider Story", () => {
 								autoFetch: { state: "idle" },
 								lastTrigger: "tabOpen",
 								pullTarget: null,
+								pushTarget: null,
 								statusRevision: 0,
 								triggerRevision: 1,
 								pullTargetRevision: 0,
+								pushTargetRevision: 0,
 							},
 						},
 					})
@@ -431,6 +443,24 @@ describe("PullRequestStateProvider Story", () => {
 							kind: "available",
 							branch: "main",
 							upstream: "origin/main",
+						}),
+					pushCurrentBranch: () =>
+						Effect.succeed({
+							branch: "main",
+							remote: "origin",
+							upstream: "origin/main",
+							command: "git push -- origin refs/heads/main:refs/heads/main",
+							setUpstream: false,
+							forcedWithLease: false,
+						}),
+					getPushTarget: () =>
+						Effect.succeed({
+							kind: "upstream",
+							branch: "main",
+							branchIdentity: "6d61696e",
+							remote: "origin",
+							upstream: "origin/main",
+							upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
 						}),
 					syncEvents: syncStream,
 				});

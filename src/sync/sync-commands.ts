@@ -1,12 +1,14 @@
 import { Effect, Schema } from "effect";
 import { Command } from "effect/ui";
-import type { PullStrategy } from "../ipc/bindings";
+import type { PullStrategy, PushMode } from "../ipc/bindings";
 import { SyncIpc } from "./sync-ipc";
 import {
 	CommandErrorSchema,
 	FetchResultSchema,
 	PullResultSchema,
 	PullStrategySchema,
+	PushModeSchema,
+	PushResultSchema,
 } from "./sync-ipc-schemas";
 
 export class FetchAllRemotes extends Command.Service<FetchAllRemotes>()(
@@ -54,6 +56,28 @@ export class PullCurrentBranch extends Command.Service<PullCurrentBranch>()(
 					args.expectedBranchIdentity,
 					args.expectedUpstreamIdentity,
 				);
+		}),
+	);
+}
+
+export class PushCurrentBranch extends Command.Service<PushCurrentBranch>()(
+	"sync/PushCurrentBranch",
+	{
+		args: {
+			repositoryId: Schema.String,
+			mode: PushModeSchema,
+		},
+		success: PushResultSchema,
+		error: CommandErrorSchema,
+	},
+) {
+	static readonly layer = this.toLayer(
+		Effect.gen(function* () {
+			const ipc = yield* SyncIpc;
+			return (args: {
+				readonly repositoryId: string;
+				readonly mode: PushMode;
+			}) => ipc.pushCurrentBranch(args.repositoryId, args.mode);
 		}),
 	);
 }

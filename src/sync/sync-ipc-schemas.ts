@@ -7,9 +7,14 @@ import type {
 	PullResult,
 	PullStrategy,
 	PullTarget,
+	PushMode,
+	PushRemoteOption,
+	PushResult,
+	PushTarget,
 	RepositoryClosedEvent,
 	RepositoryOperation,
 	RepositoryPullTarget,
+	RepositoryPushTarget,
 	SyncTrigger,
 	SyncTriggeredEvent,
 } from "../ipc/bindings";
@@ -99,6 +104,134 @@ function isPullResult(value: unknown): value is PullResult {
 
 export const PullResultSchema = Schema.declare<PullResult>(isPullResult);
 
+function isPushRemoteOption(value: unknown): value is PushRemoteOption {
+	return (
+		isRecord(value) &&
+		typeof value["name"] === "string" &&
+		typeof value["identity"] === "string"
+	);
+}
+
+export const PushRemoteOptionSchema =
+	Schema.declare<PushRemoteOption>(isPushRemoteOption);
+
+function hasStringFields(
+	value: Record<string, unknown>,
+	fields: ReadonlyArray<string>,
+): boolean {
+	return fields.every((field) => typeof value[field] === "string");
+}
+
+function isMultipleRemotesTarget(value: Record<string, unknown>): boolean {
+	return (
+		hasStringFields(value, [
+			"branch",
+			"branchIdentity",
+			"defaultRemoteIdentity",
+		]) &&
+		Array.isArray(value["remotes"]) &&
+		value["remotes"].every(isPushRemoteOption)
+	);
+}
+
+export function isPushTarget(value: unknown): value is PushTarget {
+	if (!isRecord(value) || typeof value["kind"] !== "string") {
+		return false;
+	}
+	switch (value["kind"]) {
+		case "upstream": {
+			return hasStringFields(value, [
+				"branch",
+				"branchIdentity",
+				"remote",
+				"upstream",
+				"upstreamIdentity",
+			]);
+		}
+		case "singleRemote": {
+			return hasStringFields(value, [
+				"branch",
+				"branchIdentity",
+				"remote",
+				"remoteIdentity",
+			]);
+		}
+		case "multipleRemotes": {
+			return isMultipleRemotesTarget(value);
+		}
+		case "noRemote":
+		case "detached": {
+			return true;
+		}
+		case "unborn": {
+			return typeof value["branch"] === "string";
+		}
+		case "unavailable": {
+			return isCommandError(value["error"]);
+		}
+		default: {
+			return false;
+		}
+	}
+}
+
+export const PushTargetSchema = Schema.declare<PushTarget>(isPushTarget);
+
+export function isRepositoryPushTarget(
+	value: unknown,
+): value is RepositoryPushTarget {
+	return (
+		isRecord(value) &&
+		typeof value["repositoryId"] === "string" &&
+		isPushTarget(value["target"])
+	);
+}
+
+function isPushMode(value: unknown): value is PushMode {
+	if (!isRecord(value) || typeof value["kind"] !== "string") {
+		return false;
+	}
+	switch (value["kind"]) {
+		case "default": {
+			return true;
+		}
+		case "setUpstream": {
+			return (
+				typeof value["remoteIdentity"] === "string" &&
+				typeof value["expectedBranchIdentity"] === "string"
+			);
+		}
+		case "forceWithLease": {
+			return (
+				typeof value["expectedBranchIdentity"] === "string" &&
+				typeof value["remoteIdentity"] === "string" &&
+				typeof value["dstRefIdentity"] === "string" &&
+				typeof value["expectedRemoteOid"] === "string" &&
+				typeof value["setUpstream"] === "boolean"
+			);
+		}
+		default: {
+			return false;
+		}
+	}
+}
+
+export const PushModeSchema = Schema.declare<PushMode>(isPushMode);
+
+function isPushResult(value: unknown): value is PushResult {
+	return (
+		isRecord(value) &&
+		typeof value["branch"] === "string" &&
+		typeof value["remote"] === "string" &&
+		typeof value["upstream"] === "string" &&
+		typeof value["command"] === "string" &&
+		typeof value["setUpstream"] === "boolean" &&
+		typeof value["forcedWithLease"] === "boolean"
+	);
+}
+
+export const PushResultSchema = Schema.declare<PushResult>(isPushResult);
+
 export function extractRepositoryIdEvent(value: unknown): string | null {
 	return isRecord(value) && typeof value["repositoryId"] === "string"
 		? value["repositoryId"]
@@ -178,6 +311,11 @@ export const SyncEvent = UiSchema.TaggedEnum({
 	PullTargetUpdated: {
 		repositoryId: Schema.String,
 		target: PullTargetSchema,
+		revision: Schema.Finite,
+	},
+	PushTargetUpdated: {
+		repositoryId: Schema.String,
+		target: PushTargetSchema,
 		revision: Schema.Finite,
 	},
 	RepositoryClosed: {

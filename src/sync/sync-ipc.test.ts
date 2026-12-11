@@ -4,6 +4,8 @@ import {
 	type CommandError,
 	type PullResult,
 	type PullTarget,
+	type PushResult,
+	type PushTarget,
 	REPOSITORY_EVENTS,
 	type SyncTriggeredEvent,
 } from "../ipc/bindings";
@@ -151,6 +153,7 @@ describe("SyncIpc", () => {
 					revision: 1,
 				};
 				let getPullTargetCalls = 0;
+				let getPushTargetCalls = 0;
 
 				const service = makeSyncService({
 					invoke: (command, args) => {
@@ -178,6 +181,22 @@ describe("SyncIpc", () => {
 								},
 							]);
 						}
+						if (command === "get_push_targets") {
+							return Promise.resolve([
+								{
+									repositoryId: "repo-1",
+									target: {
+										kind: "upstream",
+										branch: "main",
+										branchIdentity: "6d61696e",
+										remote: "origin",
+										upstream: "origin/main",
+										upstreamIdentity:
+											"6f726967696e:726566732f68656164732f6d61696e",
+									},
+								},
+							]);
+						}
 						if (
 							command === "get_pull_target" &&
 							args?.["repositoryId"] === "repo-1"
@@ -186,6 +205,19 @@ describe("SyncIpc", () => {
 							return Promise.resolve({
 								kind: "noUpstream",
 								branch: "feat/local",
+							});
+						}
+						if (
+							command === "get_push_target" &&
+							args?.["repositoryId"] === "repo-1"
+						) {
+							getPushTargetCalls += 1;
+							return Promise.resolve({
+								kind: "singleRemote",
+								branch: "feat/local",
+								branchIdentity: "666561742f6c6f63616c",
+								remote: "origin",
+								remoteIdentity: "6f726967696e",
 							});
 						}
 						return Promise.resolve([]);
@@ -199,7 +231,7 @@ describe("SyncIpc", () => {
 				});
 
 				const fiber = yield* service.syncEvents.pipe(
-					Stream.take(7),
+					Stream.take(9),
 					Stream.runCollect,
 					Effect.forkChild,
 				);
@@ -227,6 +259,7 @@ describe("SyncIpc", () => {
 
 				const collected = yield* Fiber.join(fiber);
 				expect(getPullTargetCalls).toBe(1);
+				expect(getPushTargetCalls).toBe(1);
 				expect(collected).toEqual([
 					SyncEvent.AutoFetchStatus({
 						repositoryId: "repo-1",
@@ -247,6 +280,18 @@ describe("SyncIpc", () => {
 						},
 						revision: 1,
 					}),
+					SyncEvent.PushTargetUpdated({
+						repositoryId: "repo-1",
+						target: {
+							kind: "upstream",
+							branch: "main",
+							branchIdentity: "6d61696e",
+							remote: "origin",
+							upstream: "origin/main",
+							upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
+						},
+						revision: 1,
+					}),
 					SyncEvent.AutoFetchStatus({
 						repositoryId: "repo-1",
 						status: { state: "idle" },
@@ -260,6 +305,17 @@ describe("SyncIpc", () => {
 					SyncEvent.PullTargetUpdated({
 						repositoryId: "repo-1",
 						target: { kind: "noUpstream", branch: "feat/local" },
+						revision: 2,
+					}),
+					SyncEvent.PushTargetUpdated({
+						repositoryId: "repo-1",
+						target: {
+							kind: "singleRemote",
+							branch: "feat/local",
+							branchIdentity: "666561742f6c6f63616c",
+							remote: "origin",
+							remoteIdentity: "6f726967696e",
+						},
 						revision: 2,
 					}),
 					SyncEvent.RepositoryClosed({
@@ -288,6 +344,9 @@ describe("SyncIpc", () => {
 						if (command === "get_pull_target") {
 							return Promise.reject(targetError);
 						}
+						if (command === "get_push_target") {
+							return Promise.reject(targetError);
+						}
 						return Promise.resolve([]);
 					},
 					listen: (event, handler) => {
@@ -297,7 +356,7 @@ describe("SyncIpc", () => {
 				});
 
 				const fiber = yield* service.syncEvents.pipe(
-					Stream.take(1),
+					Stream.take(2),
 					Stream.runCollect,
 					Effect.forkChild,
 				);
@@ -316,7 +375,97 @@ describe("SyncIpc", () => {
 						target: { kind: "unavailable", error: targetError },
 						revision: 1,
 					}),
+					SyncEvent.PushTargetUpdated({
+						repositoryId: "repo-1",
+						target: { kind: "unavailable", error: targetError },
+						revision: 1,
+					}),
 				]);
+			}),
+	);
+
+	it.effect(
+		"invokes push_current_branch and get_push_target and preserves PushRejected",
+		() =>
+			Effect.gen(function* () {
+				const pushTarget: PushTarget = {
+					kind: "multipleRemotes",
+					branch: "feat/push",
+					branchIdentity: "666561742f70757368",
+					remotes: [
+						{ name: "origin", identity: "6f726967696e" },
+						{ name: "fork", identity: "666f726b" },
+					],
+					defaultRemoteIdentity: "6f726967696e",
+				};
+				const pushResult: PushResult = {
+					branch: "feat/push",
+					remote: "origin",
+					upstream: "origin/feat/push",
+					command:
+						"git push --set-upstream -- origin refs/heads/feat/push:refs/heads/feat/push",
+					setUpstream: true,
+					forcedWithLease: false,
+				};
+				const rejectedError: CommandError = {
+					message:
+						"Push of `main` to `origin` (`origin/main`) was rejected (1 local, 2 remote).",
+					output:
+						"!\trefs/heads/main:refs/heads/main\t[rejected] (non-fast-forward)",
+					command: "git push -- origin refs/heads/main:refs/heads/main",
+					exitCode: 1,
+					failureClass: {
+						kind: "PushRejected",
+						branch: "main",
+						branchIdentity: "6d61696e",
+						remote: "origin",
+						remoteIdentity: "6f726967696e",
+						upstream: "origin/main",
+						dstRefIdentity: "726566732f68656164732f6d61696e",
+						expectedRemoteOid: "1111111111111111111111111111111111111111",
+						ahead: 1,
+						behind: 2,
+						canPull: true,
+						canForceWithLease: true,
+						setUpstream: false,
+					},
+				};
+
+				const service = makeSyncService({
+					invoke: (command, args) => {
+						if (command === "get_push_target") {
+							return Promise.resolve(pushTarget);
+						}
+						if (command === "push_current_branch") {
+							const mode = args?.["mode"];
+							if (
+								typeof mode === "object" &&
+								mode !== null &&
+								"kind" in mode &&
+								mode.kind === "default"
+							) {
+								return Promise.reject(rejectedError);
+							}
+							return Promise.resolve(pushResult);
+						}
+						return Promise.resolve([]);
+					},
+					listen: () => Promise.resolve(() => {}),
+				});
+
+				expect(yield* service.getPushTarget("repo-1")).toEqual(pushTarget);
+				expect(
+					yield* service
+						.pushCurrentBranch("repo-1", { kind: "default" })
+						.pipe(Effect.flip),
+				).toEqual(rejectedError);
+				expect(
+					yield* service.pushCurrentBranch("repo-1", {
+						kind: "setUpstream",
+						remoteIdentity: "6f726967696e",
+						expectedBranchIdentity: "666561742f70757368",
+					}),
+				).toEqual(pushResult);
 			}),
 	);
 });

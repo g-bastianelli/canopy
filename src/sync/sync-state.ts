@@ -4,6 +4,7 @@ import { Html } from "effect/ui/html";
 import type {
 	AutoFetchState,
 	PullTarget,
+	PushTarget,
 	RepositoryId,
 	SyncTrigger,
 } from "../ipc/bindings";
@@ -11,6 +12,7 @@ import { SyncIpc } from "./sync-ipc";
 import {
 	AutoFetchStateSchema,
 	PullTargetSchema,
+	PushTargetSchema,
 	SyncEvent,
 	SyncTriggerSchema,
 } from "./sync-ipc-schemas";
@@ -19,9 +21,11 @@ const RepositorySyncEntrySchema = Schema.Struct({
 	autoFetch: AutoFetchStateSchema,
 	lastTrigger: Schema.NullOr(SyncTriggerSchema),
 	pullTarget: Schema.NullOr(PullTargetSchema),
+	pushTarget: Schema.NullOr(PushTargetSchema),
 	statusRevision: Schema.Finite,
 	triggerRevision: Schema.Finite,
 	pullTargetRevision: Schema.Finite,
+	pushTargetRevision: Schema.Finite,
 });
 type RepositorySyncEntry = typeof RepositorySyncEntrySchema.Type;
 
@@ -38,9 +42,11 @@ const DEFAULT_REPOSITORY_SYNC_STATE: RepositorySyncEntry = {
 	autoFetch: { state: "idle" },
 	lastTrigger: null,
 	pullTarget: null,
+	pushTarget: null,
 	statusRevision: 0,
 	triggerRevision: 0,
 	pullTargetRevision: 0,
+	pushTargetRevision: 0,
 };
 
 /**
@@ -173,6 +179,26 @@ function applyPullTargetEvent(
 	};
 }
 
+function applyPushTargetEvent(
+	byRepository: Readonly<Record<string, RepositorySyncEntry>>,
+	repositoryId: RepositoryId,
+	target: PushTarget,
+	revision: number,
+): Record<string, RepositorySyncEntry> {
+	const existing = byRepository[repositoryId] ?? DEFAULT_REPOSITORY_SYNC_STATE;
+	if (revision <= existing.pushTargetRevision) {
+		return { ...byRepository };
+	}
+	return {
+		...byRepository,
+		[repositoryId]: {
+			...existing,
+			pushTarget: target,
+			pushTargetRevision: revision,
+		},
+	};
+}
+
 function removeRepositoryEntry(
 	byRepository: Readonly<Record<string, RepositorySyncEntry>>,
 	repositoryId: RepositoryId,
@@ -236,6 +262,17 @@ export const SyncStateProvider = Html.component({
 						? $.model
 						: $.evolve({
 								byRepository: applyPullTargetEvent(
+									$.model.byRepository,
+									repositoryId,
+									target,
+									revision,
+								),
+							}),
+				PushTargetUpdated: ({ repositoryId, target, revision }) =>
+					$.model.closedRepositoryIds.includes(repositoryId)
+						? $.model
+						: $.evolve({
+								byRepository: applyPushTargetEvent(
 									$.model.byRepository,
 									repositoryId,
 									target,

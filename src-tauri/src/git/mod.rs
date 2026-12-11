@@ -11,6 +11,7 @@ pub mod graph;
 pub mod history;
 pub(crate) mod patch;
 pub mod pull;
+pub mod push;
 pub mod refs;
 pub mod remote_branches;
 pub mod runner;

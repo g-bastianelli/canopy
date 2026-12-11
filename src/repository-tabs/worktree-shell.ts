@@ -8,10 +8,10 @@ import {
 	WorktreeIpc,
 } from "../worktrees";
 import {
-	applyOpenTabUpdate,
 	RepositoryShellMessage,
 	type RepositoryShellModel,
 } from "./repository-shell-model";
+import { applyOpenTabUpdate } from "./tab-snapshot-updates";
 
 export class OpenWorktree extends Command.Service<OpenWorktree>()(
 	"repository-tabs/OpenWorktree",
