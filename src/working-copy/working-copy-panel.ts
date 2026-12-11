@@ -84,6 +84,7 @@ export const WorkingCopyPanelNoDeps = Html.component({
 	name: "WorkingCopyPanel",
 	props: Schema.Struct({
 		repositoryId: Schema.String,
+		headCommitHash: Schema.NullOr(Schema.String),
 		status: WorkingCopyStatusSchema,
 		selectedEntryKey: Schema.NullOr(Schema.String),
 	}),
@@ -286,10 +287,15 @@ export const WorkingCopyPanelNoDeps = Html.component({
 				discardError: error,
 			}),
 		DismissedDiscardError: ($) => $.evolve({ discardError: null }),
+		CommittedChanges: ($, { hash, amended }) =>
+			$.emit(WorkingCopyPanelEvents.Committed({ hash, amended })),
+		RequestedReload: ($) => $.emit(WorkingCopyPanelEvents.RequestedReload()),
 	},
 	view: (h, model) =>
 		renderWorkingCopyPanel(
 			h,
+			h.props.repositoryId,
+			h.props.headCommitHash,
 			h.props.status,
 			h.props.selectedEntryKey,
 			model,

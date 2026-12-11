@@ -52,6 +52,8 @@ export const WorkingCopyPanelMessage = UiSchema.TaggedEnum({
 	SucceededDiscard: { result: DiscardUnstagedResultSchema },
 	FailedDiscard: { error: CommandErrorSchema },
 	DismissedDiscardError: {},
+	CommittedChanges: { hash: Schema.String, amended: Schema.Boolean },
+	RequestedReload: {},
 });
 export type WorkingCopyPanelMessage = typeof WorkingCopyPanelMessage.Type;
 
@@ -59,5 +61,7 @@ export const WorkingCopyPanelEvents = UiSchema.TaggedEnum({
 	SelectedEntry: { entryKey: Schema.String },
 	RequestedClose: {},
 	DialogOpenChanged: { open: Schema.Boolean },
+	Committed: { hash: Schema.String, amended: Schema.Boolean },
+	RequestedReload: {},
 });
 export type WorkingCopyPanelEvents = typeof WorkingCopyPanelEvents.Type;

@@ -2744,8 +2744,36 @@ describe("GraphView HtmlScene", () => {
 					'"key":"repo-wc:working-copy"',
 				);
 				expect(JSON.stringify(scene.view)).toContain('"changedFileCount":3');
+				expect(JSON.stringify(scene.view)).toContain(
+					`"headCommitHash":"${commits[0]!.hash}"`,
+				);
 
 				scene
+					.childEmit(
+						WorkingCopyPanel,
+						"repo-wc:working-copy",
+						WorkingCopyPanelEvents.Committed({
+							hash: commits[0]!.hash,
+							amended: false,
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-wc",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							workingCopy: dirtyStatus,
+							workingCopyError: null,
+							generation: 2,
+						}),
+					)
 					.childEmit(
 						WorkingCopyPanel,
 						"repo-wc:working-copy",

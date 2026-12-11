@@ -100,6 +100,8 @@ pub fn run() {
             commands::branches::create_branch,
             commands::branches::inspect_local_branch_delete,
             commands::branches::delete_local_branch,
+            commands::commit::get_amend_context,
+            commands::commit::create_commit,
         ]);
 
     let builder = if updater::is_plugin_configured(context.config().plugins.0.get("updater")) {

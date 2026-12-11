@@ -1,4 +1,4 @@
-import { describe, it } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { HtmlCommand } from "effect/ui/html";
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
@@ -9,6 +9,8 @@ import type {
 	WorkingCopyEntry,
 	WorkingCopyStatus,
 } from "../ipc/bindings";
+import { CommitForm } from "./commit-form";
+import { CommitFormEvents } from "./commit-form-model";
 import { workingCopyEntryKey } from "./working-copy-node";
 import {
 	DiscardUnstagedChanges,
@@ -59,6 +61,7 @@ describe("WorkingCopyPanel Scene", () => {
 
 				const scene = yield* HtmlScene.make(WorkingCopyPanelNoDeps, {
 					repositoryId: "repo-1",
+					headCommitHash: "1111111111111111111111111111111111111111",
 					status,
 					selectedEntryKey: null,
 				});
@@ -116,6 +119,7 @@ describe("WorkingCopyPanel Scene", () => {
 
 				const scene = yield* HtmlScene.make(WorkingCopyPanelNoDeps, {
 					repositoryId: "repo-1",
+					headCommitHash: "1111111111111111111111111111111111111111",
 					status: initialStatus,
 					selectedEntryKey: null,
 				});
@@ -128,6 +132,7 @@ describe("WorkingCopyPanel Scene", () => {
 					.emitted(WorkingCopyPanelEvents.SelectedEntry({ entryKey: keyA }))
 					.props({
 						repositoryId: "repo-1",
+						headCommitHash: "1111111111111111111111111111111111111111",
 						status: initialStatus,
 						selectedEntryKey: keyA,
 					})
@@ -135,6 +140,7 @@ describe("WorkingCopyPanel Scene", () => {
 					.toHaveAttribute("aria-pressed", "true")
 					.props({
 						repositoryId: "repo-1",
+						headCommitHash: "1111111111111111111111111111111111111111",
 						status: initialStatus,
 						selectedEntryKey: null,
 					})
@@ -158,6 +164,7 @@ describe("WorkingCopyPanel Scene", () => {
 
 				const scene = yield* HtmlScene.make(WorkingCopyPanelNoDeps, {
 					repositoryId: "repo-1",
+					headCommitHash: "1111111111111111111111111111111111111111",
 					status: {
 						entries,
 						changedFileCount: total,
@@ -216,6 +223,7 @@ describe("WorkingCopyPanel Scene", () => {
 
 				const scene = yield* HtmlScene.make(WorkingCopyPanelNoDeps, {
 					repositoryId: "repo-1",
+					headCommitHash: "1111111111111111111111111111111111111111",
 					status: {
 						entries,
 						changedFileCount: total,
@@ -237,6 +245,7 @@ describe("WorkingCopyPanel Scene", () => {
 			Effect.gen(function* () {
 				const scene = yield* HtmlScene.make(WorkingCopyPanelNoDeps, {
 					repositoryId: "repo-1",
+					headCommitHash: "1111111111111111111111111111111111111111",
 					status: {
 						entries: [makeEntry("only-staged.ts", "staged", "added")],
 						changedFileCount: 1,
@@ -261,6 +270,7 @@ describe("WorkingCopyPanel Scene", () => {
 					.toExist()
 					.props({
 						repositoryId: "repo-1",
+						headCommitHash: "1111111111111111111111111111111111111111",
 						status: {
 							entries: [makeEntry("only-unstaged.ts", "unstaged", "untracked")],
 							changedFileCount: 1,
@@ -271,7 +281,27 @@ describe("WorkingCopyPanel Scene", () => {
 					.expect(
 						Locator.inside(stagedSection, Locator.text("No staged changes.")),
 					)
-					.toExist()
+					.toExist();
+
+				expect(JSON.stringify(scene.view)).toContain(
+					'"key":"repo-1:commit-form"',
+				);
+
+				scene
+					.childEmit(
+						CommitForm,
+						"repo-1:commit-form",
+						CommitFormEvents.Committed({
+							hash: "2222222222222222222222222222222222222222",
+							amended: false,
+						}),
+					)
+					.emitted(
+						WorkingCopyPanelEvents.Committed({
+							hash: "2222222222222222222222222222222222222222",
+							amended: false,
+						}),
+					)
 					.click(HtmlLocator.role("button", { name: "Close working copy" }))
 					.emitted(WorkingCopyPanelEvents.RequestedClose());
 			}),
@@ -285,6 +315,7 @@ describe("WorkingCopyPanel Scene", () => {
 				const untracked = makeEntry("notes/new.md", "unstaged", "untracked");
 				const scene = yield* HtmlScene.make(WorkingCopyPanelNoDeps, {
 					repositoryId: "repo-1",
+					headCommitHash: "1111111111111111111111111111111111111111",
 					status: {
 						entries: [tracked, untracked],
 						changedFileCount: 2,
@@ -382,6 +413,7 @@ describe("WorkingCopyPanel Scene", () => {
 
 				const scene = yield* HtmlScene.make(WorkingCopyPanelNoDeps, {
 					repositoryId: "repo-1",
+					headCommitHash: "1111111111111111111111111111111111111111",
 					status: {
 						entries,
 						changedFileCount: entries.length,
@@ -518,6 +550,7 @@ describe("WorkingCopyPanel Scene", () => {
 			Effect.gen(function* () {
 				const scene = yield* HtmlScene.make(WorkingCopyPanelNoDeps, {
 					repositoryId: "repo-1",
+					headCommitHash: "1111111111111111111111111111111111111111",
 					status: {
 						entries: [makeEntry("conflict.txt", "unstaged", "conflicted")],
 						changedFileCount: 1,
@@ -549,6 +582,7 @@ describe("WorkingCopyPanel Scene", () => {
 
 				const story = yield* Story.make(WorkingCopyPanelNoDeps, {
 					repositoryId: "repo-1",
+					headCommitHash: "1111111111111111111111111111111111111111",
 					status,
 					selectedEntryKey: null,
 				});
@@ -572,6 +606,7 @@ describe("WorkingCopyPanel Scene", () => {
 
 				const errScene = yield* HtmlScene.make(WorkingCopyPanelNoDeps, {
 					repositoryId: "repo-1",
+					headCommitHash: "1111111111111111111111111111111111111111",
 					status,
 					selectedEntryKey: null,
 				});

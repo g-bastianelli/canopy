@@ -85,6 +85,10 @@ function isWorkingCopyStatus(value: unknown): value is WorkingCopyStatus {
 	);
 }
 
+export const RepositoryOperationSchema = Schema.declare<RepositoryOperation>(
+	isRepositoryOperation,
+);
+
 export const WorkingCopyStatusSchema =
 	Schema.declare<WorkingCopyStatus>(isWorkingCopyStatus);
 

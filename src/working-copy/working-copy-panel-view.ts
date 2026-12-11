@@ -2,6 +2,7 @@ import { View } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { renderCloseIcon, renderCommandErrorNotice } from "../components";
 import type { WorkingCopyEntry, WorkingCopyStatus } from "../ipc/bindings";
+import { CommitForm } from "./commit-form";
 import { renderDiscardConfirmDialog } from "./discard-dialog";
 import { renderWorkingCopyEntryRow } from "./working-copy-entry-row";
 import {
@@ -182,11 +183,13 @@ function renderChangeSection(
 
 export function renderWorkingCopyPanel(
 	h: Html.H<WorkingCopyPanelMessage>,
+	repositoryId: string,
+	headCommitHash: string | null,
 	status: WorkingCopyStatus,
 	selectedEntryKey: string | null,
 	model: WorkingCopyPanelModel,
 	busy: boolean,
-): View.Content<WorkingCopyPanelMessage> {
+) {
 	const { unstaged, staged } = partitionWorkingCopyEntries(status.entries);
 	const selectedForDiscard = new Set(model.selectedForDiscardKeys);
 	let discardableCount = 0;
@@ -250,6 +253,20 @@ export function renderWorkingCopyPanel(
 					busy,
 				}),
 			),
+			CommitForm(h, {
+				key: `${repositoryId}:commit-form`,
+				props: {
+					repositoryId,
+					headCommitHash,
+					stagedCount: staged.length,
+					operation: status.operation,
+				},
+				onEmit: {
+					Committed: ({ hash, amended }) =>
+						WorkingCopyPanelMessage.CommittedChanges({ hash, amended }),
+					RequestedReload: () => WorkingCopyPanelMessage.RequestedReload(),
+				},
+			}),
 			model.pendingDiscard !== null
 				? renderDiscardConfirmDialog(h, model.pendingDiscard, busy, {
 						onConfirm: WorkingCopyPanelMessage.ConfirmedDiscard(),

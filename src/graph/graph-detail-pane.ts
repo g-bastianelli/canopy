@@ -36,10 +36,13 @@ export function renderGraphDetailPane(
 		model.selectedRowId === WORKING_COPY_ROW_ID &&
 		data.rows.some((row) => row.id === WORKING_COPY_ROW_ID);
 	if (isWorkingCopySelected) {
+		const headCommitHash =
+			data.head.kind === "unborn" ? null : data.head.commit;
 		return WorkingCopyPanel(h, {
 			key: `${repositoryId}:working-copy`,
 			props: {
 				repositoryId,
+				headCommitHash,
 				status: data.workingCopy,
 				selectedEntryKey: model.selectedWorkingCopyEntryKey,
 			},
@@ -49,6 +52,8 @@ export function renderGraphDetailPane(
 				RequestedClose: () => GraphViewMessage.ClearedSelection(),
 				DialogOpenChanged: ({ open }) =>
 					GraphViewMessage.WorkingCopyDialogOpenChanged({ open }),
+				Committed: () => GraphViewMessage.RequestedReload(),
+				RequestedReload: () => GraphViewMessage.RequestedReload(),
 			},
 		});
 	}

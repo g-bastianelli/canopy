@@ -102,3 +102,9 @@ export type LocalBranchDeletePlan = { "kind": "confirm", branch: string, tipHash
 
 export type DeleteLocalBranchResult = { "kind": "deleted", branch: string, configCleanupError: CommandError | null, } | { "kind": "confirmationChanged", branch: string, tipHash: string, unreachableCommitCount: number, } | { "kind": "refusedCurrentBranch", branch: string, } | { "kind": "refusedCheckedOutInWorktree", branch: string, worktreeName: string, worktreePath: string | null, worktreeIsMissing: boolean, paradevWorkspace: ParadevWorkspace | null, };
 
+export type AmendUnavailableReason = "noCommit" | "mergeInProgress" | "rebaseInProgress" | "cherryPickInProgress";
+
+export type AmendContext = { "kind": "available", headHash: string, summary: string, description: string, onUpstream: boolean, upstreamName: string | null, } | { "kind": "unavailable", reason: AmendUnavailableReason, };
+
+export type CommitResult = { hash: string, amended: boolean, };
+
