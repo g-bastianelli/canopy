@@ -81,6 +81,32 @@ fn append_event_constants(output: &mut String) {
     );
 }
 
+fn sync_and_pr_declarations(cfg: &ts_rs::Config) -> [String; 21] {
+    [
+        FetchResult::decl(cfg),
+        PullStrategy::decl(cfg),
+        PullExplicitTarget::decl(cfg),
+        PullTarget::decl(cfg),
+        RepositoryPullTarget::decl(cfg),
+        PullResult::decl(cfg),
+        PushRemoteOption::decl(cfg),
+        PushTarget::decl(cfg),
+        RepositoryPushTarget::decl(cfg),
+        PushMode::decl(cfg),
+        PushResult::decl(cfg),
+        AutoFetchState::decl(cfg),
+        AutoFetchStatusEvent::decl(cfg),
+        SyncTrigger::decl(cfg),
+        SyncTriggeredEvent::decl(cfg),
+        RepositoryClosedEvent::decl(cfg),
+        PullRequestState::decl(cfg),
+        PullRequestSummary::decl(cfg),
+        BranchPullRequestBadge::decl(cfg),
+        PullRequestUnavailableReason::decl(cfg),
+        PullRequestLookupResult::decl(cfg),
+    ]
+}
+
 /// Renders the TypeScript IPC contract (`src/ipc/bindings.ts`) deterministically
 /// from Rust payload types and event channel constants.
 #[must_use]
@@ -161,30 +187,12 @@ pub fn render_typescript_bindings() -> String {
         ConflictFile::decl(&cfg),
         ConflictResolution::decl(&cfg),
         ResolveConflictResult::decl(&cfg),
-        FetchResult::decl(&cfg),
-        PullStrategy::decl(&cfg),
-        PullExplicitTarget::decl(&cfg),
-        PullTarget::decl(&cfg),
-        RepositoryPullTarget::decl(&cfg),
-        PullResult::decl(&cfg),
-        PushRemoteOption::decl(&cfg),
-        PushTarget::decl(&cfg),
-        RepositoryPushTarget::decl(&cfg),
-        PushMode::decl(&cfg),
-        PushResult::decl(&cfg),
-        AutoFetchState::decl(&cfg),
-        AutoFetchStatusEvent::decl(&cfg),
-        SyncTrigger::decl(&cfg),
-        SyncTriggeredEvent::decl(&cfg),
-        RepositoryClosedEvent::decl(&cfg),
-        PullRequestState::decl(&cfg),
-        PullRequestSummary::decl(&cfg),
-        BranchPullRequestBadge::decl(&cfg),
-        PullRequestUnavailableReason::decl(&cfg),
-        PullRequestLookupResult::decl(&cfg),
     ];
 
-    for declaration in declarations {
+    for declaration in declarations
+        .into_iter()
+        .chain(sync_and_pr_declarations(&cfg))
+    {
         let _ = writeln!(output, "export {declaration}\n");
     }
 
