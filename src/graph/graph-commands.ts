@@ -1,10 +1,12 @@
 import { Effect, Layer, Schema } from "effect";
 import { Command } from "effect/ui";
+import type { CommandError, WorkingCopyStatus } from "../ipc/bindings";
 import { HtmlCommand } from "effect/ui/html";
 import {
 	type OperationStateValue,
 	readCompletedOperationRevision,
 } from "../components";
+import { EMPTY_WORKING_COPY_STATUS, WorkingCopyIpc } from "../working-copy";
 import {
 	BranchContextMenuOpener,
 	branchContextMenuOverflowOpenerRef,
@@ -23,6 +25,11 @@ import type {
 } from "./graph-view-transitions";
 import { splitVisibleRefLabels } from "./ref-labels";
 
+interface WorkingCopyFetchOutcome {
+	readonly status: WorkingCopyStatus;
+	readonly error: CommandError | null;
+}
+
 export class LoadGraphSnapshot extends Command.Service<LoadGraphSnapshot>()(
 	"graph/LoadGraphSnapshot",
 	{
@@ -36,15 +43,38 @@ export class LoadGraphSnapshot extends Command.Service<LoadGraphSnapshot>()(
 	static readonly layer = this.toLayer(
 		Effect.gen(function* () {
 			const ipc = yield* GraphIpc;
+			const workingCopyIpc = yield* WorkingCopyIpc;
 			return (args: {
 				readonly repositoryId: string;
 				readonly generation: number;
-			}) =>
-				ipc.getGraphSnapshot(args.repositoryId).pipe(
+			}) => {
+				const fetchWorkingCopy = workingCopyIpc
+					.getWorkingCopyStatus(args.repositoryId)
+					.pipe(
+						Effect.match({
+							onSuccess: (status): WorkingCopyFetchOutcome => ({
+								status,
+								error: null,
+							}),
+							onFailure: (error): WorkingCopyFetchOutcome => ({
+								status: EMPTY_WORKING_COPY_STATUS,
+								error,
+							}),
+						}),
+					);
+				return Effect.all(
+					{
+						snapshot: ipc.getGraphSnapshot(args.repositoryId),
+						workingCopyOutcome: fetchWorkingCopy,
+					},
+					{ concurrency: "unbounded" },
+				).pipe(
 					Effect.match({
-						onSuccess: (snapshot) =>
+						onSuccess: ({ snapshot, workingCopyOutcome }) =>
 							GraphViewMessage.SucceededLoadSnapshot({
 								snapshot,
+								workingCopy: workingCopyOutcome.status,
+								workingCopyError: workingCopyOutcome.error,
 								generation: args.generation,
 							}),
 						onFailure: (error) =>
@@ -54,6 +84,7 @@ export class LoadGraphSnapshot extends Command.Service<LoadGraphSnapshot>()(
 							}),
 					}),
 				);
+			};
 		}),
 	);
 }
@@ -231,4 +262,8 @@ export const graphViewIpcLayers = Layer.mergeAll(
 	LoadGraphSnapshot.layer,
 	LoadNextHistoryPage.layer,
 	ReloadGraphPages.layer,
-).pipe(Layer.provideMerge(GraphIpc.layerTauri));
+).pipe(
+	Layer.provideMerge(
+		Layer.mergeAll(GraphIpc.layerTauri, WorkingCopyIpc.layerTauri),
+	),
+);

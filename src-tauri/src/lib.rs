@@ -93,6 +93,7 @@ pub fn run() {
             commands::graph::get_graph_history_page,
             commands::commit_detail::get_commit_detail,
             commands::commit_detail::get_commit_file_diff,
+            commands::working_copy::get_working_copy_status,
             commands::worktrees::open_worktree,
             commands::branches::validate_new_branch_name,
             commands::branches::create_branch,

@@ -248,7 +248,7 @@ export function computeGraphLayout<TCommit extends LayoutCommitInput>(
 	let workingCopyPlaced = false;
 
 	if (
-		commits.length === 0 &&
+		startRowIndex === 0 &&
 		workingCopy !== null &&
 		workingCopy.parentCommitHash === null
 	) {

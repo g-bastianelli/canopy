@@ -590,6 +590,7 @@ body {
 .graph-row-working-copy .graph-message-cell {
 	color: var(--color-accent);
 	font-weight: 550;
+	font-variant-numeric: tabular-nums;
 }
 
 .graph-refs-cell {
@@ -1222,7 +1223,8 @@ body {
 	min-width: 510px;
 }
 
-.commit-detail-panel {
+.commit-detail-panel,
+.working-copy-panel {
 	display: flex;
 	flex: none;
 	flex-direction: column;
@@ -1235,7 +1237,8 @@ body {
 	color: var(--color-text);
 }
 
-.commit-detail-header {
+.commit-detail-header,
+.working-copy-header {
 	display: flex;
 	flex: none;
 	align-items: center;
@@ -1248,14 +1251,16 @@ body {
 	background: var(--color-surface);
 }
 
-.commit-detail-header-title {
+.commit-detail-header-title,
+.working-copy-header-title {
 	display: flex;
 	align-items: center;
 	gap: var(--space-2);
 	min-width: 0;
 }
 
-.commit-detail-kicker {
+.commit-detail-kicker,
+.working-copy-kicker {
 	color: var(--color-text-muted);
 	font-size: var(--font-size-xs);
 	font-weight: 650;
@@ -1274,7 +1279,8 @@ body {
 	font-variant-numeric: tabular-nums;
 }
 
-.commit-detail-close {
+.commit-detail-close,
+.working-copy-close {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -1291,12 +1297,14 @@ body {
 		color var(--duration-fast) var(--ease-standard);
 }
 
-.commit-detail-close:hover {
+.commit-detail-close:hover,
+.working-copy-close:hover {
 	background: var(--color-surface-hover);
 	color: var(--color-text);
 }
 
-.commit-detail-close:active {
+.commit-detail-close:active,
+.working-copy-close:active {
 	background: color-mix(in srgb, var(--color-text) 10%, transparent);
 }
 
@@ -1574,11 +1582,13 @@ body {
 	max-height: 112px;
 }
 
-.commit-file-item {
+.commit-file-item,
+.working-copy-file-item {
 	margin: 0;
 }
 
-.commit-file-button {
+.commit-file-button,
+.working-copy-file-button {
 	display: flex;
 	align-items: center;
 	gap: var(--space-2);
@@ -1598,16 +1608,19 @@ body {
 		border-color var(--duration-fast) var(--ease-standard);
 }
 
-.commit-file-button:hover {
+.commit-file-button:hover,
+.working-copy-file-button:hover {
 	background: var(--color-surface-hover);
 }
 
-.commit-file-button:focus-visible {
+.commit-file-button:focus-visible,
+.working-copy-file-button:focus-visible {
 	outline: var(--focus-ring-width) solid var(--color-accent);
 	outline-offset: calc(-1 * var(--focus-ring-width));
 }
 
-.commit-file-button-selected {
+.commit-file-button-selected,
+.working-copy-file-button-selected {
 	border-color: var(--color-border);
 	background: var(--color-surface-selected);
 	box-shadow: inset 2px 0 0 var(--color-accent);
@@ -1652,7 +1665,108 @@ body {
 	color: var(--color-info);
 }
 
+.file-status-untracked {
+	border-color: var(--color-border);
+	background: var(--color-surface-raised);
+	color: var(--color-text-muted);
+}
+
+.file-status-conflicted {
+	border-color: color-mix(in srgb, var(--color-danger) 65%, transparent);
+	background: var(--color-diff-del-bg);
+	color: var(--color-danger);
+}
+
+.working-copy-count {
+	color: var(--color-text-subtle);
+	font-size: var(--font-size-xs);
+	font-variant-numeric: tabular-nums;
+}
+
+.working-copy-body {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-height: 0;
+	overflow-y: auto;
+}
+
+.working-copy-section {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	padding: var(--space-2) var(--space-3);
+	border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.working-copy-section:last-child {
+	border-bottom: 0;
+}
+
+.working-copy-section-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+}
+
+.working-copy-section-title {
+	color: var(--color-text-muted);
+	font-size: var(--font-size-xs);
+	font-weight: 650;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+}
+
+.working-copy-section-count {
+	padding: 1px var(--space-2);
+	border: 1px solid var(--color-border);
+	border-radius: var(--radius-pill);
+	background: var(--color-surface-raised);
+	color: var(--color-text-muted);
+	font-family: var(--font-mono);
+	font-size: var(--font-size-xs);
+	font-variant-numeric: tabular-nums;
+}
+
+.working-copy-files-empty {
+	margin: 0;
+	color: var(--color-text-subtle);
+	font-size: var(--font-size-row);
+}
+
+.working-copy-files-list {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.working-copy-show-more {
+	align-self: flex-start;
+}
+
+.working-copy-change-label {
+	flex: none;
+	color: var(--color-text-subtle);
+	font-size: var(--font-size-xs);
+}
+
+.working-copy-conflicted-chip {
+	flex: none;
+	padding: 1px var(--space-2);
+	border: 1px solid color-mix(in srgb, var(--color-danger) 55%, transparent);
+	border-radius: var(--radius-xs);
+	background: var(--color-diff-del-bg);
+	color: var(--color-danger);
+	font-size: var(--font-size-xs);
+	font-weight: 600;
+}
+
 .commit-file-path,
+.working-copy-file-path,
 .diff-viewer-path {
 	display: inline-flex;
 	flex: 1;
@@ -1895,7 +2009,8 @@ body {
 	}
 
 	.commit-detail-panel,
-	.commit-detail-panel-with-diff {
+	.commit-detail-panel-with-diff,
+	.working-copy-panel {
 		width: 100%;
 		max-width: 100%;
 		height: 50%;
@@ -2176,10 +2291,12 @@ body {
 	.shell-button,
 	.update-button,
 	.commit-detail-close,
+	.working-copy-close,
 	.commit-parent-chip,
 	.commit-file-button,
 	.context-menu-item,
-	.branch-dialog-input {
+	.branch-dialog-input,
+	.working-copy-file-button {
 		transition: none;
 	}
 }

@@ -1,11 +1,17 @@
 import { Schema } from "effect";
 import type {
+	CommandError,
 	GraphCommit,
 	GraphSnapshot,
 	HeadState,
 	HistoryPage,
+	WorkingCopyStatus,
 } from "../ipc/bindings";
-import type { CommandError } from "../ipc/bindings";
+import {
+	buildWorkingCopyVirtualNode,
+	EMPTY_WORKING_COPY_STATUS,
+	WORKING_COPY_ROW_ID,
+} from "../working-copy";
 import { buildWorktreeLabelsByCommit, type WorktreeLabel } from "../worktrees";
 import { shouldLoadNextPage } from "./graph-viewport";
 import {
@@ -27,6 +33,7 @@ export interface GraphData {
 		ReadonlyArray<WorktreeLabel>
 	>;
 	readonly head: HeadState;
+	readonly workingCopy: WorkingCopyStatus;
 	readonly hasMore: boolean;
 	readonly nextOffset: number | null;
 	readonly pageSize: number;
@@ -40,14 +47,24 @@ function isGraphData(value: unknown): value is GraphData {
 		"rows" in value &&
 		"refLabelsByCommit" in value &&
 		"worktreeLabelsByCommit" in value &&
-		"head" in value
+		"head" in value &&
+		"workingCopy" in value
 	);
 }
 
 export const GraphDataSchema = Schema.declare<GraphData>(isGraphData);
 
-export function buildInitialGraphData(snapshot: GraphSnapshot): GraphData {
-	const layout = computeGraphLayout(snapshot.history.commits);
+export function buildInitialGraphData(
+	snapshot: GraphSnapshot,
+	workingCopy: WorkingCopyStatus = EMPTY_WORKING_COPY_STATUS,
+): GraphData {
+	const workingCopyNode = buildWorkingCopyVirtualNode(
+		snapshot.refs.head,
+		workingCopy,
+	);
+	const layout = computeGraphLayout(snapshot.history.commits, {
+		workingCopy: workingCopyNode,
+	});
 	const commitHashes = new Set(snapshot.history.commits.map((c) => c.hash));
 	const refLabelsByCommit = buildRefLabelsByCommit(snapshot.refs);
 	const worktreeLabelsByCommit = buildWorktreeLabelsByCommit(
@@ -63,6 +80,7 @@ export function buildInitialGraphData(snapshot: GraphSnapshot): GraphData {
 		refLabelsByCommit,
 		worktreeLabelsByCommit,
 		head: snapshot.refs.head,
+		workingCopy,
 		hasMore: snapshot.history.hasMore,
 		nextOffset: snapshot.history.nextOffset,
 		pageSize: snapshot.history.pageSize,
@@ -84,6 +102,16 @@ export function applyNextPageLoaded(
 	for (const commit of freshCommits) {
 		commitHashes.add(commit.hash);
 	}
+	const hasWorkingCopyRow = data.rows.some(
+		(row) => row.id === WORKING_COPY_ROW_ID,
+	);
+	const pendingWorkingCopy = hasWorkingCopyRow
+		? null
+		: buildWorkingCopyVirtualNode(data.head, data.workingCopy);
+	const workingCopyOption =
+		pendingWorkingCopy !== null && pendingWorkingCopy.parentCommitHash !== null
+			? pendingWorkingCopy
+			: null;
 	const layout =
 		freshCommits.length === 0
 			? {
@@ -98,6 +126,9 @@ export function applyNextPageLoaded(
 						maxLanes: data.maxLanes,
 					},
 					freshCommits,
+					workingCopyOption !== null
+						? { workingCopy: workingCopyOption }
+						: undefined,
 				);
 
 	return {

@@ -5,7 +5,6 @@ import {
 	DeleteBranchDialog,
 	renderBranchContextMenu,
 } from "../branches";
-import { CommitDetailPanel } from "../commit-detail";
 import {
 	type OperationStateValue,
 	readOperationGate,
@@ -14,8 +13,11 @@ import {
 } from "../components";
 import type { HeadState } from "../ipc/bindings";
 import { BranchDialogState } from "./graph-branch-state";
+import {
+	renderGraphDetailPane,
+	renderWorkingCopyErrorBanner,
+} from "./graph-detail-pane";
 import { renderGraphRow } from "./graph-row-view";
-import { resolveSelectedCommitHash } from "./graph-selection";
 import { computeGraphColumnWidth, GRAPH_ROW_HEIGHT } from "./graph-svg";
 import { GraphViewMessage, type GraphViewModel } from "./graph-view-model";
 import { computeVisibleRange } from "./graph-viewport";
@@ -173,6 +175,11 @@ export function renderGraphView(
 				})
 			: View.text("");
 
+	const workingCopyErrorBanner = renderWorkingCopyErrorBanner(
+		h,
+		model.workingCopyError,
+	);
+
 	if (data.rows.length === 0) {
 		const emptyState = renderEmptyRepository(
 			h,
@@ -180,11 +187,11 @@ export function renderGraphView(
 			data.head,
 			model.phase === "loading" || model.reloading,
 		);
-		return model.reloadError !== null
+		return model.reloadError !== null || model.workingCopyError !== null
 			? h.div
 					.class("graph-surface")
 					.attrs({ "data-repository-id": repositoryId })
-					.children(reloadErrorBanner, emptyState)
+					.children(reloadErrorBanner, workingCopyErrorBanner, emptyState)
 			: emptyState;
 	}
 
@@ -203,7 +210,6 @@ export function renderGraphView(
 			row.id === model.selectedRowId ||
 			(!hasAnySelection && row.rowIndex === 0),
 	);
-	const selectedCommitHash = resolveSelectedCommitHash(model);
 	const gate = readOperationGate(operations, repositoryId);
 
 	return h.div.class("graph-workbench").children(
@@ -217,6 +223,7 @@ export function renderGraphView(
 			})
 			.children(
 				reloadErrorBanner,
+				workingCopyErrorBanner,
 				model.branchError !== null
 					? renderCommandErrorNotice(h, {
 							action: model.branchError.action,
@@ -319,21 +326,7 @@ export function renderGraphView(
 									: View.text(""),
 					),
 			),
-		selectedCommitHash !== null
-			? CommitDetailPanel(h, {
-					key: `${repositoryId}:${selectedCommitHash}`,
-					props: {
-						repositoryId,
-						commitHash: selectedCommitHash,
-						loadedCommitHashes: data.commitHashes,
-					},
-					onEmit: {
-						SelectedParent: ({ hash }) =>
-							GraphViewMessage.SelectedParentCommit({ hash }),
-						RequestedClose: () => GraphViewMessage.ClearedSelection(),
-					},
-				})
-			: View.text(""),
+		renderGraphDetailPane(h, repositoryId, model, data),
 		model.contextMenu !== null
 			? renderBranchContextMenu(h, model.contextMenu, gate, {
 					onClose: GraphViewMessage.ClosedContextMenu(),

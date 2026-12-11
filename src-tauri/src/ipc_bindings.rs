@@ -14,6 +14,10 @@ use crate::git::history::{DEFAULT_HISTORY_PAGE_SIZE, GraphCommit, HistoryPage};
 use crate::git::refs::{
     BranchUpstream, HeadState, LocalBranchRef, RemoteBranchRef, RepositoryRefs, TagRef,
 };
+use crate::git::status::{
+    RepositoryOperation, WorkingCopyChangeType, WorkingCopyEntry, WorkingCopySide,
+    WorkingCopyStatus,
+};
 use crate::git::worktrees::WorktreeInfo;
 use crate::menu::{MENU_CLOSE_TAB_EVENT, MENU_OPEN_REPOSITORY_EVENT};
 use crate::paradev::ParadevWorkspace;
@@ -90,6 +94,11 @@ pub fn render_typescript_bindings() -> String {
         DiffLine::decl(&cfg),
         DiffHunk::decl(&cfg),
         FileDiff::decl(&cfg),
+        WorkingCopySide::decl(&cfg),
+        WorkingCopyChangeType::decl(&cfg),
+        WorkingCopyEntry::decl(&cfg),
+        RepositoryOperation::decl(&cfg),
+        WorkingCopyStatus::decl(&cfg),
         ParadevWorkspace::decl(&cfg),
         OpenWorktreeResult::decl(&cfg),
         BranchNameValidation::decl(&cfg),
@@ -154,6 +163,11 @@ mod tests {
             "export type DiffLine =",
             "export type DiffHunk =",
             "export type FileDiff =",
+            "export type WorkingCopySide =",
+            "export type WorkingCopyChangeType =",
+            "export type WorkingCopyEntry =",
+            "export type RepositoryOperation =",
+            "export type WorkingCopyStatus =",
             "export type ParadevWorkspace =",
             "export type OpenWorktreeResult =",
             "export type BranchNameValidation =",

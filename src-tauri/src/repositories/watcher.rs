@@ -619,11 +619,12 @@ fn is_relevant_git_dir_path(rel: &Path) -> bool {
                 | b"packed-refs"
                 | b"config"
                 | b"shallow"
+                | b"sequencer"
         );
     }
 
     match first.as_bytes() {
-        b"refs" | b"reftable" | b"rebase-merge" | b"rebase-apply" => true,
+        b"refs" | b"reftable" | b"rebase-merge" | b"rebase-apply" | b"sequencer" => true,
         b"logs" => rest == [OsStr::new("refs"), OsStr::new("stash")],
         b"worktrees" => is_relevant_worktree_subpath(&rest),
         _ => false,
