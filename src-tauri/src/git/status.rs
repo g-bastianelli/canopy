@@ -63,6 +63,7 @@ pub struct WorkingCopyStatus {
     pub entries: Vec<WorkingCopyEntry>,
     pub changed_file_count: u32,
     pub operation: RepositoryOperation,
+    pub can_skip_operation: bool,
 }
 
 /// Reads working-copy status and active operation for `repo_path` with
@@ -79,12 +80,72 @@ pub(crate) fn read_working_copy_status(
     let (entries, changed_file_count) = parse_status_v2_z(&output.stdout)?;
     let git_dir = resolve_git_dir(runner, repo_path)?;
     let operation = detect_repository_operation_in_git_dir(&git_dir);
+    let can_skip_operation =
+        detect_can_skip_operation(runner, repo_path, &git_dir, operation, &entries);
 
     Ok(WorkingCopyStatus {
         entries,
         changed_file_count,
         operation,
+        can_skip_operation,
     })
+}
+
+/// Detects whether a stopped rebase or cherry-pick can be skipped because all
+/// conflicts are resolved and nothing remains staged to commit (AC-092, D8).
+fn detect_can_skip_operation(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    git_dir: &Path,
+    operation: RepositoryOperation,
+    entries: &[WorkingCopyEntry],
+) -> bool {
+    if entries
+        .iter()
+        .any(|entry| entry.conflicted || entry.side == WorkingCopySide::Staged)
+    {
+        return false;
+    }
+
+    match operation {
+        RepositoryOperation::None | RepositoryOperation::Merge => return false,
+        RepositoryOperation::Rebase => {
+            let rebase_merge = git_dir.join("rebase-merge");
+            if rebase_merge.exists()
+                && (!rebase_merge.join("stopped-sha").exists()
+                    || rebase_merge.join("amend").exists())
+            {
+                return false;
+            }
+        }
+        RepositoryOperation::CherryPick => {
+            if !git_dir.join("CHERRY_PICK_HEAD").exists() {
+                return false;
+            }
+        }
+    }
+
+    is_index_clean_against_head(runner, repo_path)
+}
+
+fn is_index_clean_against_head(runner: &ProcessRunner, repo_path: &Path) -> bool {
+    let Ok(diff_out) = runner.run_git_output(
+        repo_path,
+        GitRunMode::Read,
+        ["diff-index", "--quiet", "--cached", "HEAD", "--"],
+    ) else {
+        return false;
+    };
+    if diff_out.success {
+        return true;
+    }
+    if diff_out.exit_code == Some(1) {
+        return false;
+    }
+    // Exit 128 can occur on an unborn HEAD; fall back to checking staged files.
+    runner
+        .run_git_output(repo_path, GitRunMode::Read, ["ls-files", "--cached"])
+        .is_ok_and(|ls_out| ls_out.success && ls_out.stdout.is_empty())
 }
 
 /// Detects an in-progress merge, rebase, or cherry-pick purely from git's
@@ -667,6 +728,7 @@ mod tests {
                 entries: Vec::new(),
                 changed_file_count: 0,
                 operation: RepositoryOperation::None,
+                can_skip_operation: false,
             }
         );
 
@@ -691,6 +753,7 @@ mod tests {
         fs::remove_file(&index_lock).expect("remove index.lock");
 
         assert_eq!(status.operation, RepositoryOperation::None);
+        assert!(!status.can_skip_operation);
         // tracked.txt (1), renamed.txt (1), nested/dir/one.txt (1), nested/dir/two.txt (1).
         assert_eq!(status.changed_file_count, 4);
         assert!(
@@ -809,6 +872,7 @@ mod tests {
 
         let status = read_working_copy_status(&runner, &repo_dir).expect("unborn status");
         assert_eq!(status.operation, RepositoryOperation::None);
+        assert!(!status.can_skip_operation);
         assert_eq!(status.changed_file_count, 2);
         assert_eq!(status.entries.len(), 2);
         assert!(status.entries.iter().any(|entry| {
@@ -821,5 +885,91 @@ mod tests {
                 && entry.side == WorkingCopySide::Unstaged
                 && entry.change_type == WorkingCopyChangeType::Untracked
         }));
+    }
+
+    #[test]
+    fn integration_detects_can_skip_operation_across_merge_rebase_and_cherry_pick() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("repo");
+        init_repo(&runner, &repo_dir);
+
+        commit_file(&runner, &repo_dir, "shared.txt", "base\n", "base");
+        git_run(&runner, &repo_dir, ["checkout", "-b", "topic"]);
+        commit_file(&runner, &repo_dir, "shared.txt", "topic\n", "topic change");
+        let topic_sha = git_run(&runner, &repo_dir, ["rev-parse", "HEAD"]);
+
+        git_run(&runner, &repo_dir, ["checkout", "main"]);
+        commit_file(&runner, &repo_dir, "shared.txt", "main\n", "main change");
+
+        // 1. Merge conflict resolved to current -> still never skippable.
+        let merge_out = runner
+            .run_git_output(&repo_dir, GitRunMode::Mutation, ["merge", "topic"])
+            .expect("run merge");
+        assert!(!merge_out.success);
+        let merge_conflicted =
+            read_working_copy_status(&runner, &repo_dir).expect("merge conflicted");
+        assert!(!merge_conflicted.can_skip_operation);
+        fs::write(repo_dir.join("shared.txt"), "main\n").expect("resolve merge to current");
+        git_run(&runner, &repo_dir, ["add", "shared.txt"]);
+        let merge_resolved = read_working_copy_status(&runner, &repo_dir).expect("merge resolved");
+        assert_eq!(merge_resolved.operation, RepositoryOperation::Merge);
+        assert!(!merge_resolved.can_skip_operation);
+        git_run(&runner, &repo_dir, ["merge", "--abort"]);
+
+        // 2. Cherry-pick conflict: conflicted -> false, resolved with diff -> false, resolved empty -> true.
+        let cp_out = runner
+            .run_git_output(&repo_dir, GitRunMode::Mutation, ["cherry-pick", &topic_sha])
+            .expect("run cherry-pick");
+        assert!(!cp_out.success);
+        let cp_conflicted = read_working_copy_status(&runner, &repo_dir).expect("cp conflicted");
+        assert!(!cp_conflicted.can_skip_operation);
+
+        fs::write(repo_dir.join("shared.txt"), "custom\n").expect("resolve cp with diff");
+        git_run(&runner, &repo_dir, ["add", "shared.txt"]);
+        let cp_with_changes =
+            read_working_copy_status(&runner, &repo_dir).expect("cp with changes");
+        assert!(!cp_with_changes.can_skip_operation);
+
+        fs::write(repo_dir.join("shared.txt"), "main\n").expect("resolve cp empty");
+        git_run(&runner, &repo_dir, ["add", "shared.txt"]);
+        let cp_empty = read_working_copy_status(&runner, &repo_dir).expect("cp empty");
+        assert_eq!(cp_empty.operation, RepositoryOperation::CherryPick);
+        assert!(cp_empty.can_skip_operation);
+        git_run(&runner, &repo_dir, ["cherry-pick", "--abort"]);
+
+        // 3. Rebase conflict: conflicted -> false, resolved with diff -> false, resolved empty -> true.
+        git_run(&runner, &repo_dir, ["checkout", "topic"]);
+        let rebase_out = runner
+            .run_git_output(&repo_dir, GitRunMode::Mutation, ["rebase", "main"])
+            .expect("run rebase");
+        assert!(!rebase_out.success);
+        let rebase_conflicted =
+            read_working_copy_status(&runner, &repo_dir).expect("rebase conflicted");
+        assert!(!rebase_conflicted.can_skip_operation);
+
+        fs::write(repo_dir.join("shared.txt"), "custom\n").expect("resolve rebase with diff");
+        git_run(&runner, &repo_dir, ["add", "shared.txt"]);
+        let rebase_with_changes =
+            read_working_copy_status(&runner, &repo_dir).expect("rebase with changes");
+        assert!(!rebase_with_changes.can_skip_operation);
+
+        fs::write(repo_dir.join("shared.txt"), "main\n").expect("resolve rebase empty");
+        git_run(&runner, &repo_dir, ["add", "shared.txt"]);
+        let rebase_empty = read_working_copy_status(&runner, &repo_dir).expect("rebase empty");
+        assert_eq!(rebase_empty.operation, RepositoryOperation::Rebase);
+        assert!(rebase_empty.can_skip_operation);
+
+        // `rebase-merge/amend` (from interactive `edit`) is never skippable.
+        fs::write(repo_dir.join(".git/rebase-merge/amend"), "deadbeef\n").expect("write amend");
+        let rebase_amend = read_working_copy_status(&runner, &repo_dir).expect("rebase amend");
+        assert!(!rebase_amend.can_skip_operation);
+        fs::remove_file(repo_dir.join(".git/rebase-merge/amend")).expect("remove amend");
+
+        // Missing `stopped-sha` (e.g. `break`) is never skippable.
+        fs::remove_file(repo_dir.join(".git/rebase-merge/stopped-sha"))
+            .expect("remove stopped-sha");
+        let rebase_break = read_working_copy_status(&runner, &repo_dir).expect("rebase break");
+        assert!(!rebase_break.can_skip_operation);
     }
 }

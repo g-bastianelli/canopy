@@ -44,5 +44,11 @@ export function createInitialGraphModel(
 		stashError: null,
 		conflictViewOpen: false,
 		conflictDraftsByKey: {},
+		pendingOperationAction: null,
+		abortOperationDialog: null,
+		abortOperationDialogRevision: 0,
+		operationError: null,
+		openConflictViewOnReload: false,
+		autoOpenConflictArmed: false,
 	};
 }

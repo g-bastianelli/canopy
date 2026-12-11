@@ -48,6 +48,7 @@ describe("working-copy-node", () => {
 			entries: [makeEntry("a.ts", "unstaged", "modified")],
 			changedFileCount: 1,
 			operation: "none",
+			canSkipOperation: false,
 		};
 
 		expect(

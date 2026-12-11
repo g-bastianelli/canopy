@@ -80,7 +80,10 @@ export function syncConflictStateAfterLoad(
 		model.conflictDraftsByKey,
 		conflicted,
 	);
-	if (!model.conflictViewOpen || conflicted.length === 0) {
+	const shouldOpen =
+		model.conflictViewOpen ||
+		(model.openConflictViewOnReload && workingCopy.operation !== "none");
+	if (!shouldOpen || conflicted.length === 0) {
 		return {
 			conflictViewOpen: false,
 			selectedWorkingCopyEntryKey: resolvedEntryKey,

@@ -20,6 +20,15 @@ import {
 import type { GraphViewModel } from "./graph-view-model";
 import { computeVisibleRange } from "./graph-viewport";
 
+function retainExistingRowId(
+	rowId: string | null,
+	data: GraphData,
+): string | null {
+	return rowId !== null && data.rows.some((row) => row.id === rowId)
+		? rowId
+		: null;
+}
+
 function resolveWorkingCopyEntrySelection(
 	selectedRowId: string | null,
 	selectedEntryKey: string | null,
@@ -47,12 +56,11 @@ export function applySnapshotLoaded(
 		data.rows.some((row) => row.id === model.selectedRowId)
 			? model.selectedRowId
 			: null;
-	const overflowStillExists =
-		model.openOverflowRowId !== null &&
-		data.rows.some((row) => row.id === model.openOverflowRowId);
-	const hoverOverflowStillExists =
-		model.hoverOverflowRowId !== null &&
-		data.rows.some((row) => row.id === model.hoverOverflowRowId);
+	const openOverflowRowId = retainExistingRowId(model.openOverflowRowId, data);
+	const hoverOverflowRowId = retainExistingRowId(
+		model.hoverOverflowRowId,
+		data,
+	);
 	const conflictSync = syncConflictStateAfterLoad(
 		model,
 		workingCopy,
@@ -81,14 +89,15 @@ export function applySnapshotLoaded(
 		selectedWorkingCopyEntryKey: conflictSync.selectedWorkingCopyEntryKey,
 		conflictViewOpen: conflictSync.conflictViewOpen,
 		conflictDraftsByKey: conflictSync.conflictDraftsByKey,
+		openConflictViewOnReload: false,
+		abortOperationDialog:
+			workingCopy.operation === "none" ? null : model.abortOperationDialog,
 		workingCopyDialogOpen:
 			selectedRowId === WORKING_COPY_ROW_ID
 				? model.workingCopyDialogOpen
 				: false,
-		openOverflowRowId: overflowStillExists ? model.openOverflowRowId : null,
-		hoverOverflowRowId: hoverOverflowStillExists
-			? model.hoverOverflowRowId
-			: null,
+		openOverflowRowId,
+		hoverOverflowRowId,
 		suppressedHoverOverflowRowId: null,
 		workingCopyRevision: model.workingCopyRevision + 1,
 	};
@@ -188,20 +197,17 @@ export function applyReloadedGraph(
 		selectedWorkingCopyEntryKey: conflictSync.selectedWorkingCopyEntryKey,
 		conflictViewOpen: conflictSync.conflictViewOpen,
 		conflictDraftsByKey: conflictSync.conflictDraftsByKey,
+		openConflictViewOnReload: false,
+		abortOperationDialog:
+			effectiveWorkingCopy.operation === "none"
+				? null
+				: model.abortOperationDialog,
 		workingCopyDialogOpen:
 			nextSelectedRowId === WORKING_COPY_ROW_ID
 				? model.workingCopyDialogOpen
 				: false,
-		openOverflowRowId:
-			model.openOverflowRowId !== null &&
-			data.rows.some((row) => row.id === model.openOverflowRowId)
-				? model.openOverflowRowId
-				: null,
-		hoverOverflowRowId:
-			model.hoverOverflowRowId !== null &&
-			data.rows.some((row) => row.id === model.hoverOverflowRowId)
-				? model.hoverOverflowRowId
-				: null,
+		openOverflowRowId: retainExistingRowId(model.openOverflowRowId, data),
+		hoverOverflowRowId: retainExistingRowId(model.hoverOverflowRowId, data),
 		suppressedHoverOverflowRowId: null,
 		scrollTop: nextScrollTop,
 		keyboardScrollRevision: scrollAdjusted

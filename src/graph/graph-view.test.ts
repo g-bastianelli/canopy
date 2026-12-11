@@ -15,6 +15,13 @@ import {
 } from "../branches";
 import { CommitDetailEvents, CommitDetailPanel } from "../commit-detail";
 import { ConflictView, ConflictViewEvents } from "../conflicts";
+import {
+	AbortOperation,
+	AbortOperationDialog,
+	AbortOperationDialogEvents,
+	ContinueOperation,
+	SkipOperation,
+} from "../history";
 import type {
 	CommandError,
 	GraphCommit,
@@ -2760,6 +2767,7 @@ describe("GraphView HtmlScene", () => {
 					],
 					changedFileCount: 3,
 					operation: "none",
+					canSkipOperation: false,
 				};
 
 				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
@@ -2884,6 +2892,7 @@ describe("GraphView HtmlScene", () => {
 					],
 					changedFileCount: 1,
 					operation: "none",
+					canSkipOperation: false,
 				};
 				const stagedAfterAdd: WorkingCopyStatus = {
 					entries: [
@@ -2891,6 +2900,7 @@ describe("GraphView HtmlScene", () => {
 					],
 					changedFileCount: 1,
 					operation: "none",
+					canSkipOperation: false,
 				};
 
 				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
@@ -3013,6 +3023,7 @@ describe("GraphView HtmlScene", () => {
 					],
 					changedFileCount: 1,
 					operation: "none",
+					canSkipOperation: false,
 				};
 
 				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
@@ -3166,6 +3177,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [entryA, entryB],
 								changedFileCount: 2,
 								operation: "none",
+								canSkipOperation: false,
 							},
 							workingCopyError: null,
 							generation: 1,
@@ -3207,6 +3219,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [entryB],
 								changedFileCount: 1,
 								operation: "none",
+								canSkipOperation: false,
 							},
 							workingCopyError: null,
 							generation: 2,
@@ -3239,6 +3252,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [entryA, entryB],
 								changedFileCount: 2,
 								operation: "none",
+								canSkipOperation: false,
 							},
 							workingCopyError: null,
 							generation: 3,
@@ -3291,6 +3305,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [entryA],
 								changedFileCount: 1,
 								operation: "none",
+								canSkipOperation: false,
 							},
 							workingCopyError: null,
 							generation: 1,
@@ -3371,6 +3386,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [entryA],
 								changedFileCount: 1,
 								operation: "none",
+								canSkipOperation: false,
 							},
 							workingCopyError: null,
 							generation: 1,
@@ -3450,6 +3466,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [entryA],
 								changedFileCount: 1,
 								operation: "none",
+								canSkipOperation: false,
 							},
 							workingCopyError: null,
 							generation: 1,
@@ -3564,6 +3581,7 @@ describe("GraphView HtmlScene", () => {
 					],
 					changedFileCount: 1,
 					operation: "none",
+					canSkipOperation: false,
 				};
 				const newStash: StashEntry = {
 					hash: "bbbb000000000000000000000000000000000002",
@@ -4140,7 +4158,8 @@ describe("GraphView HtmlScene", () => {
 							workingCopy: {
 								entries: [conflictA, conflictB],
 								changedFileCount: 2,
-								operation: "merge",
+								operation: "none",
+								canSkipOperation: false,
 							},
 							workingCopyError: null,
 							generation: 1,
@@ -4224,6 +4243,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [conflictA, conflictB],
 								changedFileCount: 2,
 								operation: "rebase",
+								canSkipOperation: false,
 							},
 							workingCopyError: null,
 							generation: 1,
@@ -4275,6 +4295,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [conflictA],
 								changedFileCount: 1,
 								operation: "rebase",
+								canSkipOperation: false,
 							},
 							workingCopyError: null,
 							generation: 2,
@@ -4367,6 +4388,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [conflictA, conflictB],
 								changedFileCount: 2,
 								operation: "merge",
+								canSkipOperation: false,
 							},
 							workingCopyError: null,
 							generation: 1,
@@ -6021,6 +6043,453 @@ describe("GraphView HtmlScene", () => {
 					},
 					confirmationChanged: false,
 				});
+			}),
+	);
+
+	it.effect(
+		"shows operation banner for merge, continues to completion, and handles second conflict stop (AC-062, AC-078, AC-079)",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(3);
+				const conflictA = makeTestWorkingCopyEntry(
+					"src/a.ts",
+					"unstaged",
+					"conflicted",
+				);
+				const resolvedA = makeTestWorkingCopyEntry(
+					"src/a.ts",
+					"staged",
+					"modified",
+				);
+				const conflictB = makeTestWorkingCopyEntry(
+					"src/b.ts",
+					"unstaged",
+					"conflicted",
+				);
+				const keyB = workingCopyEntryKey(conflictB);
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-op-continue",
+					repositoryName: "canopy",
+				});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-op-continue",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits),
+							workingCopy: {
+								entries: [conflictA],
+								changedFileCount: 1,
+								operation: "rebase",
+								canSkipOperation: false,
+							},
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.expect(HtmlLocator.role("region", { name: "Rebase in progress" }))
+					.toExist()
+					.expect(HtmlLocator.role("button", { name: "Continue" }))
+					.toBeDisabled()
+					.expect(HtmlLocator.role("button", { name: "Abort" }))
+					.toBeDisabled(false);
+
+				const keyA = workingCopyEntryKey(conflictA);
+
+				// Open conflict view and resolve the first file -> enables Continue in the banner.
+				scene
+					.click(HtmlLocator.role("button", { name: "Resolve conflicts" }))
+					.childEmit(
+						ConflictView,
+						`repo-op-continue:conflict:${keyA}`,
+						ConflictViewEvents.ResolvedFile({
+							path: "src/a.ts",
+							remainingConflictCount: 0,
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-op-continue",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							workingCopy: {
+								entries: [resolvedA],
+								changedFileCount: 1,
+								operation: "rebase",
+								canSkipOperation: false,
+							},
+							workingCopyError: null,
+							generation: 2,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.expect(HtmlLocator.role("button", { name: "Continue" }))
+					.toBeDisabled(false)
+					.click(HtmlLocator.role("button", { name: "Continue" }))
+					.expectExact(ContinueOperation)
+					// Continue hits a second stop with new conflicts (AC-079) -> keeps banner and opens ConflictView.
+					.resolve(ContinueOperation, {
+						operation: "rebase",
+						command: "git rebase --continue",
+						outcome: {
+							kind: "stoppedWithConflicts",
+							operation: "rebase",
+							conflictCount: 1,
+						},
+					})
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-op-continue",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							workingCopy: {
+								entries: [conflictB],
+								changedFileCount: 1,
+								operation: "rebase",
+								canSkipOperation: false,
+							},
+							workingCopyError: null,
+							generation: 3,
+						}),
+					)
+					.expect(HtmlLocator.role("region", { name: "Rebase in progress" }))
+					.toExist()
+					.expect(HtmlLocator.role("button", { name: "Continue" }))
+					.toBeDisabled();
+
+				expect(JSON.stringify(scene.view)).toContain(
+					`"key":"repo-op-continue:conflict:${keyB}"`,
+				);
+
+				// Resolve second conflict -> Continue completes -> removes banner and closes conflict view (AC-078).
+				const resolvedB = makeTestWorkingCopyEntry(
+					"src/b.ts",
+					"staged",
+					"modified",
+				);
+				scene
+					.childEmit(
+						ConflictView,
+						`repo-op-continue:conflict:${keyB}`,
+						ConflictViewEvents.ResolvedFile({
+							path: "src/b.ts",
+							remainingConflictCount: 0,
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-op-continue",
+							pageCount: 1,
+							generation: 4,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							workingCopy: {
+								entries: [resolvedB],
+								changedFileCount: 1,
+								operation: "rebase",
+								canSkipOperation: false,
+							},
+							workingCopyError: null,
+							generation: 4,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.expect(HtmlLocator.role("button", { name: "Continue" }))
+					.toBeDisabled(false)
+					.click(HtmlLocator.role("button", { name: "Continue" }))
+					.expectExact(ContinueOperation)
+					.resolve(ContinueOperation, {
+						operation: "rebase",
+						command: "git rebase --continue",
+						outcome: { kind: "completed" },
+					})
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-op-continue",
+							pageCount: 1,
+							generation: 5,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 5,
+						}),
+					)
+					.expect(HtmlLocator.role("region", { name: "Rebase in progress" }))
+					.toBeAbsent();
+				expect(JSON.stringify(scene.view)).not.toContain(
+					"repo-op-continue:conflict:",
+				);
+			}),
+	);
+
+	it.effect(
+		"offers Skip on empty cherry-pick resolution, confirms Abort, gates actions, and surfaces errors without retry (AC-092, AC-063, AC-071, AC-093)",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(3);
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-op-skip-abort",
+					repositoryName: "canopy",
+				});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-op-skip-abort",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits),
+							workingCopy: {
+								entries: [],
+								changedFileCount: 0,
+								operation: "cherryPick",
+								canSkipOperation: true,
+							},
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.expect(
+						HtmlLocator.role("region", { name: "Cherry-pick in progress" }),
+					)
+					.toExist()
+					.expect(HtmlLocator.role("button", { name: "Skip" }))
+					.toBeDisabled(false);
+
+				// AC-071: operation gate disables Continue, Skip, and Abort while running.
+				scene
+					.shared(OperationStateKey, {
+						runningByRepository: { "repo-op-skip-abort": "continue merge" },
+					})
+					.expect(HtmlLocator.role("button", { name: "Continue" }))
+					.toBeDisabled()
+					.expect(HtmlLocator.role("button", { name: "Skip" }))
+					.toBeDisabled()
+					.expect(HtmlLocator.role("button", { name: "Abort" }))
+					.toBeDisabled()
+					.shared(OperationStateKey, { runningByRepository: {} });
+
+				// AC-092 & AC-093: Skip runs once; failure surfaces error and never retries.
+				const skipError: CommandError = {
+					message: "Another git process is running",
+					output: "fatal: Unable to create index.lock",
+					command: "git cherry-pick --skip",
+					exitCode: 128,
+					failureClass: {
+						kind: "IndexLocked",
+						lockPath: "/repo/.git/index.lock",
+					},
+				};
+				scene
+					.click(HtmlLocator.role("button", { name: "Skip" }))
+					.expectExact(SkipOperation)
+					.fail(SkipOperation, skipError)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-op-skip-abort",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							workingCopy: {
+								entries: [],
+								changedFileCount: 0,
+								operation: "cherryPick",
+								canSkipOperation: true,
+							},
+							workingCopyError: null,
+							generation: 2,
+						}),
+					)
+					.expect(HtmlLocator.role("alert"))
+					.toExist()
+					.expect(Locator.text("Skip cherry-pick failed"))
+					.toExist()
+					.expect(Locator.text("git cherry-pick --skip"))
+					.toExist()
+					.expectNone()
+					.click(HtmlLocator.role("button", { name: "Dismiss" }))
+					.expect(Locator.text("Skip cherry-pick failed"))
+					.toBeAbsent();
+
+				// AC-063: Abort opens confirmation modal warning about lost conflict resolutions, then confirms.
+				scene.click(HtmlLocator.role("button", { name: "Abort" }));
+				expect(JSON.stringify(scene.view)).toContain(
+					'"key":"abort-operation-dialog-1"',
+				);
+				scene
+					.childEmit(
+						AbortOperationDialog,
+						"abort-operation-dialog-1",
+						AbortOperationDialogEvents.Closed(),
+					)
+					.expectNone();
+				expect(JSON.stringify(scene.view)).not.toContain(
+					'"key":"abort-operation-dialog-1"',
+				);
+
+				scene.click(HtmlLocator.role("button", { name: "Abort" }));
+				expect(JSON.stringify(scene.view)).toContain(
+					'"key":"abort-operation-dialog-2"',
+				);
+				scene
+					.childEmit(
+						AbortOperationDialog,
+						"abort-operation-dialog-2",
+						AbortOperationDialogEvents.Confirmed({ operation: "cherryPick" }),
+					)
+					.expectExact(AbortOperation)
+					.resolve(AbortOperation, {
+						operation: "cherryPick",
+						command: "git cherry-pick --abort",
+						outcome: { kind: "completed" },
+					})
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-op-skip-abort",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 3,
+						}),
+					)
+					.expect(
+						HtmlLocator.role("region", { name: "Cherry-pick in progress" }),
+					)
+					.toBeAbsent();
+			}),
+	);
+
+	it.effect(
+		"opens conflict view and operation banner automatically when pull with rebase stops on conflicts (AC-087)",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(3);
+				const conflict = makeTestWorkingCopyEntry(
+					"src/pull.ts",
+					"unstaged",
+					"conflicted",
+				);
+				const conflictKey = workingCopyEntryKey(conflict);
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-pull-conflict",
+					repositoryName: "canopy",
+				});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-pull-conflict",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits),
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.shared(OperationStateKey, {
+						runningByRepository: {
+							"repo-pull-conflict": "pull with rebase",
+						},
+					})
+					.expectNone()
+					.shared(OperationStateKey, {
+						runningByRepository: {},
+						completedRevisionByRepository: { "repo-pull-conflict": 1 },
+					})
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-pull-conflict",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							workingCopy: {
+								entries: [conflict],
+								changedFileCount: 1,
+								operation: "rebase",
+								canSkipOperation: false,
+							},
+							workingCopyError: null,
+							generation: 2,
+						}),
+					)
+					.expect(HtmlLocator.role("region", { name: "Rebase in progress" }))
+					.toExist()
+					.expect(HtmlLocator.role("button", { name: "Continue" }))
+					.toBeDisabled()
+					.expect(HtmlLocator.role("button", { name: "Abort" }))
+					.toBeDisabled(false);
+
+				expect(JSON.stringify(scene.view)).toContain(
+					`"key":"repo-pull-conflict:conflict:${conflictKey}"`,
+				);
 			}),
 	);
 });

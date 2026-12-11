@@ -32,6 +32,7 @@ const sampleStatus: WorkingCopyStatus = {
 	],
 	changedFileCount: 2,
 	operation: "none",
+	canSkipOperation: false,
 };
 
 const sampleFileDiff: WorkingCopyFileDiff = {

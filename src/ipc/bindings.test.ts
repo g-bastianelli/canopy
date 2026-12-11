@@ -38,6 +38,8 @@ import type {
 	HistoryPage,
 	LocalBranchDeletePlan,
 	OpenWorktreeResult,
+	OperationActionOutcome,
+	OperationActionResult,
 	PullRequestLookupResult,
 	PullRequestState,
 	PullRequestSummary,
@@ -584,7 +586,8 @@ function isWorkingCopyStatus(value: unknown): value is WorkingCopyStatus {
 		value !== null &&
 		"entries" in value &&
 		"changedFileCount" in value &&
-		"operation" in value
+		"operation" in value &&
+		"canSkipOperation" in value
 	);
 }
 
@@ -932,11 +935,24 @@ describe("generated IPC bindings", () => {
 			],
 			changedFileCount: 1,
 			operation: "merge",
+			canSkipOperation: false,
 		};
 		const rawStatus: unknown = status;
 		expect(
 			Schema.decodeUnknownSync(WorkingCopyStatusSchema)(rawStatus),
 		).toEqual(status);
+
+		const actionOutcome: OperationActionOutcome = {
+			kind: "stoppedWithoutConflicts",
+			operation: "rebase",
+			canSkipOperation: true,
+		};
+		const actionResult: OperationActionResult = {
+			operation: "rebase",
+			command: "git rebase --continue",
+			outcome: actionOutcome,
+		};
+		expect(actionResult.outcome.kind).toBe("stoppedWithoutConflicts");
 
 		const DiffLineRefSchema = Schema.declare<DiffLineRef>(isDiffLineRef);
 		const lineRef: DiffLineRef = { hunkIndex: 0, lineIndex: 2 };

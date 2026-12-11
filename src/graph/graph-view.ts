@@ -3,6 +3,7 @@ import { Command, Component } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { focusBranchContextMenuItemCommand } from "../branches";
 import { OperationStateKey } from "../components";
+import { historyOperationCommandLayers } from "../history";
 import {
 	OpenPullRequestUrl,
 	PullRequestsIpc,
@@ -45,6 +46,8 @@ import {
 	toggleOverflowPatch,
 } from "./graph-row-view";
 import { graphStashCommandLayers } from "./graph-stash-commands";
+import { reloadOnCompletedOperation } from "./graph-operation-actions";
+import { operationUpdateHandlers } from "./graph-operation-update";
 import { stashUpdateHandlers } from "./graph-stash-update";
 import { createInitialGraphModel } from "./graph-initial-model";
 import {
@@ -235,6 +238,7 @@ export const GraphViewNoDeps = Html.component({
 			$.evolve({ workingCopyDialogOpen: open }),
 		...checkoutUpdateHandlers,
 		...stashUpdateHandlers,
+		...operationUpdateHandlers,
 		OpenedConflictView: ($) => {
 			const patch = openConflictViewPatch($.model);
 			return patch !== null ? $.evolve(patch) : $.model;
@@ -249,7 +253,7 @@ export const GraphViewNoDeps = Html.component({
 				? $.model
 				: applyGraphPlan($, transitions.transitionRequestedReload($.model)),
 		ChangedOperationState: ($) => {
-			const plan = branchActions.reloadOnCompletedOperation(
+			const plan = reloadOnCompletedOperation(
 				$.props.repositoryId,
 				$.reads.operations,
 				$.model,
@@ -277,6 +281,7 @@ export const GraphView = GraphViewNoDeps.pipe(
 			graphBranchCommandLayers,
 			graphCheckoutCommandLayers,
 			graphStashCommandLayers,
+			historyOperationCommandLayers,
 			OpenPullRequestUrl.layer.pipe(
 				Layer.provideMerge(PullRequestsIpc.layerTauri),
 			),

@@ -16,6 +16,10 @@ import {
 	CachedConflictDraftSchema,
 	TextConflictDraftSchema,
 } from "../conflicts";
+import {
+	ActiveRepositoryOperationSchema,
+	OperationActionResultSchema,
+} from "../history";
 import { CommandErrorSchema } from "../ipc/command-error";
 import type { PullRequestStateKey } from "../pull-requests";
 import {
@@ -34,6 +38,11 @@ import {
 } from "./graph-branch-state";
 import { GraphDataSchema } from "./graph-data";
 import { GraphSnapshotSchema, HistoryPageSchema } from "./graph-ipc-schemas";
+import {
+	AbortOperationDialogState,
+	OperationErrorSchema,
+	PendingOperationActionSchema,
+} from "./graph-operation-state";
 import { RowNavDirection } from "./graph-selection";
 import {
 	DropStashDialogState,
@@ -91,6 +100,12 @@ export const GraphViewModel = Schema.Struct({
 	stashError: Schema.NullOr(StashErrorSchema),
 	conflictViewOpen: Schema.Boolean,
 	conflictDraftsByKey: Schema.Record(Schema.String, CachedConflictDraftSchema),
+	pendingOperationAction: Schema.NullOr(PendingOperationActionSchema),
+	abortOperationDialog: Schema.NullOr(AbortOperationDialogState),
+	abortOperationDialogRevision: Schema.Finite,
+	operationError: Schema.NullOr(OperationErrorSchema),
+	openConflictViewOnReload: Schema.Boolean,
+	autoOpenConflictArmed: Schema.Boolean,
 });
 export type GraphViewModel = typeof GraphViewModel.Type;
 
@@ -310,6 +325,17 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 		path: Schema.String,
 		remainingConflictCount: Schema.Finite,
 	},
+	RequestedContinueOperation: {},
+	RequestedSkipOperation: {},
+	RequestedAbortOperation: {},
+	ClosedAbortOperationDialog: {},
+	ConfirmedAbortOperation: { operation: ActiveRepositoryOperationSchema },
+	SucceededOperationAction: { result: OperationActionResultSchema },
+	FailedOperationAction: {
+		actionLabel: Schema.String,
+		error: CommandErrorSchema,
+	},
+	DismissedOperationError: {},
 	ChangedOperationState: {},
 });
 export type GraphViewMessage = typeof GraphViewMessage.Type;

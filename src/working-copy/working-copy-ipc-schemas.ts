@@ -84,7 +84,8 @@ function isWorkingCopyStatus(value: unknown): value is WorkingCopyStatus {
 		Array.isArray(value["entries"]) &&
 		value["entries"].every(isWorkingCopyEntry) &&
 		isNonNegativeInt(value["changedFileCount"]) &&
-		isRepositoryOperation(value["operation"])
+		isRepositoryOperation(value["operation"]) &&
+		typeof value["canSkipOperation"] === "boolean"
 	);
 }
 

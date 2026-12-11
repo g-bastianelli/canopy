@@ -8,6 +8,7 @@ import {
 	renderBranchContextMenu,
 } from "../branches";
 import { type OperationGate, renderCommandErrorNotice } from "../components";
+import { AbortOperationDialog } from "../history";
 import { DropStashDialog, renderStashContextMenu } from "../working-copy";
 import { BranchDialogState } from "./graph-branch-state";
 import { GraphViewMessage, type GraphViewModel } from "./graph-view-model";
@@ -147,6 +148,29 @@ function renderDropStashDialog(
 	});
 }
 
+function renderAbortOperationDialog(
+	h: Html.H<GraphViewMessage>,
+	repositoryId: string,
+	model: GraphViewModel,
+) {
+	if (model.abortOperationDialog === null) {
+		return View.text("");
+	}
+	return AbortOperationDialog(h, {
+		key: `abort-operation-dialog-${model.abortOperationDialogRevision}`,
+		props: {
+			repositoryId,
+			operation: model.abortOperationDialog.operation,
+			pending: model.pendingOperationAction === "abort",
+		},
+		onEmit: {
+			Confirmed: ({ operation }) =>
+				GraphViewMessage.ConfirmedAbortOperation({ operation }),
+			Closed: () => GraphViewMessage.ClosedAbortOperationDialog(),
+		},
+	});
+}
+
 export function renderGraphErrorBanners(
 	h: Html.H<GraphViewMessage>,
 	model: GraphViewModel,
@@ -261,5 +285,6 @@ export function renderGraphOverlays(
 			model.branchDialogRevision,
 		),
 		renderDropStashDialog(h, repositoryId, model),
+		renderAbortOperationDialog(h, repositoryId, model),
 	];
 }
