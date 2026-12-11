@@ -5,7 +5,9 @@ use tauri::{AppHandle, State};
 use crate::commands::BackendState;
 use crate::git::error::CommandError;
 use crate::git::fetch::{self, FetchResult};
-use crate::git::pull::{self, PullResult, PullStrategy, PullTarget, RepositoryPullTarget};
+use crate::git::pull::{
+    self, PullExplicitTarget, PullResult, PullStrategy, PullTarget, RepositoryPullTarget,
+};
 use crate::git::push::{self, PushMode, PushResult, PushTarget, RepositoryPushTarget};
 use crate::git::runner::ProcessRunner;
 use crate::repositories::events::{
@@ -61,6 +63,10 @@ pub(crate) fn get_latest_sync_triggers(state: State<'_, BackendState>) -> Vec<Sy
     state.repositories().latest_sync_triggers()
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "verifies branch, upstream, and optional explicit remote target identities"
+)]
 pub(crate) async fn pull_current_branch_inner(
     runner: &Arc<ProcessRunner>,
     repositories: &Arc<RepositoryRegistry>,
@@ -68,6 +74,7 @@ pub(crate) async fn pull_current_branch_inner(
     strategy: PullStrategy,
     expected_branch_identity: Option<String>,
     expected_upstream_identity: Option<String>,
+    explicit_target: Option<PullExplicitTarget>,
     events: &Arc<dyn RepositoryEventSink>,
 ) -> Result<PullResult, CommandError> {
     let runner = Arc::clone(runner);
@@ -77,12 +84,13 @@ pub(crate) async fn pull_current_branch_inner(
             strategy.operation_name(),
             events,
             move |repo_path| {
-                pull::run_pull(
+                pull::run_pull_with_target(
                     &runner,
                     &repo_path,
                     strategy,
                     expected_branch_identity.as_deref(),
                     expected_upstream_identity.as_deref(),
+                    explicit_target.as_ref(),
                 )
             },
         )
@@ -98,6 +106,7 @@ pub(crate) async fn pull_current_branch(
     strategy: PullStrategy,
     expected_branch_identity: Option<String>,
     expected_upstream_identity: Option<String>,
+    explicit_target: Option<PullExplicitTarget>,
     app_handle: AppHandle,
     state: State<'_, BackendState>,
 ) -> Result<PullResult, CommandError> {
@@ -110,6 +119,7 @@ pub(crate) async fn pull_current_branch(
         strategy,
         expected_branch_identity,
         expected_upstream_identity,
+        explicit_target,
         &events,
     )
     .await
@@ -1133,6 +1143,7 @@ sleep 30
                 PullStrategy::Default,
                 None,
                 None,
+                None,
                 &sink,
             )
             .await
@@ -1151,6 +1162,7 @@ sleep 30
                 &registries,
                 &session.id,
                 PullStrategy::Default,
+                None,
                 None,
                 None,
                 &sink,
@@ -1174,6 +1186,7 @@ sleep 30
                 PullStrategy::Rebase,
                 Some(branch_id),
                 Some(upstream_id),
+                None,
                 &sink,
             )
             .await
@@ -1181,29 +1194,19 @@ sleep 30
             assert_eq!(rebase_res.command, "git pull --rebase");
 
             let snapshot = test_sink.snapshot();
-            assert!(snapshot.contains(&RecordedSyncEvent::OpStarted(
-                session.id.clone(),
-                "pull".to_owned()
-            )));
-            assert!(snapshot.contains(&RecordedSyncEvent::OpFinished(
-                session.id.clone(),
-                "pull".to_owned(),
-                true
-            )));
-            assert!(snapshot.contains(&RecordedSyncEvent::OpFinished(
-                session.id.clone(),
-                "pull".to_owned(),
-                false
-            )));
-            assert!(snapshot.contains(&RecordedSyncEvent::OpStarted(
-                session.id.clone(),
-                "pull with rebase".to_owned()
-            )));
-            assert!(snapshot.contains(&RecordedSyncEvent::OpFinished(
-                session.id.clone(),
-                "pull with rebase".to_owned(),
-                true
-            )));
+            for expected in [
+                RecordedSyncEvent::OpStarted(session.id.clone(), "pull".to_owned()),
+                RecordedSyncEvent::OpFinished(session.id.clone(), "pull".to_owned(), true),
+                RecordedSyncEvent::OpFinished(session.id.clone(), "pull".to_owned(), false),
+                RecordedSyncEvent::OpStarted(session.id.clone(), "pull with rebase".to_owned()),
+                RecordedSyncEvent::OpFinished(
+                    session.id.clone(),
+                    "pull with rebase".to_owned(),
+                    true,
+                ),
+            ] {
+                assert!(snapshot.contains(&expected), "missing event: {expected:?}");
+            }
         });
     }
 
@@ -1274,6 +1277,7 @@ sleep 30
                     &prep,
                     &pid,
                     PullStrategy::Rebase,
+                    None,
                     None,
                     None,
                     &psink,
@@ -1388,6 +1392,7 @@ exec git-upload-pack \"$@\"
                     &prep,
                     &pid,
                     PullStrategy::Default,
+                    None,
                     None,
                     None,
                     &psink,
@@ -1505,6 +1510,7 @@ exec git-upload-pack \"$@\"
                     &prep,
                     &pid,
                     PullStrategy::Default,
+                    None,
                     None,
                     None,
                     &psink,
@@ -1699,7 +1705,18 @@ exit 0
                 session.id.clone(),
             );
             let push_handle = tauri::async_runtime::spawn(async move {
-                push_current_branch_inner(&pr, &prep, &pid, PushMode::Default, &psink).await
+                push_current_branch_inner(
+                    &pr,
+                    &prep,
+                    &pid,
+                    PushMode::Default {
+                        expected_branch_identity: None,
+                        expected_upstream_identity: None,
+                        expected_remote_identity: None,
+                    },
+                    &psink,
+                )
+                .await
             });
 
             std::thread::sleep(Duration::from_millis(120));
@@ -1760,7 +1777,18 @@ exit 0
                 session.id.clone(),
             );
             let push_handle = tauri::async_runtime::spawn(async move {
-                push_current_branch_inner(&pr, &prep, &pid, PushMode::Default, &psink).await
+                push_current_branch_inner(
+                    &pr,
+                    &prep,
+                    &pid,
+                    PushMode::Default {
+                        expected_branch_identity: None,
+                        expected_upstream_identity: None,
+                        expected_remote_identity: None,
+                    },
+                    &psink,
+                )
+                .await
             });
 
             wait_for_condition(Duration::from_secs(5), "pre-push hook started", || {
@@ -1792,18 +1820,15 @@ exit 0
             std::thread::sleep(Duration::from_millis(160));
             let snap = test_sink.snapshot();
             assert!(
-                !snap.iter().any(|ev| matches!(
-                    ev,
-                    RecordedSyncEvent::OpStarted(_, op) if op == "commit"
-                )),
-                "commit must wait while push holds the operation lock"
+                !snap
+                    .iter()
+                    .any(|ev| matches!(ev, RecordedSyncEvent::OpStarted(_, op) if op == "commit"))
             );
             assert!(
                 !snap.iter().any(|ev| matches!(
                     ev,
                     RecordedSyncEvent::AutoFetch(_, AutoFetchState::Running)
-                )),
-                "auto-fetch must delay while push runs (AC-071)"
+                ))
             );
 
             fs::write(&push_release, b"go").expect("release pre-push hook");
@@ -1858,7 +1883,11 @@ exit 0
                 &runner,
                 &registries,
                 &session.id,
-                PushMode::Default,
+                PushMode::Default {
+                    expected_branch_identity: None,
+                    expected_upstream_identity: None,
+                    expected_remote_identity: None,
+                },
                 &sink,
             )
             .await

@@ -1,11 +1,12 @@
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::git::error::{CommandError, FailureClass};
+use crate::git::error::{CommandError, FailureClass, format_command_line};
+use crate::git::fetch::parse_remotes_list;
 use crate::git::runner::{GitRunMode, ProcessRunner};
 use crate::git::status::{RepositoryOperation, read_working_copy_status};
 use crate::repositories::registry::RepositoryId;
@@ -75,6 +76,15 @@ pub enum PullTarget {
 pub struct RepositoryPullTarget {
     pub repository_id: RepositoryId,
     pub target: PullTarget,
+}
+
+/// Explicit remote and source ref for pulling when the branch has no
+/// configured upstream (used after a rejected first push, AC-045).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PullExplicitTarget {
+    pub remote_identity: String,
+    pub merge_identity: String,
 }
 
 /// Outcome of running `git pull` on the current branch (AC-041, AC-087).
@@ -320,6 +330,29 @@ fn encode_bytes_hex(bytes: &[u8]) -> String {
     out
 }
 
+const fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_bytes_hex(hex: &str) -> Option<Vec<u8>> {
+    let (pairs, remainder) = hex.as_bytes().as_chunks::<2>();
+    if !remainder.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(pairs.len());
+    for &[hi, lo] in pairs {
+        let high = hex_nibble(hi)?;
+        let low = hex_nibble(lo)?;
+        out.push((high << 4) | low);
+    }
+    Some(out)
+}
+
 fn encode_upstream_identity(remote: &[u8], merge: &[u8]) -> String {
     format!("{}:{}", encode_bytes_hex(remote), encode_bytes_hex(merge))
 }
@@ -461,12 +494,110 @@ fn fetch_and_check_divergence(
 /// configuration (`Default`) or an explicit one-shot strategy (`Rebase`/`Merge`),
 /// detecting divergent pulls without a configured strategy before running `git pull`
 /// (AC-041, AC-042, AC-087, AC-046, D8).
+#[cfg(test)]
 pub(crate) fn run_pull(
     runner: &ProcessRunner,
     repo_path: &Path,
     strategy: PullStrategy,
     expected_branch_identity: Option<&str>,
     expected_upstream_identity: Option<&str>,
+) -> Result<PullResult, CommandError> {
+    run_pull_with_target(
+        runner,
+        repo_path,
+        strategy,
+        expected_branch_identity,
+        expected_upstream_identity,
+        None,
+    )
+}
+
+struct ResolvedPullTarget {
+    remote: Vec<u8>,
+    merge: Vec<u8>,
+    upstream_display: String,
+    args: Vec<OsString>,
+    equivalent_command: String,
+}
+
+fn resolve_explicit_pull_target(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    strategy: PullStrategy,
+    explicit: &PullExplicitTarget,
+    config_stdout: &[u8],
+) -> Result<ResolvedPullTarget, CommandError> {
+    let remotes_out = runner.run_git(repo_path, GitRunMode::Read, ["remote"])?;
+    let remotes = parse_remotes_list(&remotes_out.stdout)?;
+    let remote = remotes
+        .into_iter()
+        .find(|candidate| encode_bytes_hex(candidate) == explicit.remote_identity)
+        .ok_or_else(|| CommandError::internal("Selected remote is no longer configured."))?;
+
+    let merge = decode_bytes_hex(&explicit.merge_identity).ok_or_else(|| {
+        CommandError::internal("Refused pull because target ref identity is invalid.")
+    })?;
+    validate_merge_source_ref(&merge)?;
+    crate::git::fetch::validate_remote_fetch_config(config_stdout, &remote)?;
+
+    let mut args: Vec<OsString> = strategy.args().iter().map(OsString::from).collect();
+    args.push(OsString::from("--"));
+    args.push(OsString::from_vec(remote.clone()));
+    args.push(OsString::from_vec(merge.clone()));
+    let equivalent_command = format_command_line("git", &args);
+    let upstream_display = format_fallback_upstream(&remote, &merge);
+
+    Ok(ResolvedPullTarget {
+        remote,
+        merge,
+        upstream_display,
+        args,
+        equivalent_command,
+    })
+}
+
+fn resolve_configured_pull_target(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    branch_name: &str,
+    strategy: PullStrategy,
+    config: &BranchPullConfig,
+    expected_upstream_identity: Option<&str>,
+) -> Result<ResolvedPullTarget, CommandError> {
+    let (Some(remote), Some(merge)) = (config.remote.as_deref(), config.merge.as_deref()) else {
+        return Err(CommandError::internal(format!(
+            "Branch `{branch_name}` has no upstream branch configured."
+        )));
+    };
+
+    let upstream_identity = encode_upstream_identity(remote, merge);
+    if let Some(exp_upstream_identity) = expected_upstream_identity
+        && upstream_identity != exp_upstream_identity
+    {
+        let current_upstream = resolve_upstream_display_name(runner, repo_path, remote, merge);
+        return Err(CommandError::internal(format!(
+            "Upstream for branch `{branch_name}` changed before pull started (current upstream: `{current_upstream}`)."
+        )));
+    }
+
+    Ok(ResolvedPullTarget {
+        remote: remote.to_vec(),
+        merge: merge.to_vec(),
+        upstream_display: resolve_upstream_display_name(runner, repo_path, remote, merge),
+        args: strategy.args().iter().map(OsString::from).collect(),
+        equivalent_command: strategy.equivalent_command().to_owned(),
+    })
+}
+
+/// Variant of `run_pull` that also accepts an explicit remote/ref target when
+/// the branch has no configured upstream yet (AC-045 after rejected first push).
+pub(crate) fn run_pull_with_target(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    strategy: PullStrategy,
+    expected_branch_identity: Option<&str>,
+    expected_upstream_identity: Option<&str>,
+    explicit_target: Option<&PullExplicitTarget>,
 ) -> Result<PullResult, CommandError> {
     let CurrentHeadBranch::Branch {
         name: branch_name,
@@ -488,23 +619,20 @@ pub(crate) fn run_pull(
     }
 
     let (config, config_stdout) = read_pull_config(runner, repo_path, &branch_bytes)?;
-    let (Some(remote), Some(merge)) = (config.remote.as_deref(), config.merge.as_deref()) else {
-        return Err(CommandError::internal(format!(
-            "Branch `{branch_name}` has no upstream branch configured."
-        )));
+    let resolved = match explicit_target {
+        Some(target) => {
+            resolve_explicit_pull_target(runner, repo_path, strategy, target, &config_stdout)?
+        }
+        None => resolve_configured_pull_target(
+            runner,
+            repo_path,
+            &branch_name,
+            strategy,
+            &config,
+            expected_upstream_identity,
+        )?,
     };
 
-    let upstream_identity = encode_upstream_identity(remote, merge);
-    if let Some(exp_upstream_identity) = expected_upstream_identity
-        && upstream_identity != exp_upstream_identity
-    {
-        let current_upstream = resolve_upstream_display_name(runner, repo_path, remote, merge);
-        return Err(CommandError::internal(format!(
-            "Upstream for branch `{branch_name}` changed before pull started (current upstream: `{current_upstream}`)."
-        )));
-    }
-
-    let equivalent_command = strategy.equivalent_command();
     let upstream = if strategy == PullStrategy::Default && !config.has_strategy {
         fetch_and_check_divergence(
             runner,
@@ -512,14 +640,14 @@ pub(crate) fn run_pull(
             &DivergencePreflightTarget {
                 branch_name: &branch_name,
                 branch_bytes: &branch_bytes,
-                remote,
-                merge,
+                remote: &resolved.remote,
+                merge: &resolved.merge,
                 config_stdout: &config_stdout,
-                equivalent_command,
+                equivalent_command: &resolved.equivalent_command,
             },
         )?
     } else {
-        resolve_upstream_display_name(runner, repo_path, remote, merge)
+        resolved.upstream_display
     };
 
     let before_status = read_working_copy_status(runner, repo_path).ok();
@@ -530,12 +658,12 @@ pub(crate) fn run_pull(
         .as_ref()
         .is_some_and(|status| status.entries.iter().any(|entry| entry.conflicted));
 
-    let output = runner.run_git_output(repo_path, GitRunMode::Mutation, strategy.args())?;
+    let output = runner.run_git_output(repo_path, GitRunMode::Mutation, resolved.args)?;
     if output.success {
         return Ok(PullResult {
             branch: branch_name,
             upstream,
-            command: equivalent_command.to_owned(),
+            command: resolved.equivalent_command,
             strategy,
             stopped_with_conflicts: false,
             operation: RepositoryOperation::None,
@@ -544,7 +672,7 @@ pub(crate) fn run_pull(
 
     if let Some(lock_path) = runner.detect_index_lock(repo_path) {
         return Err(CommandError::from_git_failure(
-            equivalent_command.to_owned(),
+            resolved.equivalent_command,
             output.exit_code,
             &output.stdout,
             &output.stderr,
@@ -562,7 +690,7 @@ pub(crate) fn run_pull(
         return Ok(PullResult {
             branch: branch_name,
             upstream,
-            command: equivalent_command.to_owned(),
+            command: resolved.equivalent_command,
             strategy,
             stopped_with_conflicts: true,
             operation: after_status.operation,
@@ -570,7 +698,7 @@ pub(crate) fn run_pull(
     }
 
     Err(CommandError::from_git_failure(
-        equivalent_command.to_owned(),
+        resolved.equivalent_command,
         output.exit_code,
         &output.stdout,
         &output.stderr,
@@ -1575,5 +1703,88 @@ mod tests {
                 .expect("verify hijack absent")
                 .success
         );
+    }
+
+    #[test]
+    fn explicit_target_pull_handles_fast_forward_and_divergent_without_upstream() {
+        let temp = TempDir::new().expect("temp dir");
+        let runner = isolated_git_runner(temp.path());
+        let (_bare, seed, local) = setup_bare_and_two_clones(&runner, &temp);
+
+        runner
+            .run_git(&seed, GitRunMode::Mutation, ["checkout", "-b", "feat/coll"])
+            .expect("checkout feat/coll on seed");
+        git_commit(&runner, &seed, "seed1.txt", "s1\n", "seed commit 1");
+        runner
+            .run_git(&seed, GitRunMode::Mutation, ["push", "origin", "feat/coll"])
+            .expect("push feat/coll");
+
+        // Local branch of same name without upstream configured.
+        runner
+            .run_git(
+                &local,
+                GitRunMode::Mutation,
+                ["checkout", "-b", "feat/coll"],
+            )
+            .expect("checkout feat/coll locally");
+
+        let explicit = PullExplicitTarget {
+            remote_identity: encode_bytes_hex(b"origin"),
+            merge_identity: encode_bytes_hex(b"refs/heads/feat/coll"),
+        };
+        let branch_id = encode_bytes_hex(b"feat/coll");
+
+        let ff = run_pull_with_target(
+            &runner,
+            &local,
+            PullStrategy::Default,
+            Some(&branch_id),
+            None,
+            Some(&explicit),
+        )
+        .expect("explicit fast-forward pull succeeds");
+        assert_eq!(ff.upstream, "origin/feat/coll");
+        assert_eq!(ff.command, "git pull -- origin refs/heads/feat/coll");
+
+        // Now diverge both sides and verify DivergentPullWithoutStrategy + one-shot Rebase.
+        git_commit(&runner, &seed, "seed2.txt", "s2\n", "seed commit 2");
+        runner
+            .run_git(&seed, GitRunMode::Mutation, ["push", "origin", "feat/coll"])
+            .expect("push seed commit 2");
+        git_commit(&runner, &local, "local1.txt", "l1\n", "local commit 1");
+
+        let div_err = run_pull_with_target(
+            &runner,
+            &local,
+            PullStrategy::Default,
+            Some(&branch_id),
+            None,
+            Some(&explicit),
+        )
+        .expect_err("divergent explicit pull without strategy stops");
+        assert!(matches!(
+            div_err.failure_class,
+            FailureClass::DivergentPullWithoutStrategy(_)
+        ));
+        assert_eq!(
+            div_err.command.as_deref(),
+            Some("git pull -- origin refs/heads/feat/coll")
+        );
+
+        let rebased = run_pull_with_target(
+            &runner,
+            &local,
+            PullStrategy::Rebase,
+            Some(&branch_id),
+            None,
+            Some(&explicit),
+        )
+        .expect("explicit rebase pull succeeds");
+        assert_eq!(
+            rebased.command,
+            "git pull --rebase -- origin refs/heads/feat/coll"
+        );
+        assert!(local.join("seed2.txt").exists());
+        assert!(local.join("local1.txt").exists());
     }
 }

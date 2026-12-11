@@ -4,6 +4,7 @@ import type {
 	AutoFetchState,
 	AutoFetchStatusEvent,
 	FetchResult,
+	PullExplicitTarget,
 	PullResult,
 	PullStrategy,
 	PullTarget,
@@ -41,6 +42,17 @@ export const PullStrategySchema = Schema.declare<PullStrategy>(isPullStrategy);
 
 export const PullStrategyChoiceSchema = Schema.Literals(["rebase", "merge"]);
 export type PullStrategyChoice = typeof PullStrategyChoiceSchema.Type;
+
+function isPullExplicitTarget(value: unknown): value is PullExplicitTarget {
+	return (
+		isRecord(value) &&
+		typeof value["remoteIdentity"] === "string" &&
+		typeof value["mergeIdentity"] === "string"
+	);
+}
+
+export const PullExplicitTargetSchema =
+	Schema.declare<PullExplicitTarget>(isPullExplicitTarget);
 
 export function isPullTarget(value: unknown): value is PullTarget {
 	if (!isRecord(value) || typeof value["kind"] !== "string") {
@@ -187,13 +199,21 @@ export function isRepositoryPushTarget(
 	);
 }
 
+function isNullableString(value: unknown): boolean {
+	return value === null || typeof value === "string";
+}
+
 function isPushMode(value: unknown): value is PushMode {
 	if (!isRecord(value) || typeof value["kind"] !== "string") {
 		return false;
 	}
 	switch (value["kind"]) {
 		case "default": {
-			return true;
+			return (
+				isNullableString(value["expectedBranchIdentity"]) &&
+				isNullableString(value["expectedUpstreamIdentity"]) &&
+				isNullableString(value["expectedRemoteIdentity"])
+			);
 		}
 		case "setUpstream": {
 			return (
@@ -204,6 +224,7 @@ function isPushMode(value: unknown): value is PushMode {
 		case "forceWithLease": {
 			return (
 				typeof value["expectedBranchIdentity"] === "string" &&
+				typeof value["expectedLocalOid"] === "string" &&
 				typeof value["remoteIdentity"] === "string" &&
 				typeof value["dstRefIdentity"] === "string" &&
 				typeof value["expectedRemoteOid"] === "string" &&

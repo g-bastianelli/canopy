@@ -1,9 +1,15 @@
 import { Schema } from "effect";
 import type { OperationGate } from "../components";
-import type { CommandError, PullStrategy, TabEntry } from "../ipc/bindings";
+import type {
+	CommandError,
+	PullExplicitTarget,
+	PullStrategy,
+	TabEntry,
+} from "../ipc/bindings";
 import { CommandErrorSchema } from "../ipc/command-error";
 import {
 	clearRepositorySyncMapEntry,
+	PullExplicitTargetSchema,
 	PullStrategySchema,
 	PushModeSchema,
 	pruneRepositorySyncMapEntries,
@@ -27,6 +33,7 @@ export const SyncErrorEntrySchema = Schema.Struct({
 	strategy: Schema.NullOr(PullStrategySchema),
 	expectedBranchIdentity: Schema.NullOr(Schema.String),
 	expectedUpstreamIdentity: Schema.NullOr(Schema.String),
+	explicitTarget: Schema.NullOr(PullExplicitTargetSchema),
 	pushMode: Schema.NullOr(PushModeSchema),
 	error: CommandErrorSchema,
 });
@@ -37,6 +44,7 @@ export const DivergentPullStateSchema = Schema.Struct({
 	branchIdentity: Schema.String,
 	upstream: Schema.String,
 	upstreamIdentity: Schema.String,
+	explicitTarget: Schema.NullOr(PullExplicitTargetSchema),
 	ahead: Schema.Finite,
 	behind: Schema.Finite,
 });
@@ -176,6 +184,7 @@ export function applyFetchFailure(
 				strategy: null,
 				expectedBranchIdentity: null,
 				expectedUpstreamIdentity: null,
+				explicitTarget: null,
 				pushMode: null,
 				error,
 			},
@@ -193,12 +202,14 @@ export function planStartPull(
 	syncState: SyncStateValue,
 	repositoryId: string,
 	strategy: PullStrategy,
+	explicitTarget: PullExplicitTarget | null = null,
 ) {
 	if (gate.busy || repositoryId in slice.pendingSyncByRepository) {
 		return null;
 	}
 	if (
 		strategy === "default" &&
+		explicitTarget === null &&
 		readRepositorySyncState(syncState, repositoryId).pullTarget?.kind !==
 			"available"
 	) {
@@ -252,6 +263,7 @@ export function applyPullFailure(
 	strategy: PullStrategy,
 	expectedBranchIdentity: string | null,
 	expectedUpstreamIdentity: string | null,
+	explicitTarget: PullExplicitTarget | null,
 	error: CommandError,
 ) {
 	const pendingSyncByRepository = clearRepositorySyncMapEntry(
@@ -273,6 +285,7 @@ export function applyPullFailure(
 					branchIdentity: error.failureClass.branchIdentity,
 					upstream: error.failureClass.upstream,
 					upstreamIdentity: error.failureClass.upstreamIdentity,
+					explicitTarget,
 					ahead: error.failureClass.ahead,
 					behind: error.failureClass.behind,
 				},
@@ -289,6 +302,7 @@ export function applyPullFailure(
 				strategy,
 				expectedBranchIdentity,
 				expectedUpstreamIdentity,
+				explicitTarget,
 				pushMode: null,
 				error,
 			},

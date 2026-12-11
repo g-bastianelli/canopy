@@ -24,9 +24,12 @@ function isPushRejectedFailure(value: Record<string, unknown>): boolean {
 	return (
 		typeof value["branch"] === "string" &&
 		typeof value["branchIdentity"] === "string" &&
+		typeof value["expectedLocalOid"] === "string" &&
 		typeof value["remote"] === "string" &&
 		typeof value["remoteIdentity"] === "string" &&
 		typeof value["upstream"] === "string" &&
+		(value["upstreamIdentity"] === null ||
+			typeof value["upstreamIdentity"] === "string") &&
 		typeof value["dstRefIdentity"] === "string" &&
 		typeof value["expectedRemoteOid"] === "string" &&
 		isFiniteNumber(value["ahead"]) &&

@@ -20,7 +20,9 @@ use crate::git::fetch::FetchResult;
 use crate::git::graph::GraphSnapshot;
 use crate::git::history::{DEFAULT_HISTORY_PAGE_SIZE, GraphCommit, HistoryPage};
 use crate::git::patch::DiffLineRef;
-use crate::git::pull::{PullResult, PullStrategy, PullTarget, RepositoryPullTarget};
+use crate::git::pull::{
+    PullExplicitTarget, PullResult, PullStrategy, PullTarget, RepositoryPullTarget,
+};
 use crate::git::push::{PushMode, PushRemoteOption, PushResult, PushTarget, RepositoryPushTarget};
 use crate::git::refs::{
     BranchUpstream, HeadState, LocalBranchRef, RemoteBranchRef, RepositoryRefs, TagRef,
@@ -161,6 +163,7 @@ pub fn render_typescript_bindings() -> String {
         ResolveConflictResult::decl(&cfg),
         FetchResult::decl(&cfg),
         PullStrategy::decl(&cfg),
+        PullExplicitTarget::decl(&cfg),
         PullTarget::decl(&cfg),
         RepositoryPullTarget::decl(&cfg),
         PullResult::decl(&cfg),
@@ -275,6 +278,7 @@ mod tests {
         "export type ResolveConflictResult =",
         "export type FetchResult =",
         "export type PullStrategy =",
+        "export type PullExplicitTarget =",
         "export type PullTarget =",
         "export type RepositoryPullTarget =",
         "export type PullResult =",

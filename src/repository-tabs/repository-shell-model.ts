@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import {
+	PullExplicitTargetSchema,
 	PullStrategyChoiceSchema,
 	PullStrategySchema,
 	PushModeSchema,
@@ -143,6 +144,14 @@ export const RepositoryShellMessage = UiSchema.TaggedEnum({
 		strategy: PullStrategyChoiceSchema,
 		branchIdentity: Schema.String,
 		upstreamIdentity: Schema.String,
+		explicitTarget: Schema.NullOr(PullExplicitTargetSchema),
+	},
+	RetriedPull: {
+		repositoryId: Schema.String,
+		strategy: PullStrategySchema,
+		expectedBranchIdentity: Schema.NullOr(Schema.String),
+		expectedUpstreamIdentity: Schema.NullOr(Schema.String),
+		explicitTarget: Schema.NullOr(PullExplicitTargetSchema),
 	},
 	ClosedPullStrategyDialog: { repositoryId: Schema.String },
 	SucceededPull: { repositoryId: Schema.String },
@@ -151,19 +160,32 @@ export const RepositoryShellMessage = UiSchema.TaggedEnum({
 		strategy: PullStrategySchema,
 		expectedBranchIdentity: Schema.NullOr(Schema.String),
 		expectedUpstreamIdentity: Schema.NullOr(Schema.String),
+		explicitTarget: Schema.NullOr(PullExplicitTargetSchema),
 		error: CommandErrorSchema,
 	},
 	ClickedPush: { repositoryId: Schema.String },
+	RetriedPush: {
+		repositoryId: Schema.String,
+		mode: PushModeSchema,
+	},
 	ConfirmedPushRemote: {
 		repositoryId: Schema.String,
 		remoteIdentity: Schema.String,
 		branchIdentity: Schema.String,
 	},
 	ClosedPushRemoteDialog: { repositoryId: Schema.String },
-	RequestedPullAfterPushRejected: { repositoryId: Schema.String },
+	RequestedPullAfterPushRejected: {
+		repositoryId: Schema.String,
+		branchIdentity: Schema.String,
+		upstreamIdentity: Schema.NullOr(Schema.String),
+		remoteIdentity: Schema.String,
+		dstRefIdentity: Schema.String,
+		setUpstream: Schema.Boolean,
+	},
 	ConfirmedForcePushWithLease: {
 		repositoryId: Schema.String,
 		branchIdentity: Schema.String,
+		expectedLocalOid: Schema.String,
 		remoteIdentity: Schema.String,
 		dstRefIdentity: Schema.String,
 		expectedRemoteOid: Schema.String,

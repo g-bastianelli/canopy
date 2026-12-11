@@ -18,6 +18,7 @@ export {
 } from "./sync-error-report";
 export { SyncIpc } from "./sync-ipc";
 export {
+	PullExplicitTargetSchema,
 	type PullStrategyChoice,
 	PullStrategyChoiceSchema,
 	PullStrategySchema,

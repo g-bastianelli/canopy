@@ -23,7 +23,7 @@ export type ExecutablesInfo = { git: string | null, gh: string | null, paradev: 
 
 export type DivergentPullInfo = { branch: string, branchIdentity: string, upstream: string, upstreamIdentity: string, ahead: number, behind: number, };
 
-export type PushRejectedInfo = { branch: string, branchIdentity: string, remote: string, remoteIdentity: string, upstream: string, dstRefIdentity: string, expectedRemoteOid: string, ahead: number, behind: number, canPull: boolean, canForceWithLease: boolean, setUpstream: boolean, };
+export type PushRejectedInfo = { branch: string, branchIdentity: string, expectedLocalOid: string, remote: string, remoteIdentity: string, upstream: string, upstreamIdentity: string | null, dstRefIdentity: string, expectedRemoteOid: string, ahead: number, behind: number, canPull: boolean, canForceWithLease: boolean, setUpstream: boolean, };
 
 export type FailureClass = { "kind": "IndexLocked", lockPath: string, } | { "kind": "CheckoutBlockedByLocalChanges" } | { "kind": "DivergentPullWithoutStrategy" } & DivergentPullInfo | { "kind": "PushRejected" } & PushRejectedInfo | { "kind": "Other" };
 
@@ -159,6 +159,8 @@ export type FetchResult = { command: string, };
 
 export type PullStrategy = "default" | "rebase" | "merge";
 
+export type PullExplicitTarget = { remoteIdentity: string, mergeIdentity: string, };
+
 export type PullTarget = { "kind": "available", branch: string, upstream: string, } | { "kind": "noUpstream", branch: string, } | { "kind": "detached" } | { "kind": "unborn", branch: string, } | { "kind": "unavailable", error: CommandError, };
 
 export type RepositoryPullTarget = { repositoryId: RepositoryId, target: PullTarget, };
@@ -171,7 +173,7 @@ export type PushTarget = { "kind": "upstream", branch: string, branchIdentity: s
 
 export type RepositoryPushTarget = { repositoryId: RepositoryId, target: PushTarget, };
 
-export type PushMode = { "kind": "default" } | { "kind": "setUpstream", remoteIdentity: string, expectedBranchIdentity: string, } | { "kind": "forceWithLease", expectedBranchIdentity: string, remoteIdentity: string, dstRefIdentity: string, expectedRemoteOid: string, setUpstream: boolean, };
+export type PushMode = { "kind": "default", expectedBranchIdentity: string | null, expectedUpstreamIdentity: string | null, expectedRemoteIdentity: string | null, } | { "kind": "setUpstream", remoteIdentity: string, expectedBranchIdentity: string, } | { "kind": "forceWithLease", expectedBranchIdentity: string, expectedLocalOid: string, remoteIdentity: string, dstRefIdentity: string, expectedRemoteOid: string, setUpstream: boolean, };
 
 export type PushResult = { branch: string, remote: string, upstream: string, command: string, setUpstream: boolean, forcedWithLease: boolean, };
 

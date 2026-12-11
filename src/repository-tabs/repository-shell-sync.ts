@@ -1,27 +1,12 @@
-import { Command, type Component, View } from "effect/ui";
-import type { Html } from "effect/ui/html";
-import {
-	type OperationGate,
-	type OperationStateKey,
-	readOperationGate,
-	renderCommandErrorNotice,
-} from "../components";
-import type {
-	PullStrategy,
-	PullTarget,
-	PushTarget,
-	TabEntry,
-} from "../ipc/bindings";
+import { Command, type Component } from "effect/ui";
+import { type OperationStateKey, readOperationGate } from "../components";
+import type { PullExplicitTarget, PullStrategy } from "../ipc/bindings";
 import {
 	clearRepositorySyncMapEntry,
 	FetchAllRemotes,
 	PullCurrentBranch,
-	readRepositorySyncState,
-	renderAutoFetchFailureNotice,
 	type SyncStateKey,
-	type SyncStateValue,
 } from "../sync";
-import { renderWorktreeNotice } from "../worktrees";
 import {
 	RepositoryShellMessage,
 	type RepositoryShellModel,
@@ -34,10 +19,6 @@ import {
 	planStartFetch,
 	planStartPull,
 } from "./sync-shell";
-import {
-	renderActivePullStrategyDialog,
-	renderActiveSyncErrorBanner,
-} from "./sync-shell-views";
 
 type RepositoryShellUpdateCtx = Component.Update<
 	RepositoryShellModel,
@@ -58,6 +39,7 @@ export function dispatchPull(
 	strategy: PullStrategy,
 	expectedBranchIdentity: string | null = null,
 	expectedUpstreamIdentity: string | null = null,
+	explicitTarget: PullExplicitTarget | null = null,
 ) {
 	const patch = planStartPull(
 		$.model,
@@ -65,6 +47,7 @@ export function dispatchPull(
 		$.reads.sync,
 		repositoryId,
 		strategy,
+		explicitTarget,
 	);
 	if (patch === null) {
 		return $.model;
@@ -75,6 +58,7 @@ export function dispatchPull(
 			strategy,
 			expectedBranchIdentity,
 			expectedUpstreamIdentity,
+			explicitTarget,
 		}).pipe(
 			Command.match({
 				onSuccess: () => RepositoryShellMessage.SucceededPull({ repositoryId }),
@@ -84,6 +68,7 @@ export function dispatchPull(
 						strategy,
 						expectedBranchIdentity,
 						expectedUpstreamIdentity,
+						explicitTarget,
 						error,
 					}),
 			}),
@@ -145,14 +130,47 @@ export const syncUpdateHandlers = {
 			strategy,
 			branchIdentity,
 			upstreamIdentity,
+			explicitTarget,
 		}: {
 			readonly repositoryId: string;
 			readonly strategy: "rebase" | "merge";
 			readonly branchIdentity: string;
 			readonly upstreamIdentity: string;
+			readonly explicitTarget: PullExplicitTarget | null;
 		},
 	) =>
-		dispatchPull($, repositoryId, strategy, branchIdentity, upstreamIdentity),
+		dispatchPull(
+			$,
+			repositoryId,
+			strategy,
+			branchIdentity,
+			explicitTarget !== null ? null : upstreamIdentity,
+			explicitTarget,
+		),
+	RetriedPull: (
+		$: RepositoryShellUpdateCtx,
+		{
+			repositoryId,
+			strategy,
+			expectedBranchIdentity,
+			expectedUpstreamIdentity,
+			explicitTarget,
+		}: {
+			readonly repositoryId: string;
+			readonly strategy: PullStrategy;
+			readonly expectedBranchIdentity: string | null;
+			readonly expectedUpstreamIdentity: string | null;
+			readonly explicitTarget: PullExplicitTarget | null;
+		},
+	) =>
+		dispatchPull(
+			$,
+			repositoryId,
+			strategy,
+			expectedBranchIdentity,
+			expectedUpstreamIdentity,
+			explicitTarget,
+		),
 	ClosedPullStrategyDialog: (
 		$: RepositoryShellUpdateCtx,
 		{ repositoryId }: { readonly repositoryId: string },
@@ -174,13 +192,15 @@ export const syncUpdateHandlers = {
 			strategy,
 			expectedBranchIdentity,
 			expectedUpstreamIdentity,
+			explicitTarget,
 			error,
 		}: {
 			readonly repositoryId: string;
 			readonly strategy: PullStrategy;
 			readonly expectedBranchIdentity: string | null;
 			readonly expectedUpstreamIdentity: string | null;
-			readonly error: Parameters<typeof applyPullFailure>[5];
+			readonly explicitTarget: PullExplicitTarget | null;
+			readonly error: Parameters<typeof applyPullFailure>[6];
 		},
 	) =>
 		$.evolve(
@@ -190,6 +210,7 @@ export const syncUpdateHandlers = {
 				strategy,
 				expectedBranchIdentity,
 				expectedUpstreamIdentity,
+				explicitTarget,
 				error,
 			),
 		),
@@ -216,140 +237,3 @@ export const syncUpdateHandlers = {
 	ClickedDismissAutoFetchError: ($: RepositoryShellUpdateCtx) =>
 		$.evolve({ expandedAutoFetchErrorRepositoryId: null }),
 };
-
-function findExpandedAutoFetchError(
-	tabs: ReadonlyArray<TabEntry>,
-	sync: SyncStateValue,
-	expandedRepositoryId: string | null,
-) {
-	if (expandedRepositoryId === null) {
-		return null;
-	}
-	const tab = tabs.find(
-		(entry) =>
-			entry.status === "open" && entry.repository.id === expandedRepositoryId,
-	);
-	if (tab === undefined || tab.status !== "open") {
-		return null;
-	}
-	const state = readRepositorySyncState(sync, tab.repository.id);
-	return state.autoFetch.state === "failed"
-		? { repositoryName: tab.repository.name, error: state.autoFetch.error }
-		: null;
-}
-
-export function renderShellFeedbackBanners(
-	h: Html.H<RepositoryShellMessage>,
-	model: RepositoryShellModel,
-	sync: SyncStateValue,
-	activeRepoId: string | null,
-	activeGate: OperationGate,
-	activePullTarget: PullTarget | null,
-	activePushTarget: PushTarget | null,
-) {
-	const activeSyncError =
-		activeRepoId !== null
-			? (model.syncErrorsByRepository[activeRepoId] ?? null)
-			: null;
-	const activePendingSync =
-		activeRepoId !== null
-			? (model.pendingSyncByRepository[activeRepoId] ?? null)
-			: null;
-	const expandedAutoFetchError = findExpandedAutoFetchError(
-		model.tabs,
-		sync,
-		model.expandedAutoFetchErrorRepositoryId,
-	);
-
-	return [
-		model.shellError !== null
-			? renderCommandErrorNotice(h, {
-					action: model.shellError.action,
-					error: model.shellError.error,
-					onDismiss: RepositoryShellMessage.ClickedDismissError(),
-				})
-			: View.text(""),
-		activeRepoId !== null
-			? renderActiveSyncErrorBanner(h, {
-					errorEntry: activeSyncError,
-					gate: activeGate,
-					pendingAction: activePendingSync,
-					pullTarget: activePullTarget,
-					pushTarget: activePushTarget,
-					onRetryFetch: RepositoryShellMessage.ClickedFetch({
-						repositoryId: activeRepoId,
-					}),
-					onRetryPull: (
-						strategy,
-						expectedBranchIdentity,
-						expectedUpstreamIdentity,
-					) =>
-						strategy !== "default" &&
-						expectedBranchIdentity !== null &&
-						expectedUpstreamIdentity !== null
-							? RepositoryShellMessage.SelectedPullStrategy({
-									repositoryId: activeRepoId,
-									strategy,
-									branchIdentity: expectedBranchIdentity,
-									upstreamIdentity: expectedUpstreamIdentity,
-								})
-							: RepositoryShellMessage.ClickedPull({
-									repositoryId: activeRepoId,
-									strategy: "default",
-								}),
-					onRetryPush: (mode) =>
-						mode.kind === "setUpstream"
-							? RepositoryShellMessage.ConfirmedPushRemote({
-									repositoryId: activeRepoId,
-									remoteIdentity: mode.remoteIdentity,
-									branchIdentity: mode.expectedBranchIdentity,
-								})
-							: RepositoryShellMessage.ClickedPush({
-									repositoryId: activeRepoId,
-								}),
-					onDismiss: RepositoryShellMessage.ClickedDismissSyncError({
-						repositoryId: activeRepoId,
-					}),
-				})
-			: View.text(""),
-		expandedAutoFetchError !== null
-			? renderAutoFetchFailureNotice(h, {
-					repositoryName: expandedAutoFetchError.repositoryName,
-					error: expandedAutoFetchError.error,
-					onDismiss: RepositoryShellMessage.ClickedDismissAutoFetchError(),
-				})
-			: View.text(""),
-		model.worktreeNotice !== null
-			? renderWorktreeNotice(
-					h,
-					model.worktreeNotice,
-					RepositoryShellMessage.ClickedDismissWorktreeNotice(),
-				)
-			: View.text(""),
-	];
-}
-
-export function renderShellPullDialog(
-	h: Html.H<RepositoryShellMessage>,
-	model: RepositoryShellModel,
-	activeRepoId: string | null,
-) {
-	if (activeRepoId === null) {
-		return View.text("");
-	}
-	return renderActivePullStrategyDialog(h, {
-		repositoryId: activeRepoId,
-		divergent: model.divergentPullByRepository[activeRepoId] ?? null,
-		pendingAction: model.pendingSyncByRepository[activeRepoId] ?? null,
-		onSelectStrategy: (strategy, branchIdentity, upstreamIdentity) =>
-			RepositoryShellMessage.SelectedPullStrategy({
-				repositoryId: activeRepoId,
-				strategy,
-				branchIdentity,
-				upstreamIdentity,
-			}),
-		onClose: RepositoryShellMessage.ClosedPullStrategyDialog({
-			repositoryId: activeRepoId,
-		}),
-	});
-}

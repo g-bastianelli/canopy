@@ -2466,6 +2466,7 @@ describe("RepositoryShell Scene", () => {
 						"rebase",
 						"6d61696e",
 						"6f726967696e:726566732f68656164732f6d61696e",
+						null,
 						guardError,
 					).syncErrorsByRepository["repo-1"],
 				).toMatchObject({
@@ -2946,9 +2947,11 @@ describe("RepositoryShell Scene", () => {
 						kind: "PushRejected",
 						branch: "main",
 						branchIdentity: "6d61696e",
+						expectedLocalOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 						remote: "origin",
 						remoteIdentity: "6f726967696e",
 						upstream: "origin/main",
+						upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
 						dstRefIdentity: "726566732f68656164732f6d61696e",
 						expectedRemoteOid: "1111111111111111111111111111111111111111",
 						ahead: 0,
@@ -2959,7 +2962,7 @@ describe("RepositoryShell Scene", () => {
 					},
 				};
 				const rejectedDialogKey =
-					"push-rejected-repo-1-6d61696e-6f726967696e-1111111111111111111111111111111111111111";
+					"push-rejected-repo-1-6d61696e-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-6f726967696e-1111111111111111111111111111111111111111";
 
 				// Remote ahead only -> Pull offered -> clicking Pull can even open PullStrategyDialog if divergent!
 				const divergentError: CommandError = {
@@ -2987,7 +2990,13 @@ describe("RepositoryShell Scene", () => {
 					.childEmit(
 						PushRejectedDialog,
 						rejectedDialogKey,
-						PushRejectedDialogEvents.RequestedPull(),
+						PushRejectedDialogEvents.RequestedPull({
+							branchIdentity: "6d61696e",
+							upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
+							remoteIdentity: "6f726967696e",
+							dstRefIdentity: "726566732f68656164732f6d61696e",
+							setUpstream: false,
+						}),
 					)
 					.expectExact(PullCurrentBranch)
 					.fail(PullCurrentBranch, divergentError)
@@ -3011,9 +3020,11 @@ describe("RepositoryShell Scene", () => {
 						kind: "PushRejected",
 						branch: "main",
 						branchIdentity: "6d61696e",
+						expectedLocalOid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 						remote: "origin",
 						remoteIdentity: "6f726967696e",
 						upstream: "origin/main",
+						upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
 						dstRefIdentity: "726566732f68656164732f6d61696e",
 						expectedRemoteOid: "2222222222222222222222222222222222222222",
 						ahead: 1,
@@ -3024,7 +3035,7 @@ describe("RepositoryShell Scene", () => {
 					},
 				};
 				const divergedDialogKey =
-					"push-rejected-repo-1-6d61696e-6f726967696e-2222222222222222222222222222222222222222";
+					"push-rejected-repo-1-6d61696e-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-6f726967696e-2222222222222222222222222222222222222222";
 				const staleLeaseError: CommandError = {
 					message: "! [rejected] main -> main (stale info)",
 					output: "! [rejected] main -> main (stale info)",
@@ -3043,6 +3054,7 @@ describe("RepositoryShell Scene", () => {
 						divergedDialogKey,
 						PushRejectedDialogEvents.ConfirmedForceWithLease({
 							branchIdentity: "6d61696e",
+							expectedLocalOid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 							remoteIdentity: "6f726967696e",
 							dstRefIdentity: "726566732f68656164732f6d61696e",
 							expectedRemoteOid: "2222222222222222222222222222222222222222",
@@ -3095,6 +3107,138 @@ describe("RepositoryShell Scene", () => {
 					.expectNone()
 					.expect(HtmlLocator.role("alert"))
 					.toBeAbsent();
+			}),
+	);
+
+	it.effect(
+		"offers explicit-target Pull when a first push without an upstream is rejected",
+		() =>
+			Effect.gen(function* () {
+				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, {
+						byRepository: {
+							"repo-1": {
+								autoFetch: { state: "idle" },
+								lastTrigger: "tabOpen",
+								pullTarget: {
+									kind: "noUpstream",
+									branch: "topic",
+								},
+								pushTarget: {
+									kind: "singleRemote",
+									branch: "topic",
+									branchIdentity: "746f706963",
+									remote: "origin",
+									remoteIdentity: "6f726967696e",
+								},
+								statusRevision: 1,
+								triggerRevision: 1,
+								pullTargetRevision: 1,
+								pushTargetRevision: 1,
+							},
+						},
+					})
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: twoTabsSnapshot,
+						}),
+					);
+
+				const pushBtn = HtmlLocator.role("button", { name: "Push" });
+				const rejectedFirstPushError: CommandError = {
+					message:
+						"Push of `topic` to `origin` (`origin/topic`) was rejected (1 local, 1 remote).",
+					output:
+						"!\trefs/heads/topic:refs/heads/topic\t[rejected] (non-fast-forward)",
+					command:
+						"git push --set-upstream -- origin refs/heads/topic:refs/heads/topic",
+					exitCode: 1,
+					failureClass: {
+						kind: "PushRejected",
+						branch: "topic",
+						branchIdentity: "746f706963",
+						expectedLocalOid: "cccccccccccccccccccccccccccccccccccccccc",
+						remote: "origin",
+						remoteIdentity: "6f726967696e",
+						upstream: "origin/topic",
+						upstreamIdentity: null,
+						dstRefIdentity: "726566732f68656164732f746f706963",
+						expectedRemoteOid: "dddddddddddddddddddddddddddddddddddddddd",
+						ahead: 1,
+						behind: 1,
+						canPull: true,
+						canForceWithLease: true,
+						setUpstream: true,
+					},
+				};
+				const firstPushDialogKey =
+					"push-rejected-repo-1-746f706963-cccccccccccccccccccccccccccccccccccccccc-6f726967696e-dddddddddddddddddddddddddddddddddddddddd";
+				const divergentError: CommandError = {
+					message: "Diverged",
+					output: "",
+					command: "git pull -- origin refs/heads/topic",
+					exitCode: null,
+					failureClass: {
+						kind: "DivergentPullWithoutStrategy",
+						branch: "topic",
+						branchIdentity: "746f706963",
+						upstream: "origin/topic",
+						upstreamIdentity: "6f726967696e:726566732f68656164732f746f706963",
+						ahead: 1,
+						behind: 1,
+					},
+				};
+
+				scene
+					.click(pushBtn)
+					.expectExact(PushCurrentBranch)
+					.fail(PushCurrentBranch, rejectedFirstPushError)
+					.expectNone()
+					.childEmit(
+						PushRejectedDialog,
+						firstPushDialogKey,
+						PushRejectedDialogEvents.RequestedPull({
+							branchIdentity: "746f706963",
+							upstreamIdentity: null,
+							remoteIdentity: "6f726967696e",
+							dstRefIdentity: "726566732f68656164732f746f706963",
+							setUpstream: true,
+						}),
+					)
+					.expectExact(PullCurrentBranch)
+					.fail(PullCurrentBranch, divergentError)
+					.expectNone()
+					.childEmit(
+						PullStrategyDialog,
+						"pull-strategy-repo-1-746f706963-6f726967696e:726566732f68656164732f746f706963-1-1",
+						PullStrategyDialogEvents.SelectedStrategy({
+							strategy: "rebase",
+							branchIdentity: "746f706963",
+							upstreamIdentity: "6f726967696e:726566732f68656164732f746f706963",
+						}),
+					)
+					.expectExact(PullCurrentBranch)
+					.resolve(PullCurrentBranch, {
+						branch: "topic",
+						upstream: "origin/topic",
+						command: "git pull --rebase -- origin refs/heads/topic",
+						strategy: "rebase",
+						stoppedWithConflicts: false,
+						operation: "none",
+					})
+					.expectNone();
 			}),
 	);
 });

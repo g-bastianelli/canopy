@@ -17,9 +17,11 @@ describe("PushRejectedDialog (AC-045, AC-084, AC-071)", () => {
 					repositoryId: "repo-1",
 					branch: "main",
 					branchIdentity: "6d61696e",
+					expectedLocalOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 					remote: "origin",
 					remoteIdentity: "6f726967696e",
 					upstream: "origin/main",
+					upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
 					dstRefIdentity: "726566732f68656164732f6d61696e",
 					expectedRemoteOid: "1111111111111111111111111111111111111111",
 					ahead: 0,
@@ -27,6 +29,9 @@ describe("PushRejectedDialog (AC-045, AC-084, AC-071)", () => {
 					canPull: true,
 					canForceWithLease: false,
 					setUpstream: false,
+					output:
+						"!\trefs/heads/main:refs/heads/main\t[rejected] (fetch first)",
+					command: "git push -- origin refs/heads/main:refs/heads/main",
 					pending: false,
 				});
 
@@ -40,10 +45,22 @@ describe("PushRejectedDialog (AC-045, AC-084, AC-071)", () => {
 					.toExist()
 					.expect(Locator.className("branch-dialog-copy"))
 					.toHaveText(/Canopy fetched origin.*2 commits/u)
+					.expect(Locator.className("command-error-meta"))
+					.toHaveText(/Run in terminal: git push -- origin/u)
+					.expect(Locator.className("command-error-output"))
+					.toHaveText(/\[rejected\] \(fetch first\)/u)
 					.expect(HtmlLocator.role("button", { name: "Force push with lease" }))
 					.toBeAbsent()
 					.click(HtmlLocator.role("button", { name: "Pull" }))
-					.emitted(PushRejectedDialogEvents.RequestedPull());
+					.emitted(
+						PushRejectedDialogEvents.RequestedPull({
+							branchIdentity: "6d61696e",
+							upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
+							remoteIdentity: "6f726967696e",
+							dstRefIdentity: "726566732f68656164732f6d61696e",
+							setUpstream: false,
+						}),
+					);
 			}),
 	);
 
@@ -55,9 +72,12 @@ describe("PushRejectedDialog (AC-045, AC-084, AC-071)", () => {
 					repositoryId: "repo-1",
 					branch: "feat/amend",
 					branchIdentity: "666561742f616d656e64",
+					expectedLocalOid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 					remote: "origin",
 					remoteIdentity: "6f726967696e",
 					upstream: "origin/feat/amend",
+					upstreamIdentity:
+						"6f726967696e:726566732f68656164732f666561742f616d656e64",
 					dstRefIdentity: "726566732f68656164732f666561742f616d656e64",
 					expectedRemoteOid: "2222222222222222222222222222222222222222",
 					ahead: 1,
@@ -65,6 +85,10 @@ describe("PushRejectedDialog (AC-045, AC-084, AC-071)", () => {
 					canPull: true,
 					canForceWithLease: true,
 					setUpstream: false,
+					output:
+						"!\trefs/heads/feat/amend:refs/heads/feat/amend\t[rejected] (non-fast-forward)",
+					command:
+						"git push -- origin refs/heads/feat/amend:refs/heads/feat/amend",
 					pending: false,
 				});
 
@@ -105,6 +129,7 @@ describe("PushRejectedDialog (AC-045, AC-084, AC-071)", () => {
 					.emitted(
 						PushRejectedDialogEvents.ConfirmedForceWithLease({
 							branchIdentity: "666561742f616d656e64",
+							expectedLocalOid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 							remoteIdentity: "6f726967696e",
 							dstRefIdentity: "726566732f68656164732f666561742f616d656e64",
 							expectedRemoteOid: "2222222222222222222222222222222222222222",

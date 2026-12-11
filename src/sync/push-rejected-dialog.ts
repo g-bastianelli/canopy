@@ -11,9 +11,16 @@ const PushRejectedDialogMessage = UiSchema.TaggedEnum({
 });
 
 export const PushRejectedDialogEvents = UiSchema.TaggedEnum({
-	RequestedPull: {},
+	RequestedPull: {
+		branchIdentity: Schema.String,
+		upstreamIdentity: Schema.NullOr(Schema.String),
+		remoteIdentity: Schema.String,
+		dstRefIdentity: Schema.String,
+		setUpstream: Schema.Boolean,
+	},
 	ConfirmedForceWithLease: {
 		branchIdentity: Schema.String,
+		expectedLocalOid: Schema.String,
 		remoteIdentity: Schema.String,
 		dstRefIdentity: Schema.String,
 		expectedRemoteOid: Schema.String,
@@ -39,9 +46,11 @@ export const PushRejectedDialog = Html.component({
 		repositoryId: Schema.String,
 		branch: Schema.String,
 		branchIdentity: Schema.String,
+		expectedLocalOid: Schema.String,
 		remote: Schema.String,
 		remoteIdentity: Schema.String,
 		upstream: Schema.String,
+		upstreamIdentity: Schema.NullOr(Schema.String),
 		dstRefIdentity: Schema.String,
 		expectedRemoteOid: Schema.String,
 		ahead: Schema.Finite,
@@ -49,6 +58,8 @@ export const PushRejectedDialog = Html.component({
 		canPull: Schema.Boolean,
 		canForceWithLease: Schema.Boolean,
 		setUpstream: Schema.Boolean,
+		output: Schema.String,
+		command: Schema.NullOr(Schema.String),
 		pending: Schema.Boolean,
 	}),
 	model: Schema.Struct({
@@ -68,7 +79,15 @@ export const PushRejectedDialog = Html.component({
 			) {
 				return $.model;
 			}
-			return $.emit(PushRejectedDialogEvents.RequestedPull());
+			return $.emit(
+				PushRejectedDialogEvents.RequestedPull({
+					branchIdentity: $.props.branchIdentity,
+					upstreamIdentity: $.props.upstreamIdentity,
+					remoteIdentity: $.props.remoteIdentity,
+					dstRefIdentity: $.props.dstRefIdentity,
+					setUpstream: $.props.setUpstream,
+				}),
+			);
 		},
 		ClickedStartForceWithLease: ($) => {
 			if (
@@ -92,6 +111,7 @@ export const PushRejectedDialog = Html.component({
 			return $.emit(
 				PushRejectedDialogEvents.ConfirmedForceWithLease({
 					branchIdentity: $.props.branchIdentity,
+					expectedLocalOid: $.props.expectedLocalOid,
 					remoteIdentity: $.props.remoteIdentity,
 					dstRefIdentity: $.props.dstRefIdentity,
 					expectedRemoteOid: $.props.expectedRemoteOid,
@@ -211,6 +231,14 @@ export const PushRejectedDialog = Html.component({
 								? `Pull integrates the remote commits first. Force push with lease overwrites ${h.props.upstream} only if it is still at ${shortOid}.`
 								: `Pull integrates the remote commits into ${h.props.branch}.`,
 						),
+					h.props.command !== null
+						? h.p
+								.class("command-error-meta")
+								.children("Run in terminal: ", h.code.children(h.props.command))
+						: "",
+					h.props.output.trim().length > 0
+						? h.pre.class("command-error-output").children(h.props.output)
+						: "",
 					h.div.class("branch-dialog-actions").children(
 						h.button
 							.attr("type", "button")

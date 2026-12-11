@@ -124,6 +124,7 @@ describe("SyncIpc", () => {
 							strategy: "default",
 							expectedBranchIdentity: null,
 							expectedUpstreamIdentity: null,
+							explicitTarget: null,
 						},
 					},
 					{
@@ -134,6 +135,7 @@ describe("SyncIpc", () => {
 							expectedBranchIdentity: "6d61696e",
 							expectedUpstreamIdentity:
 								"6f726967696e:726566732f68656164732f6d61696e",
+							explicitTarget: null,
 						},
 					},
 				]);
@@ -418,9 +420,11 @@ describe("SyncIpc", () => {
 						kind: "PushRejected",
 						branch: "main",
 						branchIdentity: "6d61696e",
+						expectedLocalOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 						remote: "origin",
 						remoteIdentity: "6f726967696e",
 						upstream: "origin/main",
+						upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
 						dstRefIdentity: "726566732f68656164732f6d61696e",
 						expectedRemoteOid: "1111111111111111111111111111111111111111",
 						ahead: 1,
@@ -456,7 +460,13 @@ describe("SyncIpc", () => {
 				expect(yield* service.getPushTarget("repo-1")).toEqual(pushTarget);
 				expect(
 					yield* service
-						.pushCurrentBranch("repo-1", { kind: "default" })
+						.pushCurrentBranch("repo-1", {
+							kind: "default",
+							expectedBranchIdentity: "6d61696e",
+							expectedUpstreamIdentity:
+								"6f726967696e:726566732f68656164732f6d61696e",
+							expectedRemoteIdentity: null,
+						})
 						.pipe(Effect.flip),
 				).toEqual(rejectedError);
 				expect(

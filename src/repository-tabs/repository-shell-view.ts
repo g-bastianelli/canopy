@@ -20,7 +20,7 @@ import { renderShellPushDialogs } from "./repository-shell-push";
 import {
 	renderShellFeedbackBanners,
 	renderShellPullDialog,
-} from "./repository-shell-sync";
+} from "./sync-shell-views";
 import {
 	openRepositoryButtonRef,
 	plusIcon,

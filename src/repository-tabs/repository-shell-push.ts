@@ -84,9 +84,21 @@ export const pushUpdateHandlers = {
 			return $.model;
 		}
 		switch (target.kind) {
-			case "upstream":
+			case "upstream": {
+				return dispatchPush($, repositoryId, {
+					kind: "default",
+					expectedBranchIdentity: target.branchIdentity,
+					expectedUpstreamIdentity: target.upstreamIdentity,
+					expectedRemoteIdentity: null,
+				});
+			}
 			case "singleRemote": {
-				return dispatchPush($, repositoryId, { kind: "default" });
+				return dispatchPush($, repositoryId, {
+					kind: "default",
+					expectedBranchIdentity: target.branchIdentity,
+					expectedUpstreamIdentity: null,
+					expectedRemoteIdentity: target.remoteIdentity,
+				});
 			}
 			case "multipleRemotes": {
 				const pickerPatch = planOpenPushRemotePicker(
@@ -108,6 +120,16 @@ export const pushUpdateHandlers = {
 			}
 		}
 	},
+	RetriedPush: (
+		$: RepositoryShellUpdateCtx,
+		{
+			repositoryId,
+			mode,
+		}: {
+			readonly repositoryId: string;
+			readonly mode: PushMode;
+		},
+	) => dispatchPush($, repositoryId, mode),
 	ConfirmedPushRemote: (
 		$: RepositoryShellUpdateCtx,
 		{
@@ -137,13 +159,36 @@ export const pushUpdateHandlers = {
 		}),
 	RequestedPullAfterPushRejected: (
 		$: RepositoryShellUpdateCtx,
-		{ repositoryId }: { readonly repositoryId: string },
-	) => dispatchPull($, repositoryId, "default"),
+		{
+			repositoryId,
+			branchIdentity,
+			upstreamIdentity,
+			remoteIdentity,
+			dstRefIdentity,
+			setUpstream,
+		}: {
+			readonly repositoryId: string;
+			readonly branchIdentity: string;
+			readonly upstreamIdentity: string | null;
+			readonly remoteIdentity: string;
+			readonly dstRefIdentity: string;
+			readonly setUpstream: boolean;
+		},
+	) =>
+		dispatchPull(
+			$,
+			repositoryId,
+			"default",
+			branchIdentity,
+			setUpstream ? null : upstreamIdentity,
+			setUpstream ? { remoteIdentity, mergeIdentity: dstRefIdentity } : null,
+		),
 	ConfirmedForcePushWithLease: (
 		$: RepositoryShellUpdateCtx,
 		{
 			repositoryId,
 			branchIdentity,
+			expectedLocalOid,
 			remoteIdentity,
 			dstRefIdentity,
 			expectedRemoteOid,
@@ -151,6 +196,7 @@ export const pushUpdateHandlers = {
 		}: {
 			readonly repositoryId: string;
 			readonly branchIdentity: string;
+			readonly expectedLocalOid: string;
 			readonly remoteIdentity: string;
 			readonly dstRefIdentity: string;
 			readonly expectedRemoteOid: string;
@@ -160,6 +206,7 @@ export const pushUpdateHandlers = {
 		dispatchPush($, repositoryId, {
 			kind: "forceWithLease",
 			expectedBranchIdentity: branchIdentity,
+			expectedLocalOid,
 			remoteIdentity,
 			dstRefIdentity,
 			expectedRemoteOid,
@@ -221,11 +268,24 @@ export function renderShellPushDialogs(
 			repositoryId: activeRepoId,
 			rejected: model.pushRejectedByRepository[activeRepoId] ?? null,
 			pendingAction,
-			onRequestPull: RepositoryShellMessage.RequestedPullAfterPushRejected({
-				repositoryId: activeRepoId,
-			}),
+			onRequestPull: ({
+				branchIdentity,
+				upstreamIdentity,
+				remoteIdentity,
+				dstRefIdentity,
+				setUpstream,
+			}) =>
+				RepositoryShellMessage.RequestedPullAfterPushRejected({
+					repositoryId: activeRepoId,
+					branchIdentity,
+					upstreamIdentity,
+					remoteIdentity,
+					dstRefIdentity,
+					setUpstream,
+				}),
 			onConfirmForceWithLease: ({
 				branchIdentity,
+				expectedLocalOid,
 				remoteIdentity,
 				dstRefIdentity,
 				expectedRemoteOid,
@@ -234,6 +294,7 @@ export function renderShellPushDialogs(
 				RepositoryShellMessage.ConfirmedForcePushWithLease({
 					repositoryId: activeRepoId,
 					branchIdentity,
+					expectedLocalOid,
 					remoteIdentity,
 					dstRefIdentity,
 					expectedRemoteOid,

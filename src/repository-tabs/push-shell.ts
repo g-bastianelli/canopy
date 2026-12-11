@@ -23,9 +23,11 @@ export type PushRemotePickerState = typeof PushRemotePickerStateSchema.Type;
 export const PushRejectedStateSchema = Schema.Struct({
 	branch: Schema.String,
 	branchIdentity: Schema.String,
+	expectedLocalOid: Schema.String,
 	remote: Schema.String,
 	remoteIdentity: Schema.String,
 	upstream: Schema.String,
+	upstreamIdentity: Schema.NullOr(Schema.String),
 	dstRefIdentity: Schema.String,
 	expectedRemoteOid: Schema.String,
 	ahead: Schema.Finite,
@@ -33,6 +35,8 @@ export const PushRejectedStateSchema = Schema.Struct({
 	canPull: Schema.Boolean,
 	canForceWithLease: Schema.Boolean,
 	setUpstream: Schema.Boolean,
+	output: Schema.String,
+	command: Schema.NullOr(Schema.String),
 });
 export type PushRejectedState = typeof PushRejectedStateSchema.Type;
 
@@ -157,9 +161,11 @@ export function applyPushFailure(
 				{
 					branch: info.branch,
 					branchIdentity: info.branchIdentity,
+					expectedLocalOid: info.expectedLocalOid,
 					remote: info.remote,
 					remoteIdentity: info.remoteIdentity,
 					upstream: info.upstream,
+					upstreamIdentity: info.upstreamIdentity,
 					dstRefIdentity: info.dstRefIdentity,
 					expectedRemoteOid: info.expectedRemoteOid,
 					ahead: info.ahead,
@@ -167,6 +173,8 @@ export function applyPushFailure(
 					canPull: info.canPull,
 					canForceWithLease: info.canForceWithLease,
 					setUpstream: info.setUpstream,
+					output: error.output,
+					command: error.command,
 				},
 			),
 		};
@@ -184,6 +192,7 @@ export function applyPushFailure(
 				strategy: null,
 				expectedBranchIdentity: null,
 				expectedUpstreamIdentity: null,
+				explicitTarget: null,
 				pushMode: mode,
 				error,
 			},
@@ -232,9 +241,16 @@ export function renderActivePushRejectedDialog<Msg>(
 		readonly repositoryId: string;
 		readonly rejected: PushRejectedState | null;
 		readonly pendingAction: PendingSyncAction | null;
-		readonly onRequestPull: Msg;
+		readonly onRequestPull: (args: {
+			readonly branchIdentity: string;
+			readonly upstreamIdentity: string | null;
+			readonly remoteIdentity: string;
+			readonly dstRefIdentity: string;
+			readonly setUpstream: boolean;
+		}) => Msg;
 		readonly onConfirmForceWithLease: (args: {
 			readonly branchIdentity: string;
+			readonly expectedLocalOid: string;
 			readonly remoteIdentity: string;
 			readonly dstRefIdentity: string;
 			readonly expectedRemoteOid: string;
@@ -248,14 +264,16 @@ export function renderActivePushRejectedDialog<Msg>(
 		return View.text("");
 	}
 	return PushRejectedDialog(h, {
-		key: `push-rejected-${options.repositoryId}-${rejected.branchIdentity}-${rejected.remoteIdentity}-${rejected.expectedRemoteOid}`,
+		key: `push-rejected-${options.repositoryId}-${rejected.branchIdentity}-${rejected.expectedLocalOid}-${rejected.remoteIdentity}-${rejected.expectedRemoteOid}`,
 		props: {
 			repositoryId: options.repositoryId,
 			branch: rejected.branch,
 			branchIdentity: rejected.branchIdentity,
+			expectedLocalOid: rejected.expectedLocalOid,
 			remote: rejected.remote,
 			remoteIdentity: rejected.remoteIdentity,
 			upstream: rejected.upstream,
+			upstreamIdentity: rejected.upstreamIdentity,
 			dstRefIdentity: rejected.dstRefIdentity,
 			expectedRemoteOid: rejected.expectedRemoteOid,
 			ahead: rejected.ahead,
@@ -263,10 +281,12 @@ export function renderActivePushRejectedDialog<Msg>(
 			canPull: rejected.canPull,
 			canForceWithLease: rejected.canForceWithLease,
 			setUpstream: rejected.setUpstream,
+			output: rejected.output,
+			command: rejected.command,
 			pending: options.pendingAction !== null,
 		},
 		onEmit: {
-			RequestedPull: () => options.onRequestPull,
+			RequestedPull: (args) => options.onRequestPull(args),
 			ConfirmedForceWithLease: (args) => options.onConfirmForceWithLease(args),
 			Closed: () => options.onClose,
 		},

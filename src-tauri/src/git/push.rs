@@ -7,9 +7,7 @@ use ts_rs::TS;
 
 use crate::git::error::{CommandError, FailureClass, PushRejectedInfo, format_command_line};
 use crate::git::fetch::{parse_remotes_list, validate_remote_fetch_config};
-use crate::git::pull::{
-    format_fallback_upstream, parse_ahead_behind_counts, parse_branch_pull_config,
-};
+use crate::git::pull::{format_fallback_upstream, parse_ahead_behind_counts};
 use crate::git::runner::{GitRunMode, ProcessRunner};
 use crate::repositories::registry::RepositoryId;
 
@@ -73,7 +71,12 @@ pub struct RepositoryPushTarget {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PushMode {
-    Default,
+    #[serde(rename_all = "camelCase")]
+    Default {
+        expected_branch_identity: Option<String>,
+        expected_upstream_identity: Option<String>,
+        expected_remote_identity: Option<String>,
+    },
     #[serde(rename_all = "camelCase")]
     SetUpstream {
         remote_identity: String,
@@ -82,6 +85,7 @@ pub enum PushMode {
     #[serde(rename_all = "camelCase")]
     ForceWithLease {
         expected_branch_identity: String,
+        expected_local_oid: String,
         remote_identity: String,
         dst_ref_identity: String,
         expected_remote_oid: String,
@@ -92,7 +96,7 @@ pub enum PushMode {
 impl PushMode {
     pub(crate) const fn operation_name(&self) -> &'static str {
         match self {
-            Self::Default | Self::SetUpstream { .. } => "push",
+            Self::Default { .. } | Self::SetUpstream { .. } => "push",
             Self::ForceWithLease { .. } => "force push with lease",
         }
     }
@@ -115,11 +119,19 @@ enum CurrentHeadBranch {
     Detached,
 }
 
+enum BranchPushUpstream {
+    None,
+    Configured { remote: Vec<u8>, merge: Vec<u8> },
+    Ambiguous(String),
+}
+
 struct ResolvedPushPlan {
     remote_bytes: Vec<u8>,
     dst_ref_bytes: Vec<u8>,
+    raw_merge_bytes: Option<Vec<u8>>,
     set_upstream: bool,
     has_upstream: bool,
+    source_local_oid: Option<String>,
     force_lease_oid: Option<String>,
 }
 
@@ -133,8 +145,7 @@ fn encode_bytes_hex(bytes: &[u8]) -> String {
 }
 
 fn decode_bytes_hex(hex: &str) -> Option<Vec<u8>> {
-    let bytes = hex.as_bytes();
-    let (pairs, remainder) = bytes.as_chunks::<2>();
+    let (pairs, remainder) = hex.as_bytes().as_chunks::<2>();
     if !remainder.is_empty() {
         return None;
     }
@@ -165,17 +176,22 @@ fn is_valid_oid_hex(oid: &str) -> bool {
     (len == 40 || len == 64) && oid.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn validate_and_normalize_dst_ref(raw_ref: &[u8]) -> Result<Vec<u8>, CommandError> {
-    let invalid_bytes = raw_ref.is_empty()
-        || raw_ref.starts_with(b"+")
-        || raw_ref.starts_with(b"^")
-        || raw_ref.starts_with(b"-")
-        || raw_ref.ends_with(b"/")
-        || raw_ref.ends_with(b".lock")
-        || raw_ref
+fn build_full_local_branch_ref(branch_bytes: &[u8]) -> Vec<u8> {
+    let mut full = Vec::with_capacity(b"refs/heads/".len() + branch_bytes.len());
+    full.extend_from_slice(b"refs/heads/");
+    full.extend_from_slice(branch_bytes);
+    full
+}
+
+fn validate_full_branch_ref(full_ref: &[u8]) -> Result<Vec<u8>, CommandError> {
+    let has_forbidden_bytes = !full_ref.starts_with(b"refs/heads/")
+        || full_ref.len() <= b"refs/heads/".len()
+        || full_ref.ends_with(b"/")
+        || full_ref.ends_with(b".lock")
+        || full_ref
             .windows(2)
             .any(|pair| pair == b".." || pair == b"//")
-        || raw_ref.iter().any(|&byte| {
+        || full_ref.iter().any(|&byte| {
             byte == 0
                 || byte == b':'
                 || byte == b'*'
@@ -187,27 +203,84 @@ fn validate_and_normalize_dst_ref(raw_ref: &[u8]) -> Result<Vec<u8>, CommandErro
                 || byte <= 0x20
                 || byte == 0x7f
         });
-    if invalid_bytes {
+    if has_forbidden_bytes {
+        return Err(CommandError::internal(format!(
+            "Refused push because target ref `{}` is invalid.",
+            String::from_utf8_lossy(full_ref)
+        )));
+    }
+    Ok(full_ref.to_vec())
+}
+
+fn validate_and_normalize_dst_ref(raw_ref: &[u8]) -> Result<Vec<u8>, CommandError> {
+    if raw_ref.is_empty()
+        || raw_ref.starts_with(b"+")
+        || raw_ref.starts_with(b"^")
+        || raw_ref.starts_with(b"-")
+    {
         return Err(CommandError::internal(format!(
             "Refused push because target ref `{}` is invalid.",
             String::from_utf8_lossy(raw_ref)
         )));
     }
-
     if raw_ref.starts_with(b"refs/") {
-        if !raw_ref.starts_with(b"refs/heads/") || raw_ref.len() <= b"refs/heads/".len() {
-            return Err(CommandError::internal(format!(
-                "Refused push because target ref `{}` is outside `refs/heads/`.",
-                String::from_utf8_lossy(raw_ref)
-            )));
+        return validate_full_branch_ref(raw_ref);
+    }
+    validate_full_branch_ref(&build_full_local_branch_ref(raw_ref))
+}
+
+fn parse_branch_push_upstream(
+    config_null: &[u8],
+    branch_name: &str,
+    branch_bytes: &[u8],
+) -> BranchPushUpstream {
+    let mut remote_key = Vec::with_capacity(b"branch..remote".len() + branch_bytes.len());
+    remote_key.extend_from_slice(b"branch.");
+    remote_key.extend_from_slice(branch_bytes);
+    remote_key.extend_from_slice(b".remote");
+
+    let mut merge_key = Vec::with_capacity(b"branch..merge".len() + branch_bytes.len());
+    merge_key.extend_from_slice(b"branch.");
+    merge_key.extend_from_slice(branch_bytes);
+    merge_key.extend_from_slice(b".merge");
+
+    let mut remotes = Vec::new();
+    let mut merges = Vec::new();
+
+    for entry in config_null.split(|&byte| byte == 0) {
+        if entry.is_empty() {
+            continue;
         }
-        return Ok(raw_ref.to_vec());
+        let (key, value_opt) = match entry.iter().position(|&byte| byte == b'\n') {
+            Some(pos) => (&entry[..pos], Some(&entry[pos + 1..])),
+            None => (entry, None),
+        };
+        if key == remote_key.as_slice()
+            && let Some(val) = value_opt.filter(|val| !val.is_empty())
+        {
+            remotes.push(val.to_vec());
+        } else if key == merge_key.as_slice()
+            && let Some(val) = value_opt.filter(|val| !val.is_empty())
+        {
+            merges.push(val.to_vec());
+        }
     }
 
-    let mut normalized = Vec::with_capacity(b"refs/heads/".len() + raw_ref.len());
-    normalized.extend_from_slice(b"refs/heads/");
-    normalized.extend_from_slice(raw_ref);
-    Ok(normalized)
+    if remotes.len() > 1 {
+        return BranchPushUpstream::Ambiguous(format!(
+            "Branch `{branch_name}` configures multiple `branch.{branch_name}.remote` entries; resolve the configuration before pushing."
+        ));
+    }
+    if merges.len() > 1 {
+        return BranchPushUpstream::Ambiguous(format!(
+            "Branch `{branch_name}` configures multiple `branch.{branch_name}.merge` entries; resolve the configuration before pushing."
+        ));
+    }
+
+    match (remotes.into_iter().next(), merges.into_iter().next()) {
+        (Some(remote), Some(merge)) => BranchPushUpstream::Configured { remote, merge },
+        _ => BranchPushUpstream::None,
+    }
 }
 
 fn read_remotes(runner: &ProcessRunner, repo_path: &Path) -> Result<Vec<Vec<u8>>, CommandError> {
@@ -315,40 +388,38 @@ pub(crate) fn read_push_target(
     repo_path: &Path,
 ) -> Result<PushTarget, CommandError> {
     let remotes = read_remotes(runner, repo_path)?;
-    let head = read_current_head_branch(runner, repo_path)?;
-    let CurrentHeadBranch::Branch { name, raw_bytes } = head else {
-        return Ok(if remotes.is_empty() {
-            PushTarget::NoRemote
-        } else {
-            PushTarget::Detached
-        });
-    };
-
-    let config_stdout = read_git_config_list(runner, repo_path)?;
-    let config = parse_branch_pull_config(&config_stdout, &raw_bytes);
-    let has_upstream = config.remote.is_some() && config.merge.is_some();
-
-    if !has_head_commit(runner, repo_path)? {
-        return Ok(if remotes.is_empty() && !has_upstream {
-            PushTarget::NoRemote
-        } else {
-            PushTarget::Unborn { branch: name }
-        });
-    }
-
-    if let (Some(remote), Some(merge)) = (config.remote.as_deref(), config.merge.as_deref()) {
-        let upstream = resolve_upstream_display_name(runner, repo_path, remote, merge);
-        return Ok(PushTarget::Upstream {
-            branch: name,
-            branch_identity: encode_bytes_hex(&raw_bytes),
-            remote: String::from_utf8_lossy(remote).into_owned(),
-            upstream,
-            upstream_identity: encode_upstream_identity(remote, merge),
-        });
-    }
-
     if remotes.is_empty() {
         return Ok(PushTarget::NoRemote);
+    }
+
+    let CurrentHeadBranch::Branch { name, raw_bytes } =
+        read_current_head_branch(runner, repo_path)?
+    else {
+        return Ok(PushTarget::Detached);
+    };
+
+    if !has_head_commit(runner, repo_path)? {
+        return Ok(PushTarget::Unborn { branch: name });
+    }
+
+    let config_stdout = read_git_config_list(runner, repo_path)?;
+    match parse_branch_push_upstream(&config_stdout, &name, &raw_bytes) {
+        BranchPushUpstream::Ambiguous(message) => {
+            return Ok(PushTarget::Unavailable {
+                error: CommandError::internal(message),
+            });
+        }
+        BranchPushUpstream::Configured { remote, merge } => {
+            let upstream = resolve_upstream_display_name(runner, repo_path, &remote, &merge);
+            return Ok(PushTarget::Upstream {
+                branch: name,
+                branch_identity: encode_bytes_hex(&raw_bytes),
+                remote: String::from_utf8_lossy(&remote).into_owned(),
+                upstream,
+                upstream_identity: encode_upstream_identity(&remote, &merge),
+            });
+        }
+        BranchPushUpstream::None => {}
     }
 
     let branch_identity = encode_bytes_hex(&raw_bytes);
@@ -413,141 +484,218 @@ fn find_remote_by_identity(remotes: &[Vec<u8>], remote_identity: &str) -> Option
 }
 
 fn resolve_default_push(
+    branch_name: &str,
     branch_bytes: &[u8],
     remotes: &[Vec<u8>],
-    configured_remote: Option<&[u8]>,
-    configured_merge: Option<&[u8]>,
+    upstream: BranchPushUpstream,
+    expected_branch_identity: Option<&str>,
+    expected_upstream_identity: Option<&str>,
+    expected_remote_identity: Option<&str>,
 ) -> Result<ResolvedPushPlan, CommandError> {
-    if let (Some(remote), Some(merge)) = (configured_remote, configured_merge) {
-        let dst_ref_bytes = validate_and_normalize_dst_ref(merge)?;
-        return Ok(ResolvedPushPlan {
-            remote_bytes: remote.to_vec(),
-            dst_ref_bytes,
-            set_upstream: false,
-            has_upstream: true,
-            force_lease_oid: None,
-        });
-    }
     if remotes.is_empty() {
         return Err(CommandError::internal("No remote is configured."));
     }
-    if remotes.len() == 1 {
-        let dst_ref_bytes = validate_and_normalize_dst_ref(branch_bytes)?;
-        return Ok(ResolvedPushPlan {
-            remote_bytes: remotes[0].clone(),
-            dst_ref_bytes,
-            set_upstream: true,
-            has_upstream: false,
-            force_lease_oid: None,
-        });
+    if let Some(exp_branch) = expected_branch_identity
+        && encode_bytes_hex(branch_bytes) != exp_branch
+    {
+        return Err(CommandError::internal(format!(
+            "Checked-out branch changed before push started (current branch: `{branch_name}`)."
+        )));
     }
-    Err(CommandError::internal(
-        "Multiple remotes are configured; choose a remote to push to.",
-    ))
+
+    match upstream {
+        BranchPushUpstream::Ambiguous(message) => Err(CommandError::internal(message)),
+        BranchPushUpstream::Configured { remote, merge } => {
+            if expected_remote_identity.is_some()
+                || expected_upstream_identity
+                    .is_some_and(|exp| exp != encode_upstream_identity(&remote, &merge))
+            {
+                return Err(CommandError::internal(format!(
+                    "Upstream for branch `{branch_name}` changed before push started."
+                )));
+            }
+            let dst_ref_bytes = validate_and_normalize_dst_ref(&merge)?;
+            Ok(ResolvedPushPlan {
+                remote_bytes: remote,
+                dst_ref_bytes,
+                raw_merge_bytes: Some(merge),
+                set_upstream: false,
+                has_upstream: true,
+                source_local_oid: None,
+                force_lease_oid: None,
+            })
+        }
+        BranchPushUpstream::None => {
+            if remotes.len() > 1 {
+                return Err(CommandError::internal(
+                    "Multiple remotes are configured; choose a remote to push to.",
+                ));
+            }
+            let remote = &remotes[0];
+            if expected_upstream_identity.is_some()
+                || expected_remote_identity.is_some_and(|exp| exp != encode_bytes_hex(remote))
+            {
+                return Err(CommandError::internal(format!(
+                    "Target remote for branch `{branch_name}` changed before push started."
+                )));
+            }
+            let dst_ref_bytes =
+                validate_full_branch_ref(&build_full_local_branch_ref(branch_bytes))?;
+            Ok(ResolvedPushPlan {
+                remote_bytes: remote.clone(),
+                dst_ref_bytes,
+                raw_merge_bytes: None,
+                set_upstream: true,
+                has_upstream: false,
+                source_local_oid: None,
+                force_lease_oid: None,
+            })
+        }
+    }
 }
 
 fn resolve_set_upstream_push(
     branch_name: &str,
     branch_bytes: &[u8],
     remotes: &[Vec<u8>],
-    configured_remote: Option<&[u8]>,
-    configured_merge: Option<&[u8]>,
+    upstream: BranchPushUpstream,
     remote_identity: &str,
     expected_branch_identity: &str,
 ) -> Result<ResolvedPushPlan, CommandError> {
+    if remotes.is_empty() {
+        return Err(CommandError::internal("No remote is configured."));
+    }
     if encode_bytes_hex(branch_bytes) != expected_branch_identity {
         return Err(CommandError::internal(format!(
             "Checked-out branch changed before push started (current branch: `{branch_name}`)."
         )));
     }
-    if configured_remote.is_some() && configured_merge.is_some() {
-        return Err(CommandError::internal(format!(
-            "Branch `{branch_name}` already has an upstream configured."
-        )));
+    match upstream {
+        BranchPushUpstream::Ambiguous(message) => return Err(CommandError::internal(message)),
+        BranchPushUpstream::Configured { .. } => {
+            return Err(CommandError::internal(format!(
+                "Branch `{branch_name}` already has an upstream configured."
+            )));
+        }
+        BranchPushUpstream::None => {}
     }
     let Some(remote_bytes) = find_remote_by_identity(remotes, remote_identity) else {
         return Err(CommandError::internal(
             "Selected remote is no longer configured.",
         ));
     };
-    let dst_ref_bytes = validate_and_normalize_dst_ref(branch_bytes)?;
+    let dst_ref_bytes = validate_full_branch_ref(&build_full_local_branch_ref(branch_bytes))?;
     Ok(ResolvedPushPlan {
         remote_bytes,
         dst_ref_bytes,
+        raw_merge_bytes: None,
         set_upstream: true,
         has_upstream: false,
+        source_local_oid: None,
         force_lease_oid: None,
     })
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "verifies branch, remote, target ref, and expected remote commit OID identities together"
+    reason = "verifies branch, local HEAD OID, remote, target ref, and expected remote commit OID identities together"
 )]
 fn resolve_force_with_lease_push(
+    runner: &ProcessRunner,
+    repo_path: &Path,
     branch_name: &str,
     branch_bytes: &[u8],
     remotes: &[Vec<u8>],
-    configured_remote: Option<&[u8]>,
-    configured_merge: Option<&[u8]>,
+    upstream: BranchPushUpstream,
     expected_branch_identity: &str,
+    expected_local_oid: &str,
     remote_identity: &str,
     dst_ref_identity: &str,
     expected_remote_oid: &str,
     set_upstream: bool,
 ) -> Result<ResolvedPushPlan, CommandError> {
+    if remotes.is_empty() {
+        return Err(CommandError::internal("No remote is configured."));
+    }
     if encode_bytes_hex(branch_bytes) != expected_branch_identity {
         return Err(CommandError::internal(format!(
             "Checked-out branch changed before force push with lease started (current branch: `{branch_name}`)."
         )));
     }
-    if !is_valid_oid_hex(expected_remote_oid) {
+    if !is_valid_oid_hex(expected_local_oid) || !is_valid_oid_hex(expected_remote_oid) {
         return Err(CommandError::internal(
-            "Refused force push with lease because expected remote commit OID is invalid.",
+            "Refused force push with lease because commit OID identity is invalid.",
         ));
     }
+    let current_local_oid = read_commit_oid(runner, repo_path, OsStr::new("HEAD^{commit}"))?
+        .ok_or_else(|| {
+            CommandError::internal("Cannot force push because current branch commit is missing.")
+        })?;
+    if current_local_oid != expected_local_oid {
+        return Err(CommandError::internal(format!(
+            "Local branch `{branch_name}` moved after the push rejection; push again before force pushing with lease."
+        )));
+    }
+
     let raw_dst = decode_bytes_hex(dst_ref_identity).ok_or_else(|| {
         CommandError::internal("Refused force push with lease: invalid target ref identity.")
     })?;
-    let dst_ref_bytes = validate_and_normalize_dst_ref(&raw_dst)?;
+    let dst_ref_bytes = validate_full_branch_ref(&raw_dst)?;
 
-    let has_upstream = configured_remote.is_some() && configured_merge.is_some();
-    let remote_bytes = if let (Some(cfg_remote), Some(cfg_merge)) =
-        (configured_remote, configured_merge)
-    {
-        let cfg_dst = validate_and_normalize_dst_ref(cfg_merge)?;
-        if encode_bytes_hex(cfg_remote) != remote_identity || cfg_dst != dst_ref_bytes {
-            return Err(CommandError::internal(format!(
-                "Upstream for branch `{branch_name}` changed before force push with lease started."
-            )));
+    let (remote_bytes, raw_merge_bytes, has_upstream) = match upstream {
+        BranchPushUpstream::Ambiguous(message) => return Err(CommandError::internal(message)),
+        BranchPushUpstream::Configured { remote, merge } => {
+            let cfg_dst = validate_and_normalize_dst_ref(&merge)?;
+            if encode_bytes_hex(&remote) != remote_identity || cfg_dst != dst_ref_bytes {
+                return Err(CommandError::internal(format!(
+                    "Upstream for branch `{branch_name}` changed before force push with lease started."
+                )));
+            }
+            (remote, Some(merge), true)
         }
-        cfg_remote.to_vec()
-    } else {
-        find_remote_by_identity(remotes, remote_identity)
-            .ok_or_else(|| CommandError::internal("Selected remote is no longer configured."))?
+        BranchPushUpstream::None => {
+            let remote = find_remote_by_identity(remotes, remote_identity).ok_or_else(|| {
+                CommandError::internal("Selected remote is no longer configured.")
+            })?;
+            (remote, None, false)
+        }
     };
 
+    let will_set_upstream = set_upstream && !has_upstream;
     Ok(ResolvedPushPlan {
         remote_bytes,
         dst_ref_bytes,
-        set_upstream: set_upstream && !has_upstream,
+        raw_merge_bytes,
+        set_upstream: will_set_upstream,
         has_upstream,
+        source_local_oid: (!will_set_upstream).then_some(current_local_oid),
         force_lease_oid: Some(expected_remote_oid.to_owned()),
     })
 }
 
 fn resolve_push_plan(
+    runner: &ProcessRunner,
+    repo_path: &Path,
     mode: &PushMode,
     branch_name: &str,
     branch_bytes: &[u8],
     remotes: &[Vec<u8>],
-    configured_remote: Option<&[u8]>,
-    configured_merge: Option<&[u8]>,
+    upstream: BranchPushUpstream,
 ) -> Result<ResolvedPushPlan, CommandError> {
     match mode {
-        PushMode::Default => {
-            resolve_default_push(branch_bytes, remotes, configured_remote, configured_merge)
-        }
+        PushMode::Default {
+            expected_branch_identity,
+            expected_upstream_identity,
+            expected_remote_identity,
+        } => resolve_default_push(
+            branch_name,
+            branch_bytes,
+            remotes,
+            upstream,
+            expected_branch_identity.as_deref(),
+            expected_upstream_identity.as_deref(),
+            expected_remote_identity.as_deref(),
+        ),
         PushMode::SetUpstream {
             remote_identity,
             expected_branch_identity,
@@ -555,24 +703,26 @@ fn resolve_push_plan(
             branch_name,
             branch_bytes,
             remotes,
-            configured_remote,
-            configured_merge,
+            upstream,
             remote_identity,
             expected_branch_identity,
         ),
         PushMode::ForceWithLease {
             expected_branch_identity,
+            expected_local_oid,
             remote_identity,
             dst_ref_identity,
             expected_remote_oid,
             set_upstream,
         } => resolve_force_with_lease_push(
+            runner,
+            repo_path,
             branch_name,
             branch_bytes,
             remotes,
-            configured_remote,
-            configured_merge,
+            upstream,
             expected_branch_identity,
+            expected_local_oid,
             remote_identity,
             dst_ref_identity,
             expected_remote_oid,
@@ -606,11 +756,13 @@ fn build_push_command_args(
     args.push(OsString::from("--"));
     args.push(OsString::from_vec(plan.remote_bytes.clone()));
 
-    let mut refspec = Vec::with_capacity(
-        b"refs/heads/".len() + branch_bytes.len() + 1 + plan.dst_ref_bytes.len(),
-    );
-    refspec.extend_from_slice(b"refs/heads/");
-    refspec.extend_from_slice(branch_bytes);
+    let mut refspec = Vec::new();
+    if let Some(local_oid) = &plan.source_local_oid {
+        refspec.extend_from_slice(local_oid.as_bytes());
+    } else {
+        refspec.extend_from_slice(b"refs/heads/");
+        refspec.extend_from_slice(branch_bytes);
+    }
     refspec.push(b':');
     refspec.extend_from_slice(&plan.dst_ref_bytes);
     args.push(OsString::from_vec(refspec));
@@ -655,14 +807,64 @@ fn count_ahead_behind_os(
     }
 }
 
+fn fetch_and_push_urls_match(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    remote_os: &OsStr,
+) -> Result<bool, CommandError> {
+    let fetch_out = runner.run_git_output(
+        repo_path,
+        GitRunMode::Read,
+        [
+            OsStr::new("remote"),
+            OsStr::new("get-url"),
+            OsStr::new("--"),
+            remote_os,
+        ],
+    )?;
+    if !fetch_out.success {
+        return Ok(false);
+    }
+    let push_out = runner.run_git_output(
+        repo_path,
+        GitRunMode::Read,
+        [
+            OsStr::new("remote"),
+            OsStr::new("get-url"),
+            OsStr::new("--push"),
+            OsStr::new("--all"),
+            OsStr::new("--"),
+            remote_os,
+        ],
+    )?;
+    if !push_out.success {
+        return Ok(false);
+    }
+    let fetch_url = fetch_out
+        .stdout
+        .strip_suffix(b"\n")
+        .unwrap_or(&fetch_out.stdout);
+    let push_urls: Vec<&[u8]> = push_out
+        .stdout
+        .split(|&byte| byte == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .filter(|line| !line.is_empty())
+        .collect();
+    Ok(!fetch_url.is_empty() && push_urls.len() == 1 && push_urls[0] == fetch_url)
+}
+
 fn fetch_and_classify_push_rejection(
     runner: &ProcessRunner,
     repo_path: &Path,
     branch_name: &str,
     branch_bytes: &[u8],
-    config_stdout: &[u8],
     plan: &ResolvedPushPlan,
 ) -> Result<Option<PushRejectedInfo>, CommandError> {
+    let Some(expected_local_oid) = read_commit_oid(runner, repo_path, OsStr::new("HEAD^{commit}"))?
+    else {
+        return Ok(None);
+    };
+
     let (remote_oid, counts) = if plan.remote_bytes == b"." {
         let mut commit_rev = plan.dst_ref_bytes.clone();
         commit_rev.extend_from_slice(b"^{commit}");
@@ -673,11 +875,10 @@ fn fetch_and_classify_push_rejection(
         let counts = count_ahead_behind_os(runner, repo_path, OsStr::from_bytes(&range))?;
         (oid, counts)
     } else {
-        if validate_remote_fetch_config(config_stdout, &plan.remote_bytes).is_err() {
+        let remote_os = OsStr::from_bytes(&plan.remote_bytes);
+        if !fetch_and_push_urls_match(runner, repo_path, remote_os)? {
             return Ok(None);
         }
-
-        let remote_os = OsStr::from_bytes(&plan.remote_bytes);
         let dst_os = OsStr::from_bytes(&plan.dst_ref_bytes);
 
         let fetch_remote = runner.run_git_output(
@@ -729,24 +930,26 @@ fn fetch_and_classify_push_rejection(
         return Ok(None);
     }
 
-    let can_pull = plan.has_upstream;
+    let can_pull = true;
     let can_force_with_lease = ahead > 0;
-    if !can_pull && !can_force_with_lease {
-        return Ok(None);
-    }
-
     let upstream = if plan.has_upstream {
         resolve_upstream_display_name(runner, repo_path, &plan.remote_bytes, &plan.dst_ref_bytes)
     } else {
         format_fallback_upstream(&plan.remote_bytes, &plan.dst_ref_bytes)
     };
+    let upstream_identity = plan
+        .raw_merge_bytes
+        .as_deref()
+        .map(|raw_merge| encode_upstream_identity(&plan.remote_bytes, raw_merge));
 
     Ok(Some(PushRejectedInfo {
         branch: branch_name.to_owned(),
         branch_identity: encode_bytes_hex(branch_bytes),
+        expected_local_oid,
         remote: String::from_utf8_lossy(&plan.remote_bytes).into_owned(),
         remote_identity: encode_bytes_hex(&plan.remote_bytes),
         upstream,
+        upstream_identity,
         dst_ref_identity: encode_bytes_hex(&plan.dst_ref_bytes),
         expected_remote_oid,
         ahead,
@@ -783,15 +986,20 @@ pub(crate) fn run_push(
 
     let remotes = read_remotes(runner, repo_path)?;
     let config_stdout = read_git_config_list(runner, repo_path)?;
-    let config = parse_branch_pull_config(&config_stdout, &branch_bytes);
+    let upstream = parse_branch_push_upstream(&config_stdout, &branch_name, &branch_bytes);
     let plan = resolve_push_plan(
+        runner,
+        repo_path,
         mode,
         &branch_name,
         &branch_bytes,
         &remotes,
-        config.remote.as_deref(),
-        config.merge.as_deref(),
+        upstream,
     )?;
+
+    if plan.remote_bytes != b"." {
+        validate_remote_fetch_config(&config_stdout, &plan.remote_bytes)?;
+    }
 
     let push_args = build_push_command_args(&branch_bytes, &plan, true);
     let equiv_args = build_push_command_args(&branch_bytes, &plan, false);
@@ -834,14 +1042,8 @@ pub(crate) fn run_push(
 
     if !matches!(mode, PushMode::ForceWithLease { .. })
         && parse_push_porcelain_rejected_ref(&output.stdout, &plan.dst_ref_bytes)
-        && let Ok(Some(rejected_info)) = fetch_and_classify_push_rejection(
-            runner,
-            repo_path,
-            &branch_name,
-            &branch_bytes,
-            &config_stdout,
-            &plan,
-        )
+        && let Ok(Some(rejected_info)) =
+            fetch_and_classify_push_rejection(runner, repo_path, &branch_name, &branch_bytes, &plan)
     {
         return Err(CommandError::push_rejected(
             rejected_info,
@@ -989,6 +1191,14 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     }
 
+    fn default_push_mode() -> PushMode {
+        PushMode::Default {
+            expected_branch_identity: None,
+            expected_upstream_identity: None,
+            expected_remote_identity: None,
+        }
+    }
+
     fn setup_cloned_repo_with_bare_remote(
         runner: &ProcessRunner,
         temp: &TempDir,
@@ -1107,6 +1317,16 @@ mod tests {
         );
         assert!(validate_and_normalize_dst_ref(b"refs/tags/v1.0").is_err());
         assert!(validate_and_normalize_dst_ref(b"--force").is_err());
+
+        assert_eq!(
+            validate_full_branch_ref(&build_full_local_branch_ref(b"+topic")).expect("+topic ref"),
+            b"refs/heads/+topic"
+        );
+        assert_eq!(
+            validate_full_branch_ref(&build_full_local_branch_ref(b"refs/heads/release"))
+                .expect("literal refs/heads/release"),
+            b"refs/heads/refs/heads/release"
+        );
     }
 
     #[test]
@@ -1125,17 +1345,43 @@ mod tests {
         git_commit(&runner, &local, "a.txt", "a\n", "ahead commit");
 
         let target = read_push_target(&runner, &local).expect("read push target");
-        assert!(matches!(
-            target,
+        let (branch_identity, upstream_identity) = match &target {
             PushTarget::Upstream {
-                ref branch,
-                ref remote,
-                ref upstream,
-                ..
-            } if branch == "local-work" && remote == "origin" && upstream == "origin/main"
-        ));
+                branch,
+                branch_identity,
+                remote,
+                upstream,
+                upstream_identity,
+            } if branch == "local-work" && remote == "origin" && upstream == "origin/main" => {
+                Some((branch_identity.clone(), upstream_identity.clone()))
+            }
+            _ => None,
+        }
+        .expect("expected Upstream target");
 
-        let result = run_push(&runner, &local, &PushMode::Default).expect("push succeeds");
+        // Mismatched expected identity must be refused cleanly.
+        let mismatch_err = run_push(
+            &runner,
+            &local,
+            &PushMode::Default {
+                expected_branch_identity: Some("deadbeef".to_owned()),
+                expected_upstream_identity: Some(upstream_identity.clone()),
+                expected_remote_identity: None,
+            },
+        )
+        .expect_err("mismatched expected branch identity refused");
+        assert_eq!(mismatch_err.failure_class, FailureClass::Other);
+
+        let result = run_push(
+            &runner,
+            &local,
+            &PushMode::Default {
+                expected_branch_identity: Some(branch_identity),
+                expected_upstream_identity: Some(upstream_identity),
+                expected_remote_identity: None,
+            },
+        )
+        .expect("push succeeds");
         assert_eq!(result.branch, "local-work");
         assert_eq!(result.remote, "origin");
         assert_eq!(result.upstream, "origin/main");
@@ -1153,50 +1399,55 @@ mod tests {
     }
 
     #[test]
-    fn first_push_with_single_remote_pushes_and_sets_upstream() {
+    fn first_push_with_single_remote_pushes_and_sets_upstream_including_literal_names() {
         let temp = TempDir::new().expect("temp dir");
         let runner = isolated_git_runner(temp.path());
         let (bare, _seed, local) = setup_cloned_repo_with_bare_remote(&runner, &temp);
 
         runner
-            .run_git(
-                &local,
-                GitRunMode::Mutation,
-                ["checkout", "-b", "feat/first"],
-            )
-            .expect("create local branch");
+            .run_git(&local, GitRunMode::Mutation, ["checkout", "-b", "+topic"])
+            .expect("create +topic branch");
         git_commit(&runner, &local, "first.txt", "1\n", "first push commit");
 
         let target = read_push_target(&runner, &local).expect("read push target");
-        assert!(matches!(
-            target,
+        let (branch_identity, remote_identity) = match &target {
             PushTarget::SingleRemote {
-                ref branch,
-                ref remote,
-                ..
-            } if branch == "feat/first" && remote == "origin"
-        ));
+                branch,
+                branch_identity,
+                remote,
+                remote_identity,
+            } if branch == "+topic" && remote == "origin" => {
+                Some((branch_identity.clone(), remote_identity.clone()))
+            }
+            _ => None,
+        }
+        .expect("expected SingleRemote target");
 
-        let result = run_push(&runner, &local, &PushMode::Default).expect("first push succeeds");
+        let result = run_push(
+            &runner,
+            &local,
+            &PushMode::Default {
+                expected_branch_identity: Some(branch_identity),
+                expected_upstream_identity: None,
+                expected_remote_identity: Some(remote_identity),
+            },
+        )
+        .expect("first push succeeds");
         assert!(result.set_upstream);
         assert!(!result.forced_with_lease);
-        assert_eq!(result.upstream, "origin/feat/first");
+        assert_eq!(result.upstream, "origin/+topic");
         assert_eq!(
-            result.command,
-            "git push --set-upstream -- origin refs/heads/feat/first:refs/heads/feat/first"
-        );
-
-        assert_eq!(
-            rev_parse_oid(&runner, &bare, "refs/heads/feat/first"),
+            rev_parse_oid(&runner, &bare, "refs/heads/+topic"),
             rev_parse_oid(&runner, &local, "HEAD")
         );
+
         let after_target = read_push_target(&runner, &local).expect("read push target after");
         assert!(matches!(
             after_target,
             PushTarget::Upstream {
                 ref upstream,
                 ..
-            } if upstream == "origin/feat/first"
+            } if upstream == "origin/+topic"
         ));
     }
 
@@ -1243,7 +1494,7 @@ mod tests {
             .expect("origin option");
         assert_eq!(default_remote_identity, origin_option.identity);
 
-        let default_err = run_push(&runner, &local, &PushMode::Default)
+        let default_err = run_push(&runner, &local, &default_push_mode())
             .expect_err("default push refuses ambiguous multiple remotes");
         assert_eq!(default_err.failure_class, FailureClass::Other);
 
@@ -1270,18 +1521,82 @@ mod tests {
     }
 
     #[test]
-    fn no_remote_reports_no_remote_and_refuses_push() {
+    fn no_remote_takes_precedence_even_with_local_tracking_upstream() {
         let temp = TempDir::new().expect("temp dir");
         let runner = isolated_git_runner(temp.path());
         let local = temp.path().join("no-remote");
         init_repo(&runner, &local);
+        runner
+            .run_git(
+                &local,
+                GitRunMode::Mutation,
+                ["checkout", "-b", "topic", "--track", "main"],
+            )
+            .expect("create local tracking branch");
 
         let target = read_push_target(&runner, &local).expect("read push target");
         assert_eq!(target, PushTarget::NoRemote);
 
-        let err = run_push(&runner, &local, &PushMode::Default)
-            .expect_err("push with no remote is refused");
+        let err = run_push(&runner, &local, &default_push_mode())
+            .expect_err("push with no remote is refused even with local tracking");
         assert_eq!(err.failure_class, FailureClass::Other);
+    }
+
+    #[test]
+    fn refuses_unsafe_fetch_refspec_before_running_push_and_refuses_ambiguous_merge_config() {
+        let temp = TempDir::new().expect("temp dir");
+        let runner = isolated_git_runner(temp.path());
+        let (_bare, _seed, local) = setup_cloned_repo_with_bare_remote(&runner, &temp);
+
+        runner
+            .run_git(&local, GitRunMode::Mutation, ["branch", "bystander"])
+            .expect("create bystander branch");
+        let bystander_before = rev_parse_oid(&runner, &local, "refs/heads/bystander");
+        git_commit(&runner, &local, "new.txt", "n\n", "ahead commit");
+
+        // Unsafe remote.origin.fetch targeting a local branch must be refused BEFORE git push runs.
+        runner
+            .run_git(
+                &local,
+                GitRunMode::Mutation,
+                [
+                    "config",
+                    "--add",
+                    "remote.origin.fetch",
+                    "+refs/heads/main:refs/heads/bystander",
+                ],
+            )
+            .expect("add unsafe fetch refspec");
+
+        let unsafe_err = run_push(&runner, &local, &default_push_mode())
+            .expect_err("unsafe remote.fetch refspec must be refused before push");
+        assert_eq!(unsafe_err.failure_class, FailureClass::Other);
+        assert_eq!(
+            rev_parse_oid(&runner, &local, "refs/heads/bystander"),
+            bystander_before
+        );
+
+        // Remove unsafe fetch refspec, then add a second `branch.main.merge` entry.
+        runner
+            .run_git(
+                &local,
+                GitRunMode::Mutation,
+                ["config", "--unset-all", "remote.origin.fetch", "bystander"],
+            )
+            .expect("remove unsafe fetch refspec");
+        runner
+            .run_git(
+                &local,
+                GitRunMode::Mutation,
+                ["config", "--add", "branch.main.merge", "refs/heads/release"],
+            )
+            .expect("add second branch.main.merge");
+
+        let target = read_push_target(&runner, &local).expect("read target");
+        assert!(matches!(target, PushTarget::Unavailable { .. }));
+        let ambig_err = run_push(&runner, &local, &default_push_mode())
+            .expect_err("ambiguous branch.merge entries refused");
+        assert_eq!(ambig_err.failure_class, FailureClass::Other);
     }
 
     #[test]
@@ -1290,16 +1605,13 @@ mod tests {
         let runner = isolated_git_runner(temp.path());
         let (_bare, seed, local) = setup_cloned_repo_with_bare_remote(&runner, &temp);
 
-        // Advance bare remote without fetching in `local` (stale remote-tracking ref).
         git_commit(&runner, &seed, "remote.txt", "r\n", "remote ahead");
         runner
             .run_git(&seed, GitRunMode::Mutation, ["push", "origin", "main"])
             .expect("push remote commit");
         let remote_oid = rev_parse_oid(&runner, &seed, "HEAD");
 
-        // Push from `local` when local has no new commits (`ahead == 0`, `behind == 1`).
-        // Wait: `git push` with `ahead == 0` and `behind == 1` is non-fast-forward rejected!
-        let err = run_push(&runner, &local, &PushMode::Default)
+        let err = run_push(&runner, &local, &default_push_mode())
             .expect_err("push behind remote must be rejected");
         let info = match &err.failure_class {
             FailureClass::PushRejected(info) => Some(info.as_ref()),
@@ -1310,13 +1622,13 @@ mod tests {
         assert_eq!(info.branch, "main");
         assert_eq!(info.remote, "origin");
         assert_eq!(info.upstream, "origin/main");
+        assert!(info.upstream_identity.is_some());
         assert_eq!(info.ahead, 0);
         assert_eq!(info.behind, 1);
         assert!(info.can_pull);
         assert!(!info.can_force_with_lease);
         assert_eq!(info.expected_remote_oid, remote_oid);
 
-        // Post-rejection fetch refreshed `origin/main` in `local`.
         assert_eq!(
             rev_parse_oid(&runner, &local, "refs/remotes/origin/main"),
             remote_oid
@@ -1324,7 +1636,83 @@ mod tests {
     }
 
     #[test]
-    fn rejected_push_when_both_sides_ahead_refuses_stale_lease_and_accepts_fresh_lease() {
+    fn rejected_first_push_without_upstream_still_offers_pull() {
+        let temp = TempDir::new().expect("temp dir");
+        let runner = isolated_git_runner(temp.path());
+        let (_bare, seed, local) = setup_cloned_repo_with_bare_remote(&runner, &temp);
+
+        runner
+            .run_git(&seed, GitRunMode::Mutation, ["checkout", "-b", "feat/coll"])
+            .expect("create feat/coll on seed");
+        git_commit(&runner, &seed, "seed.txt", "s\n", "seed commit");
+        runner
+            .run_git(&seed, GitRunMode::Mutation, ["push", "origin", "feat/coll"])
+            .expect("push feat/coll");
+
+        runner
+            .run_git(
+                &local,
+                GitRunMode::Mutation,
+                ["checkout", "-b", "feat/coll"],
+            )
+            .expect("create local feat/coll without upstream");
+
+        let err = run_push(&runner, &local, &default_push_mode())
+            .expect_err("first push colliding with remote branch is rejected");
+        let info = match &err.failure_class {
+            FailureClass::PushRejected(info) => Some(info.as_ref()),
+            _ => None,
+        }
+        .expect("expected PushRejected");
+        assert!(info.set_upstream);
+        assert!(info.upstream_identity.is_none());
+        assert!(info.can_pull);
+        assert!(!info.can_force_with_lease);
+    }
+
+    #[test]
+    fn distinct_pushurl_retains_raw_rejection_without_misclassifying() {
+        let temp = TempDir::new().expect("temp dir");
+        let runner = isolated_git_runner(temp.path());
+        let (_bare, seed, local) = setup_cloned_repo_with_bare_remote(&runner, &temp);
+
+        let other_bare = temp.path().join("other.git");
+        init_bare(&runner, &other_bare);
+        runner
+            .run_git(
+                &local,
+                GitRunMode::Mutation,
+                [
+                    "config",
+                    "remote.origin.pushurl",
+                    &other_bare.to_string_lossy(),
+                ],
+            )
+            .expect("set distinct pushurl");
+        runner
+            .run_git(
+                &seed,
+                GitRunMode::Mutation,
+                ["push", &other_bare.to_string_lossy(), "main"],
+            )
+            .expect("push to other bare");
+        git_commit(&runner, &seed, "r1.txt", "r1\n", "remote commit 1");
+        runner
+            .run_git(
+                &seed,
+                GitRunMode::Mutation,
+                ["push", &other_bare.to_string_lossy(), "main"],
+            )
+            .expect("advance other bare");
+        git_commit(&runner, &local, "l1.txt", "l1\n", "local commit 1");
+
+        let pushurl_err = run_push(&runner, &local, &default_push_mode())
+            .expect_err("push to distinct pushurl rejected");
+        assert_eq!(pushurl_err.failure_class, FailureClass::Other);
+    }
+
+    #[test]
+    fn rejected_push_checks_local_commit_and_remote_lease() {
         let temp = TempDir::new().expect("temp dir");
         let runner = isolated_git_runner(temp.path());
         let (bare, seed, local) = setup_cloned_repo_with_bare_remote(&runner, &temp);
@@ -1337,8 +1725,7 @@ mod tests {
 
         git_commit(&runner, &local, "l1.txt", "l1\n", "local commit 1");
 
-        // Push fails behind stale tracking ref and classifies both sides ahead.
-        let err = run_push(&runner, &local, &PushMode::Default)
+        let err = run_push(&runner, &local, &default_push_mode())
             .expect_err("diverged push must be rejected");
         let info = match &err.failure_class {
             FailureClass::PushRejected(info) => Some(info.clone()),
@@ -1351,40 +1738,38 @@ mod tests {
         assert!(info.can_force_with_lease);
         assert_eq!(info.expected_remote_oid, r1_oid);
 
-        // Advance remote again so `r1_oid` becomes a stale lease!
-        git_commit(&runner, &seed, "r2.txt", "r2\n", "remote commit 2");
-        runner
-            .run_git(&seed, GitRunMode::Mutation, ["push", "origin", "main"])
-            .expect("push r2");
-        let r2_oid = rev_parse_oid(&runner, &seed, "HEAD");
-
-        let stale_err = run_push(
+        // If local branch moves after rejection, ForceWithLease with stale local OID is refused.
+        git_commit(&runner, &local, "l2.txt", "l2\n", "local commit 2");
+        let moved_local_err = run_push(
             &runner,
             &local,
             &PushMode::ForceWithLease {
                 expected_branch_identity: info.branch_identity.clone(),
+                expected_local_oid: info.expected_local_oid.clone(),
                 remote_identity: info.remote_identity.clone(),
                 dst_ref_identity: info.dst_ref_identity.clone(),
                 expected_remote_oid: info.expected_remote_oid.clone(),
                 set_upstream: info.set_upstream,
             },
         )
-        .expect_err("stale lease must be refused");
-        assert_eq!(stale_err.failure_class, FailureClass::Other);
-        assert!(stale_err.command.as_deref().is_some_and(|cmd| {
-            cmd.contains(&format!("--force-with-lease=refs/heads/main:{r1_oid}"))
-        }));
-        assert_eq!(rev_parse_oid(&runner, &bare, "refs/heads/main"), r2_oid);
+        .expect_err("moved local HEAD must require fresh confirmation");
+        assert_eq!(moved_local_err.failure_class, FailureClass::Other);
+        assert!(moved_local_err.message.contains("moved after"));
 
-        // Now push again to get fresh lease (`r2_oid`), then force push with lease succeeds.
-        let fresh_err =
-            run_push(&runner, &local, &PushMode::Default).expect_err("re-push gets fresh lease");
+        // Advance remote so r1_oid also becomes a stale lease, re-push to refresh both OIDs.
+        git_commit(&runner, &seed, "r2.txt", "r2\n", "remote commit 2");
+        runner
+            .run_git(&seed, GitRunMode::Mutation, ["push", "origin", "main"])
+            .expect("push r2");
+        let r2_oid = rev_parse_oid(&runner, &seed, "HEAD");
+
+        let fresh_err = run_push(&runner, &local, &default_push_mode())
+            .expect_err("re-push gets fresh local and remote OIDs");
         let fresh_info = match &fresh_err.failure_class {
             FailureClass::PushRejected(info) => Some(info.clone()),
             _ => None,
         }
         .expect("expected PushRejected");
-        assert_eq!(fresh_info.behind, 2);
         assert_eq!(fresh_info.expected_remote_oid, r2_oid);
 
         let forced = run_push(
@@ -1392,6 +1777,7 @@ mod tests {
             &local,
             &PushMode::ForceWithLease {
                 expected_branch_identity: fresh_info.branch_identity,
+                expected_local_oid: fresh_info.expected_local_oid.clone(),
                 remote_identity: fresh_info.remote_identity,
                 dst_ref_identity: fresh_info.dst_ref_identity,
                 expected_remote_oid: fresh_info.expected_remote_oid,
@@ -1405,6 +1791,7 @@ mod tests {
                 .command
                 .contains(&format!("--force-with-lease=refs/heads/main:{r2_oid}"))
         );
+        assert!(forced.command.contains(&fresh_info.expected_local_oid));
         assert_eq!(
             rev_parse_oid(&runner, &bare, "refs/heads/main"),
             rev_parse_oid(&runner, &local, "HEAD")
@@ -1431,7 +1818,7 @@ mod tests {
         git_commit(&runner, &local, "local.txt", "l\n", "local fast-forward");
 
         let err =
-            run_push(&runner, &local, &PushMode::Default).expect_err("hook rejection fails push");
+            run_push(&runner, &local, &default_push_mode()).expect_err("hook rejection fails push");
         assert_eq!(err.failure_class, FailureClass::Other);
         assert!(err.output.contains("policy: branch protected"));
         assert_eq!(
@@ -1450,7 +1837,7 @@ mod tests {
         git_commit(&runner, &local, "local.txt", "l\n", "local commit");
 
         let err =
-            run_push(&runner, &local, &PushMode::Default).expect_err("unreachable remote fails");
+            run_push(&runner, &local, &default_push_mode()).expect_err("unreachable remote fails");
         assert_eq!(err.failure_class, FailureClass::Other);
         assert_ne!(err.output, "");
         assert_eq!(

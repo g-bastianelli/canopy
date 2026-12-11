@@ -4,6 +4,7 @@ import { Context, Effect, Layer, Schema, type Stream } from "effect";
 import type {
 	CommandError,
 	FetchResult,
+	PullExplicitTarget,
 	PullResult,
 	PullStrategy,
 	PullTarget,
@@ -34,6 +35,7 @@ export interface SyncService {
 		strategy: PullStrategy,
 		expectedBranchIdentity?: string | null,
 		expectedUpstreamIdentity?: string | null,
+		explicitTarget?: PullExplicitTarget | null,
 	) => Effect.Effect<PullResult, CommandError>;
 	readonly getPullTarget: (
 		repositoryId: RepositoryId,
@@ -87,6 +89,7 @@ export function makeSyncService(transport: SyncTransport): SyncService {
 			strategy,
 			expectedBranchIdentity = null,
 			expectedUpstreamIdentity = null,
+			explicitTarget = null,
 		) =>
 			invokeAndDecode(
 				"pull_current_branch",
@@ -97,6 +100,7 @@ export function makeSyncService(transport: SyncTransport): SyncService {
 					strategy,
 					expectedBranchIdentity,
 					expectedUpstreamIdentity,
+					explicitTarget,
 				},
 			),
 		getPullTarget: (repositoryId) =>
