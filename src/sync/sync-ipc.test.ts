@@ -2,6 +2,8 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Fiber, Stream } from "effect";
 import {
 	type CommandError,
+	type PullResult,
+	type PullTarget,
 	REPOSITORY_EVENTS,
 	type SyncTriggeredEvent,
 } from "../ipc/bindings";
@@ -45,7 +47,99 @@ describe("SyncIpc", () => {
 	);
 
 	it.effect(
-		"hydrates auto-fetch statuses and sync triggers and streams live events",
+		"invokes pull_current_branch and get_pull_target and preserves DivergentPullWithoutStrategy",
+		() =>
+			Effect.gen(function* () {
+				const calls: Array<{
+					command: string;
+					args?: Record<string, unknown>;
+				}> = [];
+				const successResult: PullResult = {
+					branch: "main",
+					upstream: "origin/main",
+					command: "git pull --rebase",
+					strategy: "rebase",
+					stoppedWithConflicts: false,
+					operation: "none",
+				};
+				const divergentError: CommandError = {
+					message: "Branch `main` and upstream `origin/main` have diverged.",
+					output: "",
+					command: "git pull",
+					exitCode: null,
+					failureClass: {
+						kind: "DivergentPullWithoutStrategy",
+						branch: "main",
+						branchIdentity: "6d61696e",
+						upstream: "origin/main",
+						upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
+						ahead: 1,
+						behind: 2,
+					},
+				};
+				const pullTarget: PullTarget = {
+					kind: "available",
+					branch: "main",
+					upstream: "origin/main",
+				};
+
+				const service = makeSyncService({
+					invoke: (command, args) => {
+						calls.push(args === undefined ? { command } : { command, args });
+						if (command === "get_pull_target") {
+							return Promise.resolve(pullTarget);
+						}
+						if (args?.["strategy"] === "default") {
+							return Promise.reject(divergentError);
+						}
+						return Promise.resolve(successResult);
+					},
+					listen: () => Promise.resolve(() => {}),
+				});
+
+				const target = yield* service.getPullTarget("repo-1");
+				expect(target).toEqual(pullTarget);
+
+				const err = yield* service
+					.pullCurrentBranch("repo-1", "default")
+					.pipe(Effect.flip);
+				expect(err).toEqual(divergentError);
+
+				const pulled = yield* service.pullCurrentBranch(
+					"repo-1",
+					"rebase",
+					"6d61696e",
+					"6f726967696e:726566732f68656164732f6d61696e",
+				);
+				expect(pulled).toEqual(successResult);
+
+				expect(calls).toEqual([
+					{ command: "get_pull_target", args: { repositoryId: "repo-1" } },
+					{
+						command: "pull_current_branch",
+						args: {
+							repositoryId: "repo-1",
+							strategy: "default",
+							expectedBranchIdentity: null,
+							expectedUpstreamIdentity: null,
+						},
+					},
+					{
+						command: "pull_current_branch",
+						args: {
+							repositoryId: "repo-1",
+							strategy: "rebase",
+							expectedBranchIdentity: "6d61696e",
+							expectedUpstreamIdentity:
+								"6f726967696e:726566732f68656164732f6d61696e",
+						},
+					},
+				]);
+			}),
+	);
+
+	it.effect(
+		"hydrates auto-fetch statuses, triggers, and pull targets and refreshes on live events",
 		() =>
 			Effect.gen(function* () {
 				const handlers = new Map<string, (payload: unknown) => void>();
@@ -56,9 +150,10 @@ describe("SyncIpc", () => {
 					trigger: "tabOpen",
 					revision: 1,
 				};
+				let getPullTargetCalls = 0;
 
 				const service = makeSyncService({
-					invoke: (command) => {
+					invoke: (command, args) => {
 						if (command === "get_auto_fetch_statuses") {
 							return Promise.resolve([
 								{
@@ -71,6 +166,28 @@ describe("SyncIpc", () => {
 						if (command === "get_latest_sync_triggers") {
 							return Promise.resolve([hydratedTrigger]);
 						}
+						if (command === "get_pull_targets") {
+							return Promise.resolve([
+								{
+									repositoryId: "repo-1",
+									target: {
+										kind: "available",
+										branch: "main",
+										upstream: "origin/main",
+									},
+								},
+							]);
+						}
+						if (
+							command === "get_pull_target" &&
+							args?.["repositoryId"] === "repo-1"
+						) {
+							getPullTargetCalls += 1;
+							return Promise.resolve({
+								kind: "noUpstream",
+								branch: "feat/local",
+							});
+						}
 						return Promise.resolve([]);
 					},
 					listen: (event, handler) => {
@@ -82,7 +199,7 @@ describe("SyncIpc", () => {
 				});
 
 				const fiber = yield* service.syncEvents.pipe(
-					Stream.take(4),
+					Stream.take(6),
 					Stream.runCollect,
 					Effect.forkChild,
 				);
@@ -100,8 +217,12 @@ describe("SyncIpc", () => {
 					trigger: "autoFetch",
 					revision: 4,
 				});
+				handlers.get(REPOSITORY_EVENTS.repositoryChanged)?.({
+					repositoryId: "repo-1",
+				});
 
 				const collected = yield* Fiber.join(fiber);
+				expect(getPullTargetCalls).toBe(1);
 				expect(collected).toEqual([
 					SyncEvent.AutoFetchStatus({
 						repositoryId: "repo-1",
@@ -111,6 +232,15 @@ describe("SyncIpc", () => {
 					SyncEvent.SyncTriggered({
 						repositoryId: "repo-1",
 						trigger: "tabOpen",
+						revision: 1,
+					}),
+					SyncEvent.PullTargetUpdated({
+						repositoryId: "repo-1",
+						target: {
+							kind: "available",
+							branch: "main",
+							upstream: "origin/main",
+						},
 						revision: 1,
 					}),
 					SyncEvent.AutoFetchStatus({
@@ -123,8 +253,63 @@ describe("SyncIpc", () => {
 						trigger: "autoFetch",
 						revision: 4,
 					}),
+					SyncEvent.PullTargetUpdated({
+						repositoryId: "repo-1",
+						target: { kind: "noUpstream", branch: "feat/local" },
+						revision: 2,
+					}),
 				]);
-				expect(unlistenCount).toBe(2);
+				expect(unlistenCount).toBe(4);
+			}),
+	);
+
+	it.effect(
+		"emits unavailable PullTargetUpdated when background get_pull_target refresh fails",
+		() =>
+			Effect.gen(function* () {
+				const handlers = new Map<string, (payload: unknown) => void>();
+				const targetError: CommandError = {
+					message: "corrupt HEAD reference",
+					output: "fatal: corrupt HEAD reference",
+					command: "git symbolic-ref --quiet HEAD",
+					exitCode: 128,
+					failureClass: { kind: "Other" },
+				};
+
+				const service = makeSyncService({
+					invoke: (command) => {
+						if (command === "get_pull_target") {
+							return Promise.reject(targetError);
+						}
+						return Promise.resolve([]);
+					},
+					listen: (event, handler) => {
+						handlers.set(event, handler);
+						return Promise.resolve(() => {});
+					},
+				});
+
+				const fiber = yield* service.syncEvents.pipe(
+					Stream.take(1),
+					Stream.runCollect,
+					Effect.forkChild,
+				);
+
+				yield* Effect.yieldNow;
+				yield* Effect.yieldNow;
+
+				handlers.get(REPOSITORY_EVENTS.repositoryChanged)?.({
+					repositoryId: "repo-1",
+				});
+
+				const collected = yield* Fiber.join(fiber);
+				expect(collected).toEqual([
+					SyncEvent.PullTargetUpdated({
+						repositoryId: "repo-1",
+						target: { kind: "unavailable", error: targetError },
+						revision: 1,
+					}),
+				]);
 			}),
 	);
 });

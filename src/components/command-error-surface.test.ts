@@ -118,6 +118,33 @@ describe("describeCommandError", () => {
 			command: "git switch --no-guess topic",
 		});
 	});
+
+	it("describes DivergentPullWithoutStrategy with branch/upstream summary and command", () => {
+		const error: CommandError = {
+			message:
+				"Branch `main` and upstream `origin/main` have diverged (1 local, 2 upstream) and no pull strategy is configured.",
+			output: "",
+			command: "git pull",
+			exitCode: null,
+			failureClass: {
+				kind: "DivergentPullWithoutStrategy",
+				branch: "main",
+				branchIdentity: "6d61696e",
+				upstream: "origin/main",
+				upstreamIdentity: "6f726967696e:726566732f68656164732f6d61696e",
+				ahead: 1,
+				behind: 2,
+			},
+		};
+
+		expect(describeCommandError("Pull", error)).toEqual({
+			action: "Pull",
+			summary: error.message,
+			lockPath: null,
+			output: null,
+			command: "git pull",
+		});
+	});
 });
 
 describe("renderCommandErrorNotice", () => {

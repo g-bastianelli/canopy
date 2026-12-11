@@ -1,13 +1,9 @@
 import { Effect, Stream } from "effect";
 import { Command, Component, Subscription } from "effect/ui";
 import { Html, HtmlCommand, HtmlSubscription } from "effect/ui/html";
-import {
-	clearRepositoryFetchError,
-	FetchAllRemotes,
-	setRepositoryFetchError,
-	SyncStateKey,
-} from "../sync";
-import { OperationStateKey, readOperationGate } from "./operation-gate";
+import { SyncStateKey } from "../sync";
+import { OperationStateKey } from "./operation-gate";
+import { syncUpdateHandlers } from "./repository-shell-sync";
 import {
 	applyCloseTabUpdate,
 	applyOpenTabUpdate,
@@ -250,74 +246,7 @@ export const RepositoryShellNoDeps = Html.component({
 					: {}),
 			}),
 		ClickedDismissWorktreeNotice: ($) => $.evolve({ worktreeNotice: null }),
-		ClickedFetch: ($, { repositoryId }) => {
-			if (
-				readOperationGate($.reads.operations, repositoryId).busy ||
-				$.model.pendingFetchRepositoryIds.includes(repositoryId)
-			) {
-				return $.model;
-			}
-			return $.evolve({
-				fetchErrorsByRepository: clearRepositoryFetchError(
-					$.model.fetchErrorsByRepository,
-					repositoryId,
-				),
-				pendingFetchRepositoryIds: [
-					...$.model.pendingFetchRepositoryIds,
-					repositoryId,
-				],
-			}).run(
-				FetchAllRemotes.make({ repositoryId }).pipe(
-					Command.match({
-						onSuccess: () =>
-							RepositoryShellMessage.SucceededFetch({ repositoryId }),
-						onFailure: (error) =>
-							RepositoryShellMessage.FailedFetch({ repositoryId, error }),
-					}),
-				),
-			);
-		},
-		SucceededFetch: ($, { repositoryId }) =>
-			$.evolve({
-				fetchErrorsByRepository: clearRepositoryFetchError(
-					$.model.fetchErrorsByRepository,
-					repositoryId,
-				),
-				pendingFetchRepositoryIds: $.model.pendingFetchRepositoryIds.filter(
-					(id) => id !== repositoryId,
-				),
-				expandedAutoFetchErrorRepositoryId:
-					$.model.expandedAutoFetchErrorRepositoryId === repositoryId
-						? null
-						: $.model.expandedAutoFetchErrorRepositoryId,
-			}),
-		FailedFetch: ($, { repositoryId, error }) =>
-			$.evolve({
-				fetchErrorsByRepository: setRepositoryFetchError(
-					$.model.fetchErrorsByRepository,
-					repositoryId,
-					error,
-				),
-				pendingFetchRepositoryIds: $.model.pendingFetchRepositoryIds.filter(
-					(id) => id !== repositoryId,
-				),
-			}),
-		ClickedDismissFetchError: ($, { repositoryId }) =>
-			$.evolve({
-				fetchErrorsByRepository: clearRepositoryFetchError(
-					$.model.fetchErrorsByRepository,
-					repositoryId,
-				),
-			}),
-		ToggledAutoFetchError: ($, { repositoryId }) =>
-			$.evolve({
-				expandedAutoFetchErrorRepositoryId:
-					$.model.expandedAutoFetchErrorRepositoryId === repositoryId
-						? null
-						: repositoryId,
-			}),
-		ClickedDismissAutoFetchError: ($) =>
-			$.evolve({ expandedAutoFetchErrorRepositoryId: null }),
+		...syncUpdateHandlers,
 		FocusedTabTrigger: ($, { tabId }) =>
 			$.evolve({ focusedTabId: tabId, pendingFocusHandoff: false }),
 		BlurredTabTrigger: ($, { tabId }) =>

@@ -5,6 +5,7 @@ use tauri::{AppHandle, State};
 use crate::commands::BackendState;
 use crate::git::error::CommandError;
 use crate::git::fetch::{self, FetchResult};
+use crate::git::pull::{self, PullResult, PullStrategy, PullTarget, RepositoryPullTarget};
 use crate::git::runner::ProcessRunner;
 use crate::repositories::events::{
     AutoFetchStatusEvent, RepositoryEventSink, SyncTriggeredEvent, TauriEventSink,
@@ -57,6 +58,117 @@ pub(crate) fn get_auto_fetch_statuses(state: State<'_, BackendState>) -> Vec<Aut
 )]
 pub(crate) fn get_latest_sync_triggers(state: State<'_, BackendState>) -> Vec<SyncTriggeredEvent> {
     state.repositories().latest_sync_triggers()
+}
+
+pub(crate) async fn pull_current_branch_inner(
+    runner: &Arc<ProcessRunner>,
+    repositories: &Arc<RepositoryRegistry>,
+    repository_id: &RepositoryId,
+    strategy: PullStrategy,
+    expected_branch_identity: Option<String>,
+    expected_upstream_identity: Option<String>,
+    events: &Arc<dyn RepositoryEventSink>,
+) -> Result<PullResult, CommandError> {
+    let runner = Arc::clone(runner);
+    repositories
+        .run_mutating_fetch_operation(
+            repository_id,
+            strategy.operation_name(),
+            events,
+            move |repo_path| {
+                pull::run_pull(
+                    &runner,
+                    &repo_path,
+                    strategy,
+                    expected_branch_identity.as_deref(),
+                    expected_upstream_identity.as_deref(),
+                )
+            },
+        )
+        .await
+}
+
+/// Updates the current branch from its upstream using the repository's config
+/// or a one-shot strategy (`rebase` / `merge`) through the per-repository
+/// mutating operation entry point (AC-041, AC-042, AC-087, AC-046, AC-071).
+#[tauri::command]
+pub(crate) async fn pull_current_branch(
+    repository_id: RepositoryId,
+    strategy: PullStrategy,
+    expected_branch_identity: Option<String>,
+    expected_upstream_identity: Option<String>,
+    app_handle: AppHandle,
+    state: State<'_, BackendState>,
+) -> Result<PullResult, CommandError> {
+    let runner = state.runner().await?;
+    let events: Arc<dyn RepositoryEventSink> = Arc::new(TauriEventSink::new(app_handle));
+    pull_current_branch_inner(
+        &runner,
+        state.repositories(),
+        &repository_id,
+        strategy,
+        expected_branch_identity,
+        expected_upstream_identity,
+        &events,
+    )
+    .await
+}
+
+pub(crate) async fn get_pull_target_inner(
+    runner: &Arc<ProcessRunner>,
+    repositories: &Arc<RepositoryRegistry>,
+    repository_id: &RepositoryId,
+) -> Result<PullTarget, CommandError> {
+    let runner = Arc::clone(runner);
+    repositories
+        .run_read_operation(repository_id, move |repo_path| {
+            pull::read_pull_target(&runner, &repo_path)
+        })
+        .await
+}
+
+/// Reads whether Pull is available for the current branch of `repository_id`.
+#[tauri::command]
+pub(crate) async fn get_pull_target(
+    repository_id: RepositoryId,
+    state: State<'_, BackendState>,
+) -> Result<PullTarget, CommandError> {
+    let runner = state.runner().await?;
+    get_pull_target_inner(&runner, state.repositories(), &repository_id).await
+}
+
+pub(crate) async fn get_pull_targets_inner(
+    runner: &Arc<ProcessRunner>,
+    repositories: &Arc<RepositoryRegistry>,
+) -> Vec<RepositoryPullTarget> {
+    let sessions = repositories.list();
+    let mut results = Vec::with_capacity(sessions.len());
+    for session in sessions {
+        match get_pull_target_inner(runner, repositories, &session.id).await {
+            Ok(target) => results.push(RepositoryPullTarget {
+                repository_id: session.id,
+                target,
+            }),
+            Err(error) => {
+                if error != CommandError::repository_not_found(session.id.as_str()) {
+                    results.push(RepositoryPullTarget {
+                        repository_id: session.id,
+                        target: PullTarget::Unavailable { error },
+                    });
+                }
+            }
+        }
+    }
+    results
+}
+
+/// Reads Pull availability for every currently open repository session.
+#[tauri::command]
+pub(crate) async fn get_pull_targets(
+    state: State<'_, BackendState>,
+) -> Result<Vec<RepositoryPullTarget>, CommandError> {
+    let runner = state.runner().await?;
+    Ok(get_pull_targets_inner(&runner, state.repositories()).await)
 }
 
 #[cfg(test)]
@@ -848,6 +960,561 @@ sleep 30
                 test_sink.len(),
                 count_after_drop,
                 "dropping RepositoryRegistry must stop workers without waiting for close()"
+            );
+        });
+    }
+
+    fn isolated_git_runner(dir: &Path) -> Arc<ProcessRunner> {
+        use crate::shell_env::{PathSource, ResolvedExecutables};
+        use std::os::unix::ffi::OsStrExt;
+
+        let base_runner = real_git_runner();
+        let real_git = base_runner
+            .shell_env()
+            .executable(ExecutableKind::Git)
+            .expect("real git");
+        let quote = |path: &Path| -> Vec<u8> {
+            let mut out = Vec::from(b"'");
+            for &byte in path.as_os_str().as_bytes() {
+                if byte == b'\'' {
+                    out.extend_from_slice(b"'\\''");
+                } else {
+                    out.push(byte);
+                }
+            }
+            out.push(b'\'');
+            out
+        };
+        let mut script = Vec::from(
+            b"#!/bin/sh\nexport GIT_CONFIG_GLOBAL=/dev/null\nexport GIT_CONFIG_NOSYSTEM=1\nexec ",
+        );
+        script.extend_from_slice(&quote(real_git));
+        script.extend_from_slice(b" \"$@\"\n");
+
+        let wrapper = dir.join("git-sync-isolated.sh");
+        write_executable(&wrapper, &String::from_utf8_lossy(&script));
+        Arc::new(ProcessRunner::new(Arc::new(ShellEnv::with_executables(
+            base_runner.shell_env().path().to_os_string(),
+            PathSource::LoginShell,
+            ResolvedExecutables {
+                git: Some(wrapper),
+                gh: None,
+                paradev: None,
+            },
+        ))))
+    }
+
+    #[test]
+    fn pull_emits_operation_events_and_classifies_divergence_without_running_pull() {
+        tauri::async_runtime::block_on(async {
+            let temp = TempDir::new().expect("temp dir");
+            let runner = isolated_git_runner(temp.path());
+            let (_bare, seed, local) = setup_cloned_repo_with_bare_remote(&runner, &temp);
+
+            git_commit(&runner, &seed, "r1.txt", "r1\n", "remote ff");
+            runner
+                .run_git(&seed, GitRunMode::Mutation, ["push", "origin", "main"])
+                .expect("push r1");
+
+            let test_sink = Arc::new(SyncTestEventSink::default());
+            let sink: Arc<dyn RepositoryEventSink> = test_sink.clone();
+            let registries = Arc::new(RepositoryRegistry::with_event_sink(Arc::clone(&sink)));
+            let session = registries
+                .open(&runner, local.clone())
+                .await
+                .expect("open repo");
+
+            let target = get_pull_target_inner(&runner, &registries, &session.id)
+                .await
+                .expect("read pull target");
+            assert_eq!(
+                target,
+                PullTarget::Available {
+                    branch: "main".to_owned(),
+                    upstream: "origin/main".to_owned(),
+                }
+            );
+
+            let ff_res = pull_current_branch_inner(
+                &runner,
+                &registries,
+                &session.id,
+                PullStrategy::Default,
+                None,
+                None,
+                &sink,
+            )
+            .await
+            .expect("fast-forward pull succeeds");
+            assert!(!ff_res.stopped_with_conflicts);
+
+            // Diverge local and remote.
+            git_commit(&runner, &seed, "r2.txt", "r2\n", "remote diverge");
+            runner
+                .run_git(&seed, GitRunMode::Mutation, ["push", "origin", "main"])
+                .expect("push r2");
+            git_commit(&runner, &local, "l1.txt", "l1\n", "local diverge");
+
+            let div_err = pull_current_branch_inner(
+                &runner,
+                &registries,
+                &session.id,
+                PullStrategy::Default,
+                None,
+                None,
+                &sink,
+            )
+            .await
+            .expect_err("divergent pull without strategy fails");
+            let info = match &div_err.failure_class {
+                crate::git::error::FailureClass::DivergentPullWithoutStrategy(info) => Some(info),
+                _ => None,
+            }
+            .expect("expected DivergentPullWithoutStrategy");
+            assert_eq!(info.ahead, 1);
+            assert_eq!(info.behind, 1);
+            let (branch_id, upstream_id) =
+                (info.branch_identity.clone(), info.upstream_identity.clone());
+
+            let rebase_res = pull_current_branch_inner(
+                &runner,
+                &registries,
+                &session.id,
+                PullStrategy::Rebase,
+                Some(branch_id),
+                Some(upstream_id),
+                &sink,
+            )
+            .await
+            .expect("explicit rebase pull succeeds");
+            assert_eq!(rebase_res.command, "git pull --rebase");
+
+            let snapshot = test_sink.snapshot();
+            assert!(snapshot.contains(&RecordedSyncEvent::OpStarted(
+                session.id.clone(),
+                "pull".to_owned()
+            )));
+            assert!(snapshot.contains(&RecordedSyncEvent::OpFinished(
+                session.id.clone(),
+                "pull".to_owned(),
+                true
+            )));
+            assert!(snapshot.contains(&RecordedSyncEvent::OpFinished(
+                session.id.clone(),
+                "pull".to_owned(),
+                false
+            )));
+            assert!(snapshot.contains(&RecordedSyncEvent::OpStarted(
+                session.id.clone(),
+                "pull with rebase".to_owned()
+            )));
+            assert!(snapshot.contains(&RecordedSyncEvent::OpFinished(
+                session.id.clone(),
+                "pull with rebase".to_owned(),
+                true
+            )));
+        });
+    }
+
+    #[test]
+    fn commit_delays_pull_while_holding_operation_lock() {
+        tauri::async_runtime::block_on(async {
+            let temp = TempDir::new().expect("temp dir");
+            let runner = isolated_git_runner(temp.path());
+            let (_bare, seed, local) = setup_cloned_repo_with_bare_remote(&runner, &temp);
+
+            let started_marker = temp.path().join("pull-commit-started");
+            let release_marker = temp.path().join("pull-commit-release");
+            install_blocking_pre_commit_hook(&runner, &local, &started_marker, &release_marker);
+
+            fs::write(local.join("staged.txt"), "s\n").expect("write staged");
+            runner
+                .run_git(&local, GitRunMode::Mutation, ["add", "staged.txt"])
+                .expect("stage file");
+
+            git_commit(&runner, &seed, "upstream.txt", "u\n", "upstream commit");
+            runner
+                .run_git(&seed, GitRunMode::Mutation, ["push", "origin", "main"])
+                .expect("push upstream commit");
+
+            let test_sink = Arc::new(SyncTestEventSink::default());
+            let sink: Arc<dyn RepositoryEventSink> = test_sink.clone();
+            let registries = Arc::new(RepositoryRegistry::with_event_sink(Arc::clone(&sink)));
+            let session = registries
+                .open(&runner, local.clone())
+                .await
+                .expect("open repo");
+
+            let (cr, crep, csink, cid) = (
+                Arc::clone(&runner),
+                Arc::clone(&registries),
+                Arc::clone(&sink),
+                session.id.clone(),
+            );
+            let commit_handle = tauri::async_runtime::spawn(async move {
+                create_commit_inner(
+                    &cr,
+                    &crep,
+                    &cid,
+                    CommitRequest {
+                        summary: "slow hook commit".to_owned(),
+                        description: String::new(),
+                        amend: false,
+                        expected_head_hash: None,
+                    },
+                    &csink,
+                )
+                .await
+            });
+
+            wait_for_condition(Duration::from_secs(5), "commit hook started", || {
+                started_marker.exists()
+            });
+
+            let (pr, prep, psink, pid) = (
+                Arc::clone(&runner),
+                Arc::clone(&registries),
+                Arc::clone(&sink),
+                session.id.clone(),
+            );
+            let pull_handle = tauri::async_runtime::spawn(async move {
+                pull_current_branch_inner(
+                    &pr,
+                    &prep,
+                    &pid,
+                    PullStrategy::Rebase,
+                    None,
+                    None,
+                    &psink,
+                )
+                .await
+            });
+
+            std::thread::sleep(Duration::from_millis(120));
+            assert!(
+                !test_sink.snapshot().iter().any(|ev| matches!(
+                    ev,
+                    RecordedSyncEvent::OpStarted(_, op) if op == "pull with rebase"
+                )),
+                "pull must wait while commit holds the operation lock"
+            );
+
+            fs::write(&release_marker, b"go").expect("release hook");
+            commit_handle
+                .await
+                .expect("join commit")
+                .expect("commit succeeds");
+            let pull_res = pull_handle
+                .await
+                .expect("join pull")
+                .expect("pull succeeds");
+            assert_eq!(pull_res.strategy, PullStrategy::Rebase);
+        });
+    }
+
+    fn install_blocking_upload_pack(
+        runner: &ProcessRunner,
+        local: &Path,
+        temp: &TempDir,
+        started: &Path,
+        release: &Path,
+    ) {
+        let wrapper = temp.path().join("pull-upload-pack.sh");
+        let script = format!(
+            "#!/bin/sh
+touch '{}'
+i=0
+while [ ! -f '{}' ] && [ \"$i\" -lt 500 ]; do
+  sleep 0.01
+  i=$((i + 1))
+done
+exec git-upload-pack \"$@\"
+",
+            started.display(),
+            release.display(),
+        );
+        write_executable(&wrapper, &script);
+        runner
+            .run_git(
+                local,
+                GitRunMode::Mutation,
+                [
+                    "config",
+                    "remote.origin.uploadpack",
+                    &wrapper.to_string_lossy(),
+                ],
+            )
+            .expect("set blocking uploadpack");
+    }
+
+    #[test]
+    fn pull_delays_commit_and_auto_fetch_while_running() {
+        tauri::async_runtime::block_on(async {
+            let temp = TempDir::new().expect("temp dir");
+            let runner = isolated_git_runner(temp.path());
+            let (_bare, seed, local) = setup_cloned_repo_with_bare_remote(&runner, &temp);
+
+            git_commit(&runner, &seed, "upstream.txt", "u\n", "upstream commit");
+            runner
+                .run_git(&seed, GitRunMode::Mutation, ["push", "origin", "main"])
+                .expect("push upstream commit");
+
+            let pull_upload_started = temp.path().join("pull-upload-started");
+            let pull_upload_release = temp.path().join("pull-upload-release");
+            install_blocking_upload_pack(
+                &runner,
+                &local,
+                &temp,
+                &pull_upload_started,
+                &pull_upload_release,
+            );
+
+            fs::write(local.join("after-pull.txt"), "a\n").expect("write file");
+            runner
+                .run_git(&local, GitRunMode::Mutation, ["add", "after-pull.txt"])
+                .expect("stage after-pull.txt");
+
+            let test_sink = Arc::new(SyncTestEventSink::default());
+            let sink: Arc<dyn RepositoryEventSink> = test_sink.clone();
+            let registries = Arc::new(RepositoryRegistry::with_event_sink_and_interval(
+                Arc::clone(&sink),
+                Duration::from_millis(80),
+            ));
+            let session = registries
+                .open(&runner, local.clone())
+                .await
+                .expect("open repo");
+
+            let (pr, prep, psink, pid) = (
+                Arc::clone(&runner),
+                Arc::clone(&registries),
+                Arc::clone(&sink),
+                session.id.clone(),
+            );
+            let pull_handle = tauri::async_runtime::spawn(async move {
+                pull_current_branch_inner(
+                    &pr,
+                    &prep,
+                    &pid,
+                    PullStrategy::Default,
+                    None,
+                    None,
+                    &psink,
+                )
+                .await
+            });
+
+            wait_for_condition(Duration::from_secs(5), "pull upload-pack started", || {
+                pull_upload_started.exists()
+            });
+
+            let (cr, crep, csink, cid) = (
+                Arc::clone(&runner),
+                Arc::clone(&registries),
+                Arc::clone(&sink),
+                session.id.clone(),
+            );
+            let commit_handle = tauri::async_runtime::spawn(async move {
+                create_commit_inner(
+                    &cr,
+                    &crep,
+                    &cid,
+                    CommitRequest {
+                        summary: "commit after pull".to_owned(),
+                        description: String::new(),
+                        amend: false,
+                        expected_head_hash: None,
+                    },
+                    &csink,
+                )
+                .await
+            });
+
+            std::thread::sleep(Duration::from_millis(160));
+            let snap = test_sink.snapshot();
+            assert!(
+                !snap.iter().any(|ev| matches!(
+                    ev,
+                    RecordedSyncEvent::OpStarted(_, op) if op == "commit"
+                )),
+                "commit must wait while pull holds the operation lock"
+            );
+            assert!(
+                !snap.iter().any(|ev| matches!(
+                    ev,
+                    RecordedSyncEvent::AutoFetch(_, AutoFetchState::Running)
+                )),
+                "auto-fetch must delay while pull runs (AC-071)"
+            );
+
+            fs::write(&pull_upload_release, b"go").expect("release pull uploadpack");
+            pull_handle
+                .await
+                .expect("join pull")
+                .expect("pull succeeds");
+            commit_handle
+                .await
+                .expect("join commit")
+                .expect("commit succeeds");
+        });
+    }
+
+    #[test]
+    fn linked_worktree_pull_and_fetch_do_not_overlap_or_emit_manual_fetch() {
+        tauri::async_runtime::block_on(async {
+            let temp = TempDir::new().expect("temp dir");
+            let runner = isolated_git_runner(temp.path());
+            let (_bare, seed, local) = setup_cloned_repo_with_bare_remote(&runner, &temp);
+
+            git_commit(&runner, &seed, "remote.txt", "r\n", "remote update");
+            runner
+                .run_git(&seed, GitRunMode::Mutation, ["push", "origin", "main"])
+                .expect("push remote update");
+
+            let worktree = temp.path().join("linked-wt");
+            runner
+                .run_git(
+                    &local,
+                    GitRunMode::Mutation,
+                    [
+                        "worktree",
+                        "add",
+                        worktree.to_str().expect("wt utf8"),
+                        "-b",
+                        "wt-branch",
+                    ],
+                )
+                .expect("add linked worktree");
+
+            let upload_started = temp.path().join("wt-pull-started");
+            let upload_release = temp.path().join("wt-pull-release");
+            install_blocking_upload_pack(&runner, &local, &temp, &upload_started, &upload_release);
+
+            let test_sink = Arc::new(SyncTestEventSink::default());
+            let sink: Arc<dyn RepositoryEventSink> = test_sink.clone();
+            let registries = Arc::new(RepositoryRegistry::with_event_sink(Arc::clone(&sink)));
+            let main_session = registries
+                .open(&runner, local.clone())
+                .await
+                .expect("open main worktree");
+            let linked_session = registries
+                .open(&runner, worktree.clone())
+                .await
+                .expect("open linked worktree");
+
+            let (pr, prep, psink, pid) = (
+                Arc::clone(&runner),
+                Arc::clone(&registries),
+                Arc::clone(&sink),
+                main_session.id.clone(),
+            );
+            let pull_handle = tauri::async_runtime::spawn(async move {
+                pull_current_branch_inner(
+                    &pr,
+                    &prep,
+                    &pid,
+                    PullStrategy::Default,
+                    None,
+                    None,
+                    &psink,
+                )
+                .await
+            });
+
+            wait_for_condition(Duration::from_secs(5), "pull upload-pack started", || {
+                upload_started.exists()
+            });
+
+            let (fr, frep, fsink, fid) = (
+                Arc::clone(&runner),
+                Arc::clone(&registries),
+                Arc::clone(&sink),
+                linked_session.id.clone(),
+            );
+            let fetch_handle = tauri::async_runtime::spawn(async move {
+                fetch_all_inner(&fr, &frep, &fid, &fsink).await
+            });
+
+            std::thread::sleep(Duration::from_millis(120));
+            assert!(
+                !test_sink.snapshot().iter().any(|ev| matches!(
+                    ev,
+                    RecordedSyncEvent::OpStarted(id, op)
+                        if *id == linked_session.id && op == "fetch"
+                )),
+                "linked worktree fetch must wait while pull holds shared fetch_lock"
+            );
+
+            fs::write(&upload_release, b"go").expect("release upload-pack");
+            pull_handle
+                .await
+                .expect("join pull")
+                .expect("pull succeeds");
+
+            assert!(
+                !test_sink.snapshot().iter().any(|ev| matches!(
+                    ev,
+                    RecordedSyncEvent::SyncTriggered(id, SyncTrigger::ManualFetch)
+                        if *id == main_session.id
+                )),
+                "pull must not emit SyncTrigger::ManualFetch"
+            );
+
+            fetch_handle
+                .await
+                .expect("join fetch")
+                .expect("fetch succeeds");
+        });
+    }
+
+    #[test]
+    fn get_pull_targets_isolates_failing_repository_as_unavailable() {
+        tauri::async_runtime::block_on(async {
+            let temp = TempDir::new().expect("temp dir");
+            let runner = isolated_git_runner(temp.path());
+            let (_bare, _seed, healthy) = setup_cloned_repo_with_bare_remote(&runner, &temp);
+            let broken = temp.path().join("broken-repo");
+            fs::create_dir_all(&broken).expect("create broken repo dir");
+            runner
+                .run_git(&broken, GitRunMode::Mutation, ["init", "-b", "main"])
+                .expect("init broken repo");
+
+            let test_sink = Arc::new(SyncTestEventSink::default());
+            let sink: Arc<dyn RepositoryEventSink> = test_sink;
+            let registries = Arc::new(RepositoryRegistry::with_event_sink(sink));
+            let healthy_session = registries
+                .open(&runner, healthy.clone())
+                .await
+                .expect("open healthy repo");
+            let broken_session = registries
+                .open(&runner, broken.clone())
+                .await
+                .expect("open broken repo");
+
+            // Corrupt `HEAD` after opening so `symbolic-ref HEAD` fails for only `broken`.
+            fs::write(broken.join(".git/HEAD"), "invalid-head\n").expect("corrupt HEAD");
+
+            let targets = get_pull_targets_inner(&runner, &registries).await;
+            assert_eq!(targets.len(), 2);
+            let healthy_target = targets
+                .iter()
+                .find(|item| item.repository_id == healthy_session.id)
+                .expect("healthy target present");
+            assert_eq!(
+                healthy_target.target,
+                PullTarget::Available {
+                    branch: "main".to_owned(),
+                    upstream: "origin/main".to_owned(),
+                }
+            );
+            let broken_target = targets
+                .iter()
+                .find(|item| item.repository_id == broken_session.id)
+                .expect("broken target present");
+            assert!(
+                matches!(broken_target.target, PullTarget::Unavailable { .. }),
+                "expected Unavailable variant, got {:?}",
+                broken_target.target
             );
         });
     }

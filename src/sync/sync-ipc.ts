@@ -4,13 +4,21 @@ import { Context, Effect, Layer, Queue, Schema, Stream } from "effect";
 import {
 	type CommandError,
 	type FetchResult,
+	type PullResult,
+	type PullStrategy,
+	type PullTarget,
 	REPOSITORY_EVENTS,
 	type RepositoryId,
 } from "../ipc/bindings";
 import {
+	extractRepositoryIdEvent,
 	FetchResultSchema,
 	isAutoFetchStatusEvent,
+	isPullTarget,
+	isRepositoryPullTarget,
 	isSyncTriggeredEvent,
+	PullResultSchema,
+	PullTargetSchema,
 	SyncEvent,
 	toCommandError,
 } from "./sync-ipc-schemas";
@@ -30,6 +38,15 @@ export interface SyncService {
 	readonly fetchAll: (
 		repositoryId: RepositoryId,
 	) => Effect.Effect<FetchResult, CommandError>;
+	readonly pullCurrentBranch: (
+		repositoryId: RepositoryId,
+		strategy: PullStrategy,
+		expectedBranchIdentity?: string | null,
+		expectedUpstreamIdentity?: string | null,
+	) => Effect.Effect<PullResult, CommandError>;
+	readonly getPullTarget: (
+		repositoryId: RepositoryId,
+	) => Effect.Effect<PullTarget, CommandError>;
 	readonly syncEvents: Stream.Stream<SyncEvent>;
 }
 
@@ -94,6 +111,55 @@ export function makeSyncService(transport: SyncTransport): SyncService {
 
 	const syncEvents = Stream.callback<SyncEvent>(
 		Effect.fnUntraced(function* (queue) {
+			let disposed = false;
+			let pullTargetSeq = 0;
+			const latestScheduledPerRepo = new Map<string, number>();
+
+			yield* Effect.acquireRelease(Effect.void, () =>
+				Effect.sync(() => {
+					disposed = true;
+				}),
+			);
+
+			async function refreshPullTarget(repositoryId: string, seq: number) {
+				try {
+					const raw = await transport.invoke("get_pull_target", {
+						repositoryId,
+					});
+					if (!disposed && isPullTarget(raw)) {
+						Queue.offerUnsafe(
+							queue,
+							SyncEvent.PullTargetUpdated({
+								repositoryId,
+								target: raw,
+								revision: seq,
+							}),
+						);
+					}
+				} catch (error) {
+					if (!disposed) {
+						Queue.offerUnsafe(
+							queue,
+							SyncEvent.PullTargetUpdated({
+								repositoryId,
+								target: {
+									kind: "unavailable",
+									error: toCommandError(error, "Failed to read pull target."),
+								},
+								revision: seq,
+							}),
+						);
+					}
+				}
+			}
+
+			function schedulePullTargetRefresh(repositoryId: string) {
+				pullTargetSeq += 1;
+				const seq = pullTargetSeq;
+				latestScheduledPerRepo.set(repositoryId, seq);
+				void refreshPullTarget(repositoryId, seq);
+			}
+
 			yield* subscribeEvent(
 				REPOSITORY_EVENTS.autoFetchStatus,
 				(payload) =>
@@ -104,20 +170,50 @@ export function makeSyncService(transport: SyncTransport): SyncService {
 			);
 			yield* subscribeEvent(
 				REPOSITORY_EVENTS.syncTriggered,
-				(payload) =>
-					isSyncTriggeredEvent(payload)
-						? SyncEvent.SyncTriggered(payload)
-						: null,
+				(payload) => {
+					if (!isSyncTriggeredEvent(payload)) {
+						return null;
+					}
+					if (payload.trigger === "tabOpen") {
+						schedulePullTargetRefresh(payload.repositoryId);
+					}
+					return SyncEvent.SyncTriggered(payload);
+				},
+				queue,
+			);
+			yield* subscribeEvent(
+				REPOSITORY_EVENTS.repositoryChanged,
+				(payload) => {
+					const repositoryId = extractRepositoryIdEvent(payload);
+					if (repositoryId !== null) {
+						schedulePullTargetRefresh(repositoryId);
+					}
+					return null;
+				},
+				queue,
+			);
+			yield* subscribeEvent(
+				REPOSITORY_EVENTS.operationFinished,
+				(payload) => {
+					const repositoryId = extractRepositoryIdEvent(payload);
+					if (repositoryId !== null) {
+						schedulePullTargetRefresh(repositoryId);
+					}
+					return null;
+				},
 				queue,
 			);
 
-			const [statuses, triggers] = yield* Effect.all([
+			const [statuses, triggers, pullTargets] = yield* Effect.all([
 				Effect.tryPromise(() =>
 					transport.invoke("get_auto_fetch_statuses"),
 				).pipe(Effect.orElseSucceed(() => [])),
 				Effect.tryPromise(() =>
 					transport.invoke("get_latest_sync_triggers"),
 				).pipe(Effect.orElseSucceed(() => [])),
+				Effect.tryPromise(() => transport.invoke("get_pull_targets")).pipe(
+					Effect.orElseSucceed(() => []),
+				),
 			]);
 
 			if (Array.isArray(statuses)) {
@@ -134,6 +230,25 @@ export function makeSyncService(transport: SyncTransport): SyncService {
 					}
 				}
 			}
+			if (Array.isArray(pullTargets)) {
+				for (const item of pullTargets) {
+					if (
+						isRepositoryPullTarget(item) &&
+						!latestScheduledPerRepo.has(item.repositoryId)
+					) {
+						pullTargetSeq += 1;
+						latestScheduledPerRepo.set(item.repositoryId, pullTargetSeq);
+						Queue.offerUnsafe(
+							queue,
+							SyncEvent.PullTargetUpdated({
+								repositoryId: item.repositoryId,
+								target: item.target,
+								revision: pullTargetSeq,
+							}),
+						);
+					}
+				}
+			}
 		}),
 	);
 
@@ -143,6 +258,30 @@ export function makeSyncService(transport: SyncTransport): SyncService {
 				"fetch_all",
 				FetchResultSchema,
 				"Failed to fetch remotes.",
+				{ repositoryId },
+			),
+		pullCurrentBranch: (
+			repositoryId,
+			strategy,
+			expectedBranchIdentity = null,
+			expectedUpstreamIdentity = null,
+		) =>
+			invokeAndDecode(
+				"pull_current_branch",
+				PullResultSchema,
+				"Failed to pull current branch.",
+				{
+					repositoryId,
+					strategy,
+					expectedBranchIdentity,
+					expectedUpstreamIdentity,
+				},
+			),
+		getPullTarget: (repositoryId) =>
+			invokeAndDecode(
+				"get_pull_target",
+				PullTargetSchema,
+				"Failed to read pull target.",
 				{ repositoryId },
 			),
 		syncEvents,

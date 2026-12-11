@@ -15,11 +15,12 @@ use crate::git::conflicts::{
 };
 use crate::git::diff::{DiffHunk, DiffLine, DiffLineKind, FileDiff};
 use crate::git::discard::{DiscardEntryKind, DiscardTarget, DiscardUnstagedResult};
-use crate::git::error::{CommandError, FailureClass};
+use crate::git::error::{CommandError, DivergentPullInfo, FailureClass};
 use crate::git::fetch::FetchResult;
 use crate::git::graph::GraphSnapshot;
 use crate::git::history::{DEFAULT_HISTORY_PAGE_SIZE, GraphCommit, HistoryPage};
 use crate::git::patch::DiffLineRef;
+use crate::git::pull::{PullResult, PullStrategy, PullTarget, RepositoryPullTarget};
 use crate::git::refs::{
     BranchUpstream, HeadState, LocalBranchRef, RemoteBranchRef, RepositoryRefs, TagRef,
 };
@@ -84,6 +85,7 @@ pub fn render_typescript_bindings() -> String {
     let declarations = [
         PathSource::decl(&cfg),
         ExecutablesInfo::decl(&cfg),
+        DivergentPullInfo::decl(&cfg),
         FailureClass::decl(&cfg),
         CommandError::decl(&cfg),
         RepositoryId::decl(&cfg),
@@ -148,6 +150,10 @@ pub fn render_typescript_bindings() -> String {
         ConflictResolution::decl(&cfg),
         ResolveConflictResult::decl(&cfg),
         FetchResult::decl(&cfg),
+        PullStrategy::decl(&cfg),
+        PullTarget::decl(&cfg),
+        RepositoryPullTarget::decl(&cfg),
+        PullResult::decl(&cfg),
         AutoFetchState::decl(&cfg),
         AutoFetchStatusEvent::decl(&cfg),
         SyncTrigger::decl(&cfg),
@@ -183,6 +189,7 @@ mod tests {
             "canopy://menu-close-tab",
             "export type PathSource =",
             "export type ExecutablesInfo =",
+            "export type DivergentPullInfo =",
             "export type FailureClass =",
             "export type CommandError =",
             "export type RepositoryId =",
@@ -248,6 +255,10 @@ mod tests {
             "export type ConflictResolution =",
             "export type ResolveConflictResult =",
             "export type FetchResult =",
+            "export type PullStrategy =",
+            "export type PullTarget =",
+            "export type RepositoryPullTarget =",
+            "export type PullResult =",
             "export type AutoFetchState =",
             "export type AutoFetchStatusEvent =",
             "export type SyncTrigger =",

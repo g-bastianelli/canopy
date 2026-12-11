@@ -128,6 +128,9 @@ pub fn run() {
             commands::commit::get_amend_context,
             commands::commit::create_commit,
             commands::sync::fetch_all,
+            commands::sync::pull_current_branch,
+            commands::sync::get_pull_target,
+            commands::sync::get_pull_targets,
             commands::sync::get_auto_fetch_statuses,
             commands::sync::get_latest_sync_triggers,
         ]);

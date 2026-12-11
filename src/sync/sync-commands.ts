@@ -1,7 +1,13 @@
 import { Effect, Schema } from "effect";
 import { Command } from "effect/ui";
+import type { PullStrategy } from "../ipc/bindings";
 import { SyncIpc } from "./sync-ipc";
-import { CommandErrorSchema, FetchResultSchema } from "./sync-ipc-schemas";
+import {
+	CommandErrorSchema,
+	FetchResultSchema,
+	PullResultSchema,
+	PullStrategySchema,
+} from "./sync-ipc-schemas";
 
 export class FetchAllRemotes extends Command.Service<FetchAllRemotes>()(
 	"sync/FetchAllRemotes",
@@ -16,6 +22,38 @@ export class FetchAllRemotes extends Command.Service<FetchAllRemotes>()(
 			const ipc = yield* SyncIpc;
 			return (args: { readonly repositoryId: string }) =>
 				ipc.fetchAll(args.repositoryId);
+		}),
+	);
+}
+
+export class PullCurrentBranch extends Command.Service<PullCurrentBranch>()(
+	"sync/PullCurrentBranch",
+	{
+		args: {
+			repositoryId: Schema.String,
+			strategy: PullStrategySchema,
+			expectedBranchIdentity: Schema.NullOr(Schema.String),
+			expectedUpstreamIdentity: Schema.NullOr(Schema.String),
+		},
+		success: PullResultSchema,
+		error: CommandErrorSchema,
+	},
+) {
+	static readonly layer = this.toLayer(
+		Effect.gen(function* () {
+			const ipc = yield* SyncIpc;
+			return (args: {
+				readonly repositoryId: string;
+				readonly strategy: PullStrategy;
+				readonly expectedBranchIdentity: string | null;
+				readonly expectedUpstreamIdentity: string | null;
+			}) =>
+				ipc.pullCurrentBranch(
+					args.repositoryId,
+					args.strategy,
+					args.expectedBranchIdentity,
+					args.expectedUpstreamIdentity,
+				);
 		}),
 	);
 }

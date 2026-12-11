@@ -20,7 +20,9 @@ export type PathSource = "loginShell" | "inheritedFallback";
 
 export type ExecutablesInfo = { git: string | null, gh: string | null, paradev: string | null, pathSource: PathSource, };
 
-export type FailureClass = { "kind": "IndexLocked", lockPath: string, } | { "kind": "CheckoutBlockedByLocalChanges" } | { "kind": "Other" };
+export type DivergentPullInfo = { branch: string, branchIdentity: string, upstream: string, upstreamIdentity: string, ahead: number, behind: number, };
+
+export type FailureClass = { "kind": "IndexLocked", lockPath: string, } | { "kind": "CheckoutBlockedByLocalChanges" } | { "kind": "DivergentPullWithoutStrategy" } & DivergentPullInfo | { "kind": "Other" };
 
 export type CommandError = { message: string, output: string, command: string | null, exitCode: number | null, failureClass: FailureClass, };
 
@@ -147,6 +149,14 @@ export type ConflictResolution = { "kind": "text", content: string, } | { "kind"
 export type ResolveConflictResult = { path: string, remainingConflictCount: number, };
 
 export type FetchResult = { command: string, };
+
+export type PullStrategy = "default" | "rebase" | "merge";
+
+export type PullTarget = { "kind": "available", branch: string, upstream: string, } | { "kind": "noUpstream", branch: string, } | { "kind": "detached" } | { "kind": "unborn", branch: string, } | { "kind": "unavailable", error: CommandError, };
+
+export type RepositoryPullTarget = { repositoryId: RepositoryId, target: PullTarget, };
+
+export type PullResult = { branch: string, upstream: string, command: string, strategy: PullStrategy, stoppedWithConflicts: boolean, operation: RepositoryOperation, };
 
 export type AutoFetchState = { "state": "idle" } | { "state": "running" } | { "state": "failed", error: CommandError, };
 

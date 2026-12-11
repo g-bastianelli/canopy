@@ -10,6 +10,7 @@ pub mod fetch;
 pub mod graph;
 pub mod history;
 pub(crate) mod patch;
+pub mod pull;
 pub mod refs;
 pub mod runner;
 pub(crate) mod staging;

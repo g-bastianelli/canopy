@@ -1,7 +1,7 @@
 import { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
 import type { OperationGate } from "../components";
-import type { AutoFetchState } from "../ipc/bindings";
+import type { AutoFetchState, PullTarget } from "../ipc/bindings";
 import { syncWarningIcon } from "./sync-error-report";
 
 function fetchIcon<Msg>(h: Html.H<Msg>) {
@@ -31,28 +31,109 @@ function fetchIcon<Msg>(h: Html.H<Msg>) {
 		);
 }
 
+function pullIcon<Msg>(h: Html.H<Msg>) {
+	return h.svg
+		.class("sync-action-icon")
+		.attrs({
+			viewBox: "0 0 16 16",
+			width: "13",
+			height: "13",
+			fill: "none",
+			"aria-hidden": "true",
+		})
+		.children(
+			h.path.attrs({
+				d: "M8 2.5v8.8M4.6 8.2 8 11.6l3.4-3.4M3.2 13.5h9.6",
+				stroke: "currentColor",
+				"stroke-width": "1.5",
+				"stroke-linecap": "round",
+				"stroke-linejoin": "round",
+			}),
+		);
+}
+
+function assertNeverPullTarget(value: never): never {
+	throw new Error(`Unexpected pull target: ${JSON.stringify(value)}`);
+}
+
+function describePullButtonTitle(
+	gate: OperationGate,
+	pendingAction: "fetch" | "pull" | null,
+	pullTarget: PullTarget | null,
+): string {
+	if (gate.busy) {
+		return `Unavailable while ${gate.operation ?? "a git operation"} is running`;
+	}
+	if (pendingAction === "pull") {
+		return "Pulling upstream changes\u2026";
+	}
+	if (pendingAction === "fetch") {
+		return "Unavailable while fetch is starting";
+	}
+	if (pullTarget === null) {
+		return "Checking branch upstream\u2026";
+	}
+	switch (pullTarget.kind) {
+		case "available": {
+			return `Pull ${pullTarget.upstream} into ${pullTarget.branch} using repository pull configuration`;
+		}
+		case "noUpstream": {
+			return `Branch ${pullTarget.branch} has no upstream configured`;
+		}
+		case "detached": {
+			return "Cannot pull while HEAD is detached";
+		}
+		case "unborn": {
+			return `Branch ${pullTarget.branch} has no commits yet`;
+		}
+		case "unavailable": {
+			return `Pull unavailable: ${pullTarget.error.message}`;
+		}
+		default: {
+			return assertNeverPullTarget(pullTarget);
+		}
+	}
+}
+
 /**
- * Right-aligned sync toolbar rendered in the top chrome bar (AC-038, AC-071,
- * AC-080). Manual Fetch is disabled while any user mutating operation runs,
- * and stays enabled while only background automatic fetch is active.
+ * Right-aligned sync toolbar rendered in the top chrome bar (AC-038, AC-041,
+ * AC-071, AC-080). Manual Fetch and Pull are disabled while any user mutating
+ * operation runs, and stay enabled while only background automatic fetch is active.
  */
 export function renderSyncToolbar<Msg>(
 	h: Html.H<Msg>,
 	options: {
 		readonly gate: OperationGate;
-		readonly pending?: boolean;
+		readonly pullTarget: PullTarget | null;
+		readonly pendingAction?: "fetch" | "pull" | null;
 		readonly onFetch: Msg;
+		readonly onPull: Msg;
 	},
 ): View.Content<Msg> {
-	const isPending = options.pending ?? false;
-	const isDisabled = options.gate.busy || isPending;
+	const pendingAction = options.pendingAction ?? null;
+	const hasPending = pendingAction !== null;
+	const fetchDisabled = options.gate.busy || hasPending;
 	const isManualFetch =
-		isPending || (options.gate.busy && options.gate.operation === "fetch");
-	const title = options.gate.busy
+		pendingAction === "fetch" ||
+		(options.gate.busy && options.gate.operation === "fetch");
+	const fetchTitle = options.gate.busy
 		? `Unavailable while ${options.gate.operation ?? "a git operation"} is running`
-		: isPending
-			? "Unavailable while fetch is starting"
+		: pendingAction !== null
+			? `Unavailable while ${pendingAction} is starting`
 			: "Fetch all remotes and prune deleted remote-tracking branches";
+
+	const hasUpstream = options.pullTarget?.kind === "available";
+	const pullDisabled = options.gate.busy || hasPending || !hasUpstream;
+	const isPulling =
+		pendingAction === "pull" ||
+		(options.gate.busy &&
+			options.gate.operation !== null &&
+			options.gate.operation.startsWith("pull"));
+	const pullTitle = describePullButtonTitle(
+		options.gate,
+		pendingAction,
+		options.pullTarget,
+	);
 
 	return h.div
 		.class("sync-toolbar")
@@ -61,14 +142,25 @@ export function renderSyncToolbar<Msg>(
 			h.button
 				.attr("type", "button")
 				.class("shell-button", "shell-button-secondary", "sync-fetch-button")
-				.disabled(isDisabled)
+				.disabled(fetchDisabled)
 				.attrs({
 					"data-sync-action": "fetch",
-					title,
+					title: fetchTitle,
 					...(isManualFetch ? { "aria-busy": "true" } : {}),
 				})
 				.on("click", options.onFetch)
 				.children(fetchIcon(h), isManualFetch ? "Fetching\u2026" : "Fetch"),
+			h.button
+				.attr("type", "button")
+				.class("shell-button", "shell-button-secondary", "sync-pull-button")
+				.disabled(pullDisabled)
+				.attrs({
+					"data-sync-action": "pull",
+					title: pullTitle,
+					...(isPulling ? { "aria-busy": "true" } : {}),
+				})
+				.on("click", options.onPull)
+				.children(pullIcon(h), isPulling ? "Pulling\u2026" : "Pull"),
 		);
 }
 
