@@ -2,12 +2,14 @@ import { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
 import { CommitDetailPanel } from "../commit-detail";
 import { renderCommandErrorNotice } from "../components";
-import type { CommandError } from "../ipc/bindings";
+import { ConflictView } from "../conflicts";
+import type { CommandError, WorkingCopyEntry } from "../ipc/bindings";
 import {
 	StashDetailPanel,
 	WORKING_COPY_ROW_ID,
 	WorkingCopyPanel,
 } from "../working-copy";
+import { resolveActiveConflictEntryKey } from "./graph-conflict-state";
 import { type GraphData, stashNodeId } from "./graph-data";
 import { resolveSelectedCommitHash } from "./graph-selection";
 import { GraphViewMessage, type GraphViewModel } from "./graph-view-model";
@@ -28,6 +30,68 @@ export function renderWorkingCopyErrorBanner(
 			onRetry: GraphViewMessage.RequestedReload(),
 		},
 	});
+}
+
+export function renderConflictsNoticeBar(
+	h: Html.H<GraphViewMessage>,
+	conflictedCount: number,
+) {
+	if (conflictedCount <= 0) {
+		return View.text("");
+	}
+	const summary =
+		conflictedCount === 1
+			? "1 conflicted file needs resolution."
+			: `${conflictedCount} conflicted files need resolution.`;
+	return h.div
+		.class("conflicts-notice-bar")
+		.attrs({ role: "region", "aria-label": "Conflicts" })
+		.children(
+			h.span.class("conflicts-notice-summary").children(summary),
+			h.button
+				.attr("type", "button")
+				.class("shell-button", "shell-button-primary")
+				.on("click", GraphViewMessage.OpenedConflictView())
+				.children("Resolve conflicts"),
+		);
+}
+
+export function renderGraphConflictWorkspace(
+	h: Html.H<GraphViewMessage>,
+	repositoryId: string,
+	model: GraphViewModel,
+	conflictedEntries: ReadonlyArray<WorkingCopyEntry>,
+) {
+	const activeEntryKey = resolveActiveConflictEntryKey(
+		conflictedEntries,
+		model.selectedWorkingCopyEntryKey,
+	);
+	return h.div.class("graph-workbench").children(
+		ConflictView(h, {
+			key: `${repositoryId}:conflict:${activeEntryKey ?? "none"}`,
+			props: {
+				repositoryId,
+				conflictedEntries,
+				selectedEntryKey: activeEntryKey,
+				savedDraft:
+					activeEntryKey !== null
+						? (model.conflictDraftsByKey[activeEntryKey] ?? null)
+						: null,
+			},
+			onEmit: {
+				SelectedFile: ({ entryKey }) =>
+					GraphViewMessage.SelectedConflictFile({ entryKey }),
+				RequestedClose: () => GraphViewMessage.ClosedConflictView(),
+				DraftChanged: ({ entryKey, version, draft }) =>
+					GraphViewMessage.UpdatedConflictDraft({ entryKey, version, draft }),
+				ResolvedFile: ({ path, remainingConflictCount }) =>
+					GraphViewMessage.ResolvedConflictFile({
+						path,
+						remainingConflictCount,
+					}),
+			},
+		}),
+	);
 }
 
 export function renderGraphDetailPane(

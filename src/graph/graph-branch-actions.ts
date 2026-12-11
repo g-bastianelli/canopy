@@ -188,7 +188,8 @@ function resolveEscapeMessage(model: GraphViewModel): GraphViewMessage | null {
 	if (
 		model.branchDialog !== null ||
 		model.dropStashDialog !== null ||
-		model.workingCopyDialogOpen
+		model.workingCopyDialogOpen ||
+		model.conflictViewOpen
 	) {
 		return null;
 	}

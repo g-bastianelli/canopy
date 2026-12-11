@@ -1,6 +1,7 @@
 pub mod branches;
 pub mod commit;
 pub mod commit_detail;
+pub mod conflicts;
 pub mod environment;
 pub mod graph;
 pub mod repositories;

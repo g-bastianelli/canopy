@@ -1,6 +1,7 @@
 import { Effect, Queue, Schema, Stream } from "effect";
 import { Mount } from "effect/ui";
 import { markGraphFirstPaint } from "./graph-timing";
+import { GraphViewMessage, type GraphViewModel } from "./graph-view-model";
 
 export const ObserveViewportHeight = Mount.makeStream(
 	"ObserveViewportHeight",
@@ -38,6 +39,9 @@ export const ObserveViewportHeight = Mount.makeStream(
 				};
 
 				emitHeight();
+				if (initialArgs.keyboardScrollTop > 0) {
+					node.scrollTop = initialArgs.keyboardScrollTop;
+				}
 				schedulePaintMark(initialArgs.repositoryId, initialArgs.ready);
 
 				if (typeof globalThis.ResizeObserver === "function") {
@@ -66,3 +70,15 @@ export const ObserveViewportHeight = Mount.makeStream(
 			}),
 		),
 );
+
+export function createViewportHeightMount(
+	repositoryId: string,
+	model: GraphViewModel,
+) {
+	return ObserveViewportHeight({
+		repositoryId,
+		ready: model.phase === "ready",
+		keyboardScrollTop: model.scrollTop,
+		keyboardScrollRevision: model.keyboardScrollRevision,
+	}).pipe(Mount.map((height) => GraphViewMessage.ResizedViewport({ height })));
+}

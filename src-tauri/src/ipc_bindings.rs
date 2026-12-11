@@ -8,6 +8,10 @@ use crate::git::branches::{
 };
 use crate::git::commit::{AmendContext, AmendUnavailableReason, CommitResult};
 use crate::git::commit_detail::{ChangedFile, CommitDetail, FileChangeStatus};
+use crate::git::conflicts::{
+    ConflictFile, ConflictFileContent, ConflictLineEnding, ConflictResolution, ConflictSegment,
+    ConflictSegmentKind, ConflictSideLabels, ConflictWholeFileReason, ResolveConflictResult,
+};
 use crate::git::diff::{DiffHunk, DiffLine, DiffLineKind, FileDiff};
 use crate::git::discard::{DiscardEntryKind, DiscardTarget, DiscardUnstagedResult};
 use crate::git::error::{CommandError, FailureClass};
@@ -122,6 +126,15 @@ pub fn render_typescript_bindings() -> String {
         AmendUnavailableReason::decl(&cfg),
         AmendContext::decl(&cfg),
         CommitResult::decl(&cfg),
+        ConflictSideLabels::decl(&cfg),
+        ConflictSegmentKind::decl(&cfg),
+        ConflictSegment::decl(&cfg),
+        ConflictLineEnding::decl(&cfg),
+        ConflictWholeFileReason::decl(&cfg),
+        ConflictFileContent::decl(&cfg),
+        ConflictFile::decl(&cfg),
+        ConflictResolution::decl(&cfg),
+        ResolveConflictResult::decl(&cfg),
     ];
 
     for declaration in declarations {
@@ -203,6 +216,15 @@ mod tests {
             "export type AmendUnavailableReason =",
             "export type AmendContext =",
             "export type CommitResult =",
+            "export type ConflictSideLabels =",
+            "export type ConflictSegmentKind =",
+            "export type ConflictSegment =",
+            "export type ConflictLineEnding =",
+            "export type ConflictWholeFileReason =",
+            "export type ConflictFileContent =",
+            "export type ConflictFile =",
+            "export type ConflictResolution =",
+            "export type ResolveConflictResult =",
         ] {
             assert!(first.contains(expected), "missing `{expected}` in bindings");
         }

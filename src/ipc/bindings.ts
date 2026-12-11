@@ -120,3 +120,21 @@ export type AmendContext = { "kind": "available", headHash: string, summary: str
 
 export type CommitResult = { hash: string, amended: boolean, };
 
+export type ConflictSideLabels = { currentLabel: string, incomingLabel: string, };
+
+export type ConflictSegmentKind = "unchanged" | "autoMergedCurrent" | "autoMergedIncoming" | "autoMergedBoth" | "conflict";
+
+export type ConflictSegment = { kind: ConflictSegmentKind, blockIndex: number | null, currentStartLine: number, currentLines: Array<string>, currentLineEndings: Array<string>, incomingStartLine: number, incomingLines: Array<string>, incomingLineEndings: Array<string>, resultLines: Array<string>, resultLineEndings: Array<string>, };
+
+export type ConflictLineEnding = "lf" | "crlf";
+
+export type ConflictWholeFileReason = "binary" | "nonUtf8" | "unsupportedFilter" | "gitlink" | "specialMode" | "tooLarge";
+
+export type ConflictFileContent = { "kind": "text", segments: Array<ConflictSegment>, conflictCount: number, lineEnding: ConflictLineEnding, } | { "kind": "wholeFile", reason: ConflictWholeFileReason, currentSize: number | null, incomingSize: number | null, currentDetail: string | null, incomingDetail: string | null, } | { "kind": "deletedOnOneSide", currentPresent: boolean, incomingPresent: boolean, currentIsBinary: boolean, incomingIsBinary: boolean, currentSize: number | null, incomingSize: number | null, currentDetail: string | null, incomingDetail: string | null, };
+
+export type ConflictFile = { path: string, pathBytes: Array<number>, version: string, operation: RepositoryOperation, labels: ConflictSideLabels, content: ConflictFileContent, };
+
+export type ConflictResolution = { "kind": "text", content: string, } | { "kind": "keepCurrent" } | { "kind": "keepIncoming" } | { "kind": "deleteFile" };
+
+export type ResolveConflictResult = { path: string, remainingConflictCount: number, };
+

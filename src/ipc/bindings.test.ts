@@ -9,6 +9,11 @@ import type {
 	CommandError,
 	CommitDetail,
 	CommitResult,
+	ConflictFile,
+	ConflictFileContent,
+	ConflictLineEnding,
+	ConflictResolution,
+	ConflictSegmentKind,
 	CreateBranchResult,
 	CreateStashResult,
 	DeleteLocalBranchResult,
@@ -28,6 +33,7 @@ import type {
 	OpenWorktreeResult,
 	RepositoryOperation,
 	RepositorySession,
+	ResolveConflictResult,
 	StashEntry,
 	WorkingCopyChangeType,
 	WorkingCopyFileDiff,
@@ -397,6 +403,66 @@ function formatDiscardEntryKind(kind: DiscardEntryKind): string {
 		}
 		default: {
 			return assertNever(kind);
+		}
+	}
+}
+
+function formatConflictSegmentKind(kind: ConflictSegmentKind): string {
+	switch (kind) {
+		case "unchanged":
+		case "autoMergedCurrent":
+		case "autoMergedIncoming":
+		case "autoMergedBoth":
+		case "conflict": {
+			return kind;
+		}
+		default: {
+			return assertNever(kind);
+		}
+	}
+}
+
+function formatConflictLineEnding(ending: ConflictLineEnding): string {
+	switch (ending) {
+		case "lf":
+		case "crlf": {
+			return ending;
+		}
+		default: {
+			return assertNever(ending);
+		}
+	}
+}
+
+function formatConflictContent(content: ConflictFileContent): string {
+	switch (content.kind) {
+		case "text": {
+			return `text:${content.conflictCount}:${formatConflictLineEnding(content.lineEnding)}`;
+		}
+		case "wholeFile": {
+			return `wholeFile:${content.reason}:${String(content.currentSize)}:${String(content.incomingSize)}`;
+		}
+		case "deletedOnOneSide": {
+			return `deleted:${String(content.currentPresent)}:${String(content.incomingPresent)}`;
+		}
+		default: {
+			return assertNever(content);
+		}
+	}
+}
+
+function formatConflictResolution(res: ConflictResolution): string {
+	switch (res.kind) {
+		case "text": {
+			return `text:${res.content}`;
+		}
+		case "keepCurrent":
+		case "keepIncoming":
+		case "deleteFile": {
+			return res.kind;
+		}
+		default: {
+			return assertNever(res);
 		}
 	}
 }
@@ -872,5 +938,47 @@ describe("generated IPC bindings", () => {
 		expect(formatApplyStashResult(applyMissing)).toBe(`missing:${stash.hash}`);
 		expect(formatDropStashResult(dropped)).toBe(`dropped:${stash.hash}`);
 		expect(formatDropStashResult(dropMissing)).toBe(`missing:${stash.hash}`);
+	});
+
+	it("exposes ConflictFile, ConflictResolution, and ResolveConflictResult contract types", () => {
+		const file: ConflictFile = {
+			path: "src/app.ts",
+			pathBytes: Array.from(new TextEncoder().encode("src/app.ts")),
+			version: "v1|b=-|c=100644:aaa|i=100644:bbb|wt=file:1:0:0",
+			operation: "merge",
+			labels: {
+				currentLabel: "Current (main)",
+				incomingLabel: "Incoming (topic)",
+			},
+			content: {
+				kind: "text",
+				segments: [
+					{
+						kind: "conflict",
+						blockIndex: 0,
+						currentStartLine: 1,
+						currentLines: ["a"],
+						currentLineEndings: ["\n"],
+						incomingStartLine: 1,
+						incomingLines: ["b"],
+						incomingLineEndings: ["\n"],
+						resultLines: [],
+						resultLineEndings: [],
+					},
+				],
+				conflictCount: 1,
+				lineEnding: "lf",
+			},
+		};
+		const resolution: ConflictResolution = { kind: "keepCurrent" };
+		const result: ResolveConflictResult = {
+			path: "src/app.ts",
+			remainingConflictCount: 0,
+		};
+
+		expect(formatConflictSegmentKind("conflict")).toBe("conflict");
+		expect(formatConflictContent(file.content)).toBe("text:1:lf");
+		expect(formatConflictResolution(resolution)).toBe("keepCurrent");
+		expect(result.remainingConflictCount).toBe(0);
 	});
 });
