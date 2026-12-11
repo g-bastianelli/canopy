@@ -1,7 +1,8 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::git::fetch;
@@ -19,7 +20,7 @@ struct CoordinatorInner {
     active_mutations: usize,
     fetch_in_flight: bool,
     running_fetch: Option<Arc<ProcessCancelToken>>,
-    manual_fetch_completed_at: Option<Instant>,
+    manual_fetch_completed_at: HashMap<RepositoryId, Instant>,
 }
 
 /// Coordinates per-repository user mutating operations with background
@@ -36,10 +37,14 @@ impl AutoFetchCoordinator {
         Self::default()
     }
 
-    /// Registers an active user mutation. If a background automatic fetch is
-    /// currently running, cancels it immediately via `SIGTERM` and waits for
-    /// the child git process to exit before allowing the mutation to proceed.
-    pub(crate) fn begin_user_mutation(self: &Arc<Self>) -> UserMutationGuard {
+    /// Registers an active user mutation for `repository_id`. If a background
+    /// automatic fetch is currently running in this shared repository, cancels it
+    /// immediately via `SIGTERM` and waits for its child process group to exit
+    /// before allowing the mutation to proceed.
+    pub(crate) fn begin_user_mutation(
+        self: &Arc<Self>,
+        repository_id: &RepositoryId,
+    ) -> UserMutationGuard {
         let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         guard.active_mutations += 1;
 
@@ -57,6 +62,7 @@ impl AutoFetchCoordinator {
 
         UserMutationGuard {
             coordinator: Arc::clone(self),
+            repository_id: repository_id.clone(),
             record_manual_fetch: false,
         }
     }
@@ -69,6 +75,7 @@ impl AutoFetchCoordinator {
 /// RAII guard held for the lifetime of a user mutating operation.
 pub(crate) struct UserMutationGuard {
     coordinator: Arc<AutoFetchCoordinator>,
+    repository_id: RepositoryId,
     record_manual_fetch: bool,
 }
 
@@ -87,7 +94,9 @@ impl Drop for UserMutationGuard {
             .unwrap_or_else(PoisonError::into_inner);
         guard.active_mutations = guard.active_mutations.saturating_sub(1);
         if self.record_manual_fetch {
-            guard.manual_fetch_completed_at = Some(Instant::now());
+            guard
+                .manual_fetch_completed_at
+                .insert(self.repository_id.clone(), Instant::now());
         }
         self.coordinator.cv.notify_all();
     }
@@ -116,12 +125,14 @@ impl Drop for FetchInFlightGuard {
 }
 
 /// Background periodic fetcher owned by an open repository tab. Dropping it
-/// stops the loop and cancels any in-flight automatic fetch (AC-004).
+/// stops the loop, cancels any in-flight automatic fetch, and waits for its
+/// worker thread to finish cleanup (AC-004).
 pub(crate) struct AutoFetchWorker {
     stopped: Arc<AtomicBool>,
     emit_lock: Arc<Mutex<()>>,
     worker_cancel: Arc<Mutex<Option<Arc<ProcessCancelToken>>>>,
     coordinator: Arc<AutoFetchCoordinator>,
+    join_handle: Option<JoinHandle<()>>,
 }
 
 impl std::fmt::Debug for AutoFetchWorker {
@@ -157,7 +168,7 @@ impl AutoFetchWorker {
             interval,
         };
 
-        thread::Builder::new()
+        let join_handle = thread::Builder::new()
             .name(format!("canopy-autofetch-{}", repository_id.as_str()))
             .spawn(move || {
                 run_auto_fetch_loop(&context);
@@ -168,6 +179,7 @@ impl AutoFetchWorker {
             emit_lock,
             worker_cancel,
             coordinator,
+            join_handle: Some(join_handle),
         })
     }
 }
@@ -201,6 +213,9 @@ impl Drop for AutoFetchWorker {
         };
         if let Some(token) = active_token {
             token.cancel();
+        }
+        if let Some(handle) = self.join_handle.take() {
+            let _ = handle.join();
         }
     }
 }
@@ -321,7 +336,10 @@ fn acquire_fetch_slot(
             return None;
         }
 
-        if let Some(manual_at) = guard.manual_fetch_completed_at
+        if let Some(manual_at) = guard
+            .manual_fetch_completed_at
+            .get(&ctx.repository_id)
+            .copied()
             && manual_at > *last_fetch_at
         {
             *last_fetch_at = manual_at;

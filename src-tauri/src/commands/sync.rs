@@ -389,7 +389,10 @@ exit 0
             let result = fetch_all_inner(&runner, &registries, &session.id, &sink)
                 .await
                 .expect("manual fetch succeeds");
-            assert_eq!(result.command, "git fetch --all --prune");
+            assert_eq!(
+                result.command,
+                "git fetch --all --prune --no-prune-tags --no-recurse-submodules"
+            );
             assert!(
                 !list_refs(&runner, &local, "refs/remotes")
                     .contains(&"origin/feat/gone".to_owned())
@@ -829,7 +832,10 @@ sleep 30
             let result = fetch_all_inner(&runner, &registries, &wt_session.id, &sink)
                 .await
                 .expect("manual fetch from linked worktree preempts sibling auto-fetch");
-            assert_eq!(result.command, "git fetch --all --prune");
+            assert_eq!(
+                result.command,
+                "git fetch --all --prune --no-prune-tags --no-recurse-submodules"
+            );
             assert!(
                 upload_killed.exists(),
                 "sibling auto-fetch must be cancelled via shared common_git_dir coordination"

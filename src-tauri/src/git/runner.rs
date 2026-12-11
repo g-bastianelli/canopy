@@ -121,22 +121,7 @@ impl ProcessRunner {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        self.run_git_with_env(cwd, mode, args, &[])
-    }
-
-    /// Runs `git` with additional environment overrides in `cwd`.
-    pub(crate) fn run_git_with_env<I, S>(
-        &self,
-        cwd: &Path,
-        mode: GitRunMode,
-        args: I,
-        extra_env: &[(&str, &str)],
-    ) -> Result<ProcessOutput, CommandError>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        let output = self.run_git_output_with_env(cwd, mode, args, extra_env)?;
+        let output = self.run_git_output(cwd, mode, args)?;
         if output.success {
             return Ok(output);
         }
@@ -159,29 +144,11 @@ impl ProcessRunner {
     /// Runs `git` with an argument array in `cwd` using a dedicated process
     /// group so `cancel` can terminate it immediately via `SIGTERM` (and
     /// escalate to `SIGKILL` if it does not exit within 500ms).
-    #[cfg(test)]
     pub(crate) fn run_git_cancellable<I, S>(
         &self,
         cwd: &Path,
         mode: GitRunMode,
         args: I,
-        cancel: &Arc<ProcessCancelToken>,
-    ) -> CancellableGitOutcome
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        self.run_git_cancellable_with_env(cwd, mode, args, &[], cancel)
-    }
-
-    /// Runs `git` with additional environment overrides in a dedicated
-    /// cancellable process group.
-    pub(crate) fn run_git_cancellable_with_env<I, S>(
-        &self,
-        cwd: &Path,
-        mode: GitRunMode,
-        args: I,
-        extra_env: &[(&str, &str)],
         cancel: &Arc<ProcessCancelToken>,
     ) -> CancellableGitOutcome
     where
@@ -199,9 +166,6 @@ impl ProcessRunner {
         };
 
         let mut command = self.build_git_command(executable, cwd, mode, &args_vec);
-        for (key, value) in extra_env {
-            command.env(key, value);
-        }
         command.process_group(0);
 
         let output = match spawn_git_output_cancellable(&mut command, display_command, cancel) {
@@ -280,26 +244,9 @@ impl ProcessRunner {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        self.run_git_output_with_env(cwd, mode, args, &[])
-    }
-
-    fn run_git_output_with_env<I, S>(
-        &self,
-        cwd: &Path,
-        mode: GitRunMode,
-        args: I,
-        extra_env: &[(&str, &str)],
-    ) -> Result<ProcessOutput, CommandError>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
         let args_vec = collect_args(args);
         let (executable, display_command) = self.prepare_git_invocation(&args_vec)?;
         let mut command = self.build_git_command(executable, cwd, mode, &args_vec);
-        for (key, value) in extra_env {
-            command.env(key, value);
-        }
         spawn_git_output(&mut command, display_command)
     }
 
@@ -373,6 +320,36 @@ impl ProcessRunner {
         let mut command =
             self.build_git_config_probe_command(executable, cwd, ceiling_dir, &args_vec);
         spawn_git_output(&mut command, display_command)
+    }
+
+    /// Runs a cancellable read-only `git config` probe with `GIT_CONFIG` cleared.
+    pub(crate) fn run_git_cancellable_config_probe<I, S>(
+        &self,
+        cwd: &Path,
+        ceiling_dir: Option<&Path>,
+        args: I,
+        cancel: &Arc<ProcessCancelToken>,
+    ) -> CancellableGitOutcome
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        if cancel.is_cancelled() {
+            return CancellableGitOutcome::Cancelled;
+        }
+        let args_vec = collect_args(args);
+        let (executable, display_command) = match self.prepare_git_invocation(&args_vec) {
+            Ok(prepared) => prepared,
+            Err(error) => return CancellableGitOutcome::Completed(Err(error)),
+        };
+        let mut command =
+            self.build_git_config_probe_command(executable, cwd, ceiling_dir, &args_vec);
+        command.process_group(0);
+        match spawn_git_output_cancellable(&mut command, display_command, cancel) {
+            Ok(Some(output)) => CancellableGitOutcome::Completed(Ok(output)),
+            Ok(None) => CancellableGitOutcome::Cancelled,
+            Err(error) => CancellableGitOutcome::Completed(Err(error)),
+        }
     }
 
     fn prepare_git_invocation(&self, args: &[OsString]) -> Result<(&Path, String), CommandError> {

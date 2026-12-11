@@ -1,4 +1,6 @@
 use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -8,8 +10,8 @@ use ts_rs::TS;
 use crate::git::error::{CommandError, FailureClass};
 use crate::git::runner::{CancellableGitOutcome, GitRunMode, ProcessCancelToken, ProcessRunner};
 
-pub(crate) const FETCH_ALL_PRUNE_ARGS: [&str; 3] = ["fetch", "--all", "--prune"];
-const FETCH_COMMAND_LINE: &str = "git fetch --all --prune";
+const PROTECTED_FETCH_COMMAND: &str =
+    "git fetch --all --prune --no-prune-tags --no-recurse-submodules";
 
 /// Result returned when a manual fetch completes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -18,92 +20,102 @@ pub struct FetchResult {
     pub command: String,
 }
 
-fn parse_git_bool(value: Option<&str>) -> bool {
+struct ValidatedRemoteFetch {
+    remote: OsString,
+    refspecs: Vec<OsString>,
+}
+
+fn safety_refusal(message: String) -> CommandError {
+    CommandError {
+        message: message.clone(),
+        output: message,
+        command: None,
+        exit_code: None,
+        failure_class: FailureClass::Other,
+    }
+}
+
+fn with_protected_fetch_command(mut error: CommandError) -> CommandError {
+    if error.command.is_some() {
+        error.command = Some(PROTECTED_FETCH_COMMAND.to_owned());
+    }
+    error
+}
+
+fn parse_git_bool_bytes(value: Option<&[u8]>) -> bool {
     match value {
         None => true,
         Some(raw) => {
-            let trimmed = raw.trim();
-            trimmed.eq_ignore_ascii_case("true")
-                || trimmed.eq_ignore_ascii_case("yes")
-                || trimmed.eq_ignore_ascii_case("on")
-                || trimmed == "1"
+            let trimmed = raw.trim_ascii();
+            trimmed.eq_ignore_ascii_case(b"true")
+                || trimmed.eq_ignore_ascii_case(b"yes")
+                || trimmed.eq_ignore_ascii_case(b"on")
+                || trimmed == b"1"
         }
     }
 }
 
-fn is_safe_remote_tracking_destination(dst: &str) -> bool {
-    dst.starts_with("refs/remotes/")
-        && dst.len() > "refs/remotes/".len()
+fn is_safe_remote_tracking_destination(dst: &[u8]) -> bool {
+    dst.starts_with(b"refs/remotes/")
+        && dst.len() > b"refs/remotes/".len()
         && !dst
-            .split('/')
-            .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+            .split(|&byte| byte == b'/')
+            .any(|segment| segment.is_empty() || segment == b"." || segment == b"..")
 }
 
-fn validate_fetch_refspec(remote: &str, spec: &str) -> Result<(), CommandError> {
-    let trimmed = spec.trim();
-    let without_force = trimmed.strip_prefix('+').unwrap_or(trimmed);
-    if without_force.starts_with('^') {
+fn validate_fetch_refspec_bytes(remote: &[u8], spec: &[u8]) -> Result<(), CommandError> {
+    if spec.contains(&0) {
+        return Err(safety_refusal(format!(
+            "Refused automatic pruning fetch because remote `{}` contains an invalid NUL refspec.",
+            String::from_utf8_lossy(remote)
+        )));
+    }
+    let without_force = spec.strip_prefix(b"+").unwrap_or(spec);
+    if without_force.starts_with(b"^") {
         return Ok(());
     }
-    let Some((_, dst)) = without_force.split_once(':') else {
+    let Some(colon_pos) = without_force.iter().position(|&byte| byte == b':') else {
         return Ok(());
     };
+    let dst = &without_force[colon_pos + 1..];
     if dst.is_empty() || is_safe_remote_tracking_destination(dst) {
         return Ok(());
     }
 
-    let message = format!(
-        "Refused `git fetch --all --prune` because remote `{remote}` configures fetch refspec `{trimmed}` targeting `{dst}` outside `refs/remotes/`, which could prune local branches or tags."
-    );
-    Err(CommandError::from_git_failure(
-        FETCH_COMMAND_LINE.to_owned(),
-        None,
-        b"",
-        message.as_bytes(),
-        FailureClass::Other,
-    ))
+    Err(safety_refusal(format!(
+        "Refused pruning fetch because remote `{}` configures fetch refspec `{}` targeting `{}` outside `refs/remotes/`, which could prune local branches or tags.",
+        String::from_utf8_lossy(remote),
+        String::from_utf8_lossy(spec),
+        String::from_utf8_lossy(dst)
+    )))
 }
 
-fn build_prune_tags_override_env(remotes: &[String]) -> Vec<(String, String)> {
-    let mut keys = Vec::with_capacity(1 + remotes.len());
-    keys.push("fetch.pruneTags".to_owned());
-    for remote in remotes {
-        keys.push(format!("remote.{remote}.pruneTags"));
+fn parse_remotes_list(stdout: &[u8]) -> Result<Vec<Vec<u8>>, CommandError> {
+    let mut remotes = Vec::new();
+    for line in stdout.split(|&byte| byte == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        if line.contains(&0) {
+            return Err(safety_refusal(
+                "Refused pruning fetch because `git remote` returned an unrepresentable remote name."
+                    .to_owned(),
+            ));
+        }
+        remotes.push(line.to_vec());
     }
-
-    let mut pairs = Vec::with_capacity(1 + keys.len() * 2);
-    pairs.push(("GIT_CONFIG_COUNT".to_owned(), keys.len().to_string()));
-    for (index, key) in keys.into_iter().enumerate() {
-        pairs.push((format!("GIT_CONFIG_KEY_{index}"), key));
-        pairs.push((format!("GIT_CONFIG_VALUE_{index}"), "false".to_owned()));
-    }
-    pairs
+    Ok(remotes)
 }
 
-fn prepare_safe_fetch_env(
-    runner: &ProcessRunner,
-    repo_path: &Path,
-) -> Result<Vec<(String, String)>, CommandError> {
-    let remotes_output = runner.run_git(repo_path, GitRunMode::Read, ["remote"])?;
-    let remotes: Vec<String> = String::from_utf8_lossy(&remotes_output.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
-        .collect();
-    if remotes.is_empty() {
-        return Ok(build_prune_tags_override_env(&remotes));
-    }
+fn build_fetch_plan(
+    remotes: &[Vec<u8>],
+    config_stdout: &[u8],
+) -> Result<Vec<ValidatedRemoteFetch>, CommandError> {
+    let configured_remotes: HashSet<&[u8]> = remotes.iter().map(Vec::as_slice).collect();
+    let mut skip_fetch: HashMap<&[u8], bool> = HashMap::new();
+    let mut refspecs: HashMap<&[u8], Vec<OsString>> = HashMap::new();
 
-    let configured_remotes: HashSet<&str> = remotes.iter().map(String::as_str).collect();
-    let config_output =
-        runner.run_git(repo_path, GitRunMode::Read, ["config", "--list", "--null"])?;
-
-    let mut skip_fetch_all: HashMap<&str, bool> = HashMap::new();
-    let mut mirror_remotes: HashMap<&str, bool> = HashMap::new();
-    let mut refspecs: HashMap<&str, Vec<String>> = HashMap::new();
-
-    for entry in config_output.stdout.split(|&byte| byte == 0) {
+    for entry in config_stdout.split(|&byte| byte == 0) {
         if entry.is_empty() {
             continue;
         }
@@ -111,125 +123,197 @@ fn prepare_safe_fetch_env(
             Some(pos) => (&entry[..pos], Some(&entry[pos + 1..])),
             None => (entry, None),
         };
-        let key = String::from_utf8_lossy(key_bytes);
-        let Some(rest) = key.strip_prefix("remote.") else {
+        let Some(rest) = key_bytes.strip_prefix(b"remote.") else {
             continue;
         };
 
-        if let Some(remote) = rest.strip_suffix(".skipfetchall") {
+        if let Some(remote) = rest
+            .strip_suffix(b".skipfetchall")
+            .or_else(|| rest.strip_suffix(b".skipdefaultupdate"))
+        {
             if let Some(&canonical_remote) = configured_remotes.get(remote) {
-                let value = value_opt.map(|bytes| String::from_utf8_lossy(bytes));
-                skip_fetch_all.insert(canonical_remote, parse_git_bool(value.as_deref()));
+                skip_fetch.insert(canonical_remote, parse_git_bool_bytes(value_opt));
             }
-        } else if let Some(remote) = rest.strip_suffix(".mirror") {
-            if let Some(&canonical_remote) = configured_remotes.get(remote) {
-                let value = value_opt.map(|bytes| String::from_utf8_lossy(bytes));
-                mirror_remotes.insert(canonical_remote, parse_git_bool(value.as_deref()));
-            }
-        } else if let Some(remote) = rest.strip_suffix(".fetch")
+        } else if let Some(remote) = rest.strip_suffix(b".fetch")
             && let Some(&canonical_remote) = configured_remotes.get(remote)
         {
-            let value = value_opt
-                .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-                .unwrap_or_default();
-            let specs = refspecs.entry(canonical_remote).or_default();
-            if value.is_empty() {
-                specs.clear();
-            } else {
-                specs.push(value);
+            let Some(val_bytes) = value_opt else {
+                return Err(safety_refusal(format!(
+                    "Refused pruning fetch because remote `{}` has an invalid `remote.<name>.fetch` setting without a value.",
+                    String::from_utf8_lossy(canonical_remote)
+                )));
+            };
+            // Empty `remote.<name>.fetch` values in git config do not erase earlier refspecs;
+            // keep validating all non-empty entries so no branch-pruning spec is hidden.
+            if !val_bytes.is_empty() {
+                validate_fetch_refspec_bytes(canonical_remote, val_bytes)?;
+                refspecs
+                    .entry(canonical_remote)
+                    .or_default()
+                    .push(OsString::from_vec(val_bytes.to_vec()));
             }
         }
     }
 
-    for remote in &remotes {
-        if skip_fetch_all
-            .get(remote.as_str())
-            .copied()
-            .unwrap_or(false)
-        {
+    let mut plan = Vec::new();
+    for remote in remotes {
+        if skip_fetch.get(remote.as_slice()).copied().unwrap_or(false) {
             continue;
         }
-        if mirror_remotes
-            .get(remote.as_str())
-            .copied()
-            .unwrap_or(false)
-        {
-            let message = format!(
-                "Refused `git fetch --all --prune` because remote `{remote}` enables `remote.{remote}.mirror = true`, which could prune local branches or tags."
-            );
-            return Err(CommandError::from_git_failure(
-                FETCH_COMMAND_LINE.to_owned(),
-                None,
-                b"",
-                message.as_bytes(),
-                FailureClass::Other,
-            ));
-        }
-        if let Some(specs) = refspecs.get(remote.as_str()) {
-            for spec in specs {
-                validate_fetch_refspec(remote, spec)?;
-            }
-        }
+        let specs = refspecs.remove(remote.as_slice()).unwrap_or_default();
+        plan.push(ValidatedRemoteFetch {
+            remote: OsString::from_vec(remote.clone()),
+            refspecs: specs,
+        });
     }
-
-    Ok(build_prune_tags_override_env(&remotes))
+    Ok(plan)
 }
 
-/// Fetches every configured remote and prunes deleted remote-tracking refs
-/// without touching any local branch or tag (AC-038, AC-046).
+fn build_remote_fetch_args(item: &ValidatedRemoteFetch) -> Vec<OsString> {
+    let mut args = vec![
+        OsString::from("fetch"),
+        OsString::from("--no-prune-tags"),
+        OsString::from("--no-recurse-submodules"),
+    ];
+    if item.refspecs.is_empty() {
+        args.push(OsString::from("--no-prune"));
+        args.push(OsString::from("--"));
+        args.push(item.remote.clone());
+    } else {
+        args.push(OsString::from("--prune"));
+        args.push(OsString::from("--"));
+        args.push(item.remote.clone());
+        args.extend(item.refspecs.iter().cloned());
+    }
+    args
+}
+
+fn prepare_safe_fetch_plan_sync(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+) -> Result<Vec<ValidatedRemoteFetch>, CommandError> {
+    let remotes_output = runner.run_git(repo_path, GitRunMode::Read, ["remote"])?;
+    let remotes = parse_remotes_list(&remotes_output.stdout)?;
+    if remotes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let config_output =
+        runner.run_git_config_probe(repo_path, None, ["config", "--list", "--null"])?;
+    if !config_output.success {
+        return Err(CommandError::from_git_failure(
+            config_output.command,
+            config_output.exit_code,
+            &config_output.stdout,
+            &config_output.stderr,
+            FailureClass::Other,
+        ));
+    }
+    build_fetch_plan(&remotes, &config_output.stdout)
+}
+
+fn prepare_safe_fetch_plan_cancellable(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    cancel: &Arc<ProcessCancelToken>,
+) -> Result<Vec<ValidatedRemoteFetch>, CancellableGitOutcome> {
+    let remotes_output =
+        match runner.run_git_cancellable(repo_path, GitRunMode::Read, ["remote"], cancel) {
+            CancellableGitOutcome::Completed(Ok(output)) => output,
+            other @ (CancellableGitOutcome::Cancelled
+            | CancellableGitOutcome::Completed(Err(_))) => {
+                return Err(other);
+            }
+        };
+    let remotes = match parse_remotes_list(&remotes_output.stdout) {
+        Ok(list) => list,
+        Err(error) => return Err(CancellableGitOutcome::Completed(Err(error))),
+    };
+    if remotes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let config_output = match runner.run_git_cancellable_config_probe(
+        repo_path,
+        None,
+        ["config", "--list", "--null"],
+        cancel,
+    ) {
+        CancellableGitOutcome::Completed(Ok(output)) => output,
+        other @ (CancellableGitOutcome::Cancelled | CancellableGitOutcome::Completed(Err(_))) => {
+            return Err(other);
+        }
+    };
+    if !config_output.success {
+        return Err(CancellableGitOutcome::Completed(Err(
+            CommandError::from_git_failure(
+                config_output.command,
+                config_output.exit_code,
+                &config_output.stdout,
+                &config_output.stderr,
+                FailureClass::Other,
+            ),
+        )));
+    }
+    build_fetch_plan(&remotes, &config_output.stdout)
+        .map_err(|error| CancellableGitOutcome::Completed(Err(error)))
+}
+
+/// Fetches every active remote using validated refspecs, pruning deleted
+/// remote-tracking refs without touching local branches or tags (AC-038, AC-046).
 pub(crate) fn run_fetch(
     runner: &ProcessRunner,
     repo_path: &Path,
 ) -> Result<FetchResult, CommandError> {
-    let extra_env = prepare_safe_fetch_env(runner, repo_path)?;
-    let env_refs: Vec<(&str, &str)> = extra_env
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
-    let output = runner.run_git_with_env(
-        repo_path,
-        GitRunMode::Mutation,
-        FETCH_ALL_PRUNE_ARGS,
-        &env_refs,
-    )?;
+    let plan = prepare_safe_fetch_plan_sync(runner, repo_path)?;
+    for item in &plan {
+        let args = build_remote_fetch_args(item);
+        runner
+            .run_git(
+                repo_path,
+                GitRunMode::Mutation,
+                args.iter().map(OsString::as_os_str),
+            )
+            .map_err(with_protected_fetch_command)?;
+    }
     Ok(FetchResult {
-        command: output.command,
+        command: PROTECTED_FETCH_COMMAND.to_owned(),
     })
 }
 
-/// Runs a cancellable `git fetch --all --prune` for background automatic fetch
-/// without touching local branches or tags (AC-039, AC-040, AC-080).
+/// Runs a cancellable fetch using validated refspecs for background automatic
+/// fetch without touching local branches or tags (AC-039, AC-040, AC-080).
 pub(crate) fn run_cancellable_fetch(
     runner: &ProcessRunner,
     repo_path: &Path,
     cancel: &Arc<ProcessCancelToken>,
 ) -> CancellableGitOutcome {
-    if cancel.is_cancelled() {
-        return CancellableGitOutcome::Cancelled;
-    }
-    let extra_env = match prepare_safe_fetch_env(runner, repo_path) {
-        Ok(env) => env,
-        Err(error) => {
-            if cancel.is_cancelled() {
-                return CancellableGitOutcome::Cancelled;
-            }
-            return CancellableGitOutcome::Completed(Err(error));
-        }
+    let plan = match prepare_safe_fetch_plan_cancellable(runner, repo_path, cancel) {
+        Ok(plan) => plan,
+        Err(outcome) => return outcome,
     };
-    if cancel.is_cancelled() {
-        return CancellableGitOutcome::Cancelled;
+    for item in &plan {
+        let args = build_remote_fetch_args(item);
+        match runner.run_git_cancellable(
+            repo_path,
+            GitRunMode::Mutation,
+            args.iter().map(OsString::as_os_str),
+            cancel,
+        ) {
+            CancellableGitOutcome::Completed(Ok(_)) => {}
+            CancellableGitOutcome::Completed(Err(error)) => {
+                return CancellableGitOutcome::Completed(Err(with_protected_fetch_command(error)));
+            }
+            CancellableGitOutcome::Cancelled => return CancellableGitOutcome::Cancelled,
+        }
     }
-    let env_refs: Vec<(&str, &str)> = extra_env
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
-    runner.run_git_cancellable_with_env(
-        repo_path,
-        GitRunMode::Mutation,
-        FETCH_ALL_PRUNE_ARGS,
-        &env_refs,
-        cancel,
-    )
+    let last_command = OsStr::from_bytes(PROTECTED_FETCH_COMMAND.as_bytes()).to_os_string();
+    let _ = last_command;
+    CancellableGitOutcome::Completed(Ok(crate::git::runner::ProcessOutput {
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        exit_code: Some(0),
+        success: true,
+        command: PROTECTED_FETCH_COMMAND.to_owned(),
+    }))
 }
 
 #[cfg(test)]
@@ -435,7 +519,7 @@ mod tests {
             .expect("delete remote feat/stale");
 
         let result = run_fetch(&runner, &local_work).expect("run_fetch succeeds");
-        assert_eq!(result.command, "git fetch --all --prune");
+        assert_eq!(result.command, PROTECTED_FETCH_COMMAND);
 
         let remote_refs = list_refs(&runner, &local_work, "refs/remotes");
         assert!(remote_refs.contains(&"origin/main".to_owned()));
@@ -461,7 +545,7 @@ mod tests {
         init_repo_with_main(&runner, &repo_dir);
 
         let result = run_fetch(&runner, &repo_dir).expect("fetch without remotes succeeds");
-        assert_eq!(result.command, "git fetch --all --prune");
+        assert_eq!(result.command, PROTECTED_FETCH_COMMAND);
     }
 
     #[test]
@@ -482,7 +566,7 @@ mod tests {
         let started = Instant::now();
         let err = run_fetch(&runner, &repo_dir).expect_err("unreachable remote must fail");
         assert!(started.elapsed() < Duration::from_secs(5));
-        assert_eq!(err.command.as_deref(), Some("git fetch --all --prune"));
+        assert_eq!(err.command.as_deref(), Some(PROTECTED_FETCH_COMMAND));
         assert_ne!(err.message.trim(), "");
         assert_ne!(err.output.trim(), "");
     }
@@ -534,12 +618,20 @@ mod tests {
                 ],
             )
             .expect("add dangerous refspec");
+        // Empty trailing `remote.origin.fetch` must NOT hide earlier branch-pruning refspecs.
+        runner
+            .run_git(
+                &local_work,
+                GitRunMode::Mutation,
+                ["config", "--add", "remote.origin.fetch", ""],
+            )
+            .expect("add empty trailing refspec");
 
         let manual_err =
             run_fetch(&runner, &local_work).expect_err("dangerous refspec must be refused");
         assert_eq!(
-            manual_err.command.as_deref(),
-            Some("git fetch --all --prune")
+            manual_err.command, None,
+            "safety refusal must not suggest running an unsafe command in the terminal"
         );
         assert!(
             list_refs(&runner, &local_work, "refs/heads")
@@ -558,6 +650,108 @@ mod tests {
                 .contains(&"imported/local-only".to_owned()),
             "local branch must remain untouched on automatic fetch path too"
         );
+    }
+
+    #[test]
+    fn fetch_allows_push_mirror_and_validates_nbsp_remote_and_skip_synonyms() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let origin_bare = temp.path().join("origin.git");
+        let mirror_bare = temp.path().join("mirror.git");
+        let seed_work = temp.path().join("seed");
+        init_bare_remote(&runner, &origin_bare);
+        init_bare_remote(&runner, &mirror_bare);
+        setup_remote_seed(
+            &runner,
+            &origin_bare,
+            &seed_work,
+            "origin",
+            "feat/mirror-seed",
+            "mirror-seed.txt",
+        );
+
+        let local_work = temp.path().join("local");
+        runner
+            .run_git(
+                temp.path(),
+                GitRunMode::Mutation,
+                [
+                    "clone",
+                    &origin_bare.to_string_lossy(),
+                    &local_work.to_string_lossy(),
+                ],
+            )
+            .expect("clone origin");
+        runner
+            .run_git(
+                &local_work,
+                GitRunMode::Mutation,
+                [
+                    "remote",
+                    "add",
+                    "--mirror=push",
+                    "pushmirror",
+                    &mirror_bare.to_string_lossy(),
+                ],
+            )
+            .expect("add push mirror remote");
+        runner
+            .run_git(
+                &seed_work,
+                GitRunMode::Mutation,
+                ["push", &mirror_bare.to_string_lossy(), "main"],
+            )
+            .expect("populate push mirror remote");
+        run_fetch(&runner, &local_work)
+            .expect("push mirror with no fetch refspecs must allow safe origin fetch");
+
+        // Remote name ending in NBSP + skipFetchAll=true overridden by skipDefaultUpdate=false.
+        let nbsp_remote = "evil\u{00a0}";
+        runner
+            .run_git(
+                &local_work,
+                GitRunMode::Mutation,
+                ["remote", "add", nbsp_remote, &origin_bare.to_string_lossy()],
+            )
+            .expect("add nbsp remote");
+        runner
+            .run_git(
+                &local_work,
+                GitRunMode::Mutation,
+                [
+                    "config",
+                    &format!("remote.{nbsp_remote}.skipFetchAll"),
+                    "true",
+                ],
+            )
+            .expect("set skipFetchAll=true");
+        runner
+            .run_git(
+                &local_work,
+                GitRunMode::Mutation,
+                [
+                    "config",
+                    &format!("remote.{nbsp_remote}.skipDefaultUpdate"),
+                    "false",
+                ],
+            )
+            .expect("override with skipDefaultUpdate=false");
+        runner
+            .run_git(
+                &local_work,
+                GitRunMode::Mutation,
+                [
+                    "config",
+                    "--replace-all",
+                    &format!("remote.{nbsp_remote}.fetch"),
+                    "+refs/heads/subset/*:refs/heads/nbsp/*",
+                ],
+            )
+            .expect("set dangerous fetch refspec on nbsp remote");
+
+        let nbsp_err = run_fetch(&runner, &local_work)
+            .expect_err("nbsp remote with re-enabled skipDefaultUpdate must still be refused");
+        assert_eq!(nbsp_err.command, None);
     }
 
     #[test]
@@ -614,8 +808,11 @@ mod tests {
     }
 
     #[test]
-    fn fetch_does_not_invoke_core_askpass_prompt() {
+    fn fetch_does_not_invoke_core_askpass_on_http_401_challenge() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
         use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
 
         let runner = real_git_runner();
         let temp = TempDir::new().expect("temp dir");
@@ -636,6 +833,30 @@ mod tests {
         perms.set_mode(0o755);
         fs::set_permissions(&askpass_script, perms).expect("chmod");
 
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind 401 server");
+        let port = listener.local_addr().expect("local_addr").port();
+        listener.set_nonblocking(true).expect("set nonblocking");
+        let stop_server = Arc::new(AtomicBool::new(false));
+        let stop_clone = Arc::clone(&stop_server);
+        let server_handle = std::thread::spawn(move || {
+            while !stop_clone.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut buf = [0_u8; 1024];
+                        let _ = stream.read(&mut buf);
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Canopy\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let url = format!("http://127.0.0.1:{port}/repo.git");
         runner
             .run_git(
                 &repo_dir,
@@ -654,21 +875,41 @@ mod tests {
             .run_git(
                 &repo_dir,
                 GitRunMode::Mutation,
-                ["remote", "add", "origin", "https://127.0.0.1:9/repo.git"],
+                ["remote", "add", "origin", &url],
             )
-            .expect("add unreachable https remote");
+            .expect("add 401 remote");
+
+        // Control check: without Canopy's askpass suppression, git invokes core.askPass on HTTP 401.
+        let git_bin = runner
+            .shell_env()
+            .executable(ExecutableKind::Git)
+            .expect("git binary");
+        let _ = std::process::Command::new(git_bin)
+            .current_dir(&repo_dir)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env_remove("GIT_ASKPASS")
+            .args(["fetch", "origin"])
+            .output();
+        assert!(
+            askpass_marker.exists(),
+            "test precondition: HTTP 401 must invoke core.askPass without suppression"
+        );
+        fs::remove_file(&askpass_marker).expect("clear marker before runner checks");
 
         let _ = run_fetch(&runner, &repo_dir);
         assert!(
             !askpass_marker.exists(),
-            "manual fetch must never invoke core.askPass"
+            "manual fetch must never invoke core.askPass on HTTP 401"
         );
 
         let cancel = Arc::new(ProcessCancelToken::new());
         let _ = run_cancellable_fetch(&runner, &repo_dir, &cancel);
         assert!(
             !askpass_marker.exists(),
-            "automatic fetch must never invoke core.askPass"
+            "automatic fetch must never invoke core.askPass on HTTP 401"
         );
+
+        stop_server.store(true, Ordering::Relaxed);
+        let _ = server_handle.join();
     }
 }

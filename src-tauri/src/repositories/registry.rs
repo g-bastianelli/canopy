@@ -547,9 +547,11 @@ impl RepositoryRegistry {
         let handle = self.handle_for(repository_id)?;
         let operation_name = operation.into();
         let coordinator = Arc::clone(&handle.auto_fetch_coordinator);
-        let mut mutation_guard = spawn_blocking(move || coordinator.begin_user_mutation())
-            .await
-            .map_err(|error| CommandError::internal(format!("Task join error: {error}")))?;
+        let mutation_repo_id = handle.session.id.clone();
+        let mut mutation_guard =
+            spawn_blocking(move || coordinator.begin_user_mutation(&mutation_repo_id))
+                .await
+                .map_err(|error| CommandError::internal(format!("Task join error: {error}")))?;
         let owned_guard = Arc::clone(&handle.operation_lock).lock_owned().await;
         let fetch_guard = if is_manual_fetch {
             Some(Arc::clone(&handle.fetch_lock).lock_owned().await)
