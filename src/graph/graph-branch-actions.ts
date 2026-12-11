@@ -71,7 +71,7 @@ export function reloadOnFailedCreateBranch(
 	return {
 		model: {
 			...next.model,
-			branchError: { action: "Create branch", error },
+			branchError: { action: "Create branch", error, note: null },
 		},
 		action: next.action,
 	};
@@ -111,6 +111,7 @@ export function openBranchMenuTransition(
 	repositoryId: string,
 	args: {
 		readonly branchName: string;
+		readonly isCurrentHead: boolean;
 		readonly isLossyName: boolean;
 		readonly commitHash: string;
 		readonly commitSubject: string;
@@ -120,6 +121,7 @@ export function openBranchMenuTransition(
 ) {
 	const target = BranchContextMenuTarget.LocalBranch({
 		branchName: args.branchName,
+		isCurrentHead: args.isCurrentHead,
 		isLossyName: args.isLossyName,
 		commitHash: args.commitHash,
 		commitSubject: args.commitSubject,
@@ -224,6 +226,7 @@ function extractCreateBranchSubject(dialog: BranchDialogState | null): string {
 	return BranchDialogState.match(dialog, {
 		CreateBranch: ({ commitSubject }) => commitSubject,
 		DeleteBranch: () => "",
+		CheckoutBlocked: () => "",
 	});
 }
 
@@ -314,6 +317,7 @@ export function applyDeleteLocalBranchResult(
 							branchError: {
 								action: "Delete branch",
 								error: result.configCleanupError,
+								note: null,
 							},
 						},
 						action: next.action,

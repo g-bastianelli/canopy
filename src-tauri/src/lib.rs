@@ -22,6 +22,22 @@ fn configure_worktree_profile(context: &mut tauri::Context<tauri::Wry>) {
     }
 }
 
+fn setup_backend_state(app: &tauri::App) {
+    let log_dir = app.path().app_log_dir().ok();
+    let backend_state = app.state::<commands::BackendState>();
+    match app.path().app_data_dir() {
+        Ok(data_dir) => backend_state.configure_tab_persistence(data_dir.join("tabs.json")),
+        Err(error) => backend_state.set_tab_persistence_unavailable(format!(
+            "Failed to resolve application data directory for tab persistence: {error}"
+        )),
+    }
+    backend_state.configure_event_sink(Arc::new(repositories::events::TauriEventSink::new(
+        app.handle().clone(),
+    )));
+    backend_state.start_startup_detection(log_dir);
+    updater::request_check(app.handle().clone(), false);
+}
+
 /// Starts the Canopy desktop app and blocks until it exits.
 ///
 /// # Panics
@@ -62,20 +78,8 @@ pub fn run() {
                 let _ = app.emit(menu::MENU_CLOSE_TAB_EVENT, ());
             }
         })
-        .setup(move |app| {
-            let log_dir = app.path().app_log_dir().ok();
-            let backend_state = app.state::<commands::BackendState>();
-            match app.path().app_data_dir() {
-                Ok(data_dir) => backend_state.configure_tab_persistence(data_dir.join("tabs.json")),
-                Err(error) => backend_state.set_tab_persistence_unavailable(format!(
-                    "Failed to resolve application data directory for tab persistence: {error}"
-                )),
-            }
-            backend_state.configure_event_sink(Arc::new(
-                repositories::events::TauriEventSink::new(app.handle().clone()),
-            ));
-            backend_state.start_startup_detection(log_dir);
-            updater::request_check(app.handle().clone(), false);
+        .setup(|app| {
+            setup_backend_state(app);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -115,6 +119,8 @@ pub fn run() {
             commands::branches::create_branch,
             commands::branches::inspect_local_branch_delete,
             commands::branches::delete_local_branch,
+            commands::branches::checkout_branch,
+            commands::branches::stash_and_switch,
             commands::commit::get_amend_context,
             commands::commit::create_commit,
         ]);

@@ -9,6 +9,7 @@ function isFailureClass(value: unknown): value is FailureClass {
 	return (
 		isRecord(value) &&
 		(value["kind"] === "Other" ||
+			value["kind"] === "CheckoutBlockedByLocalChanges" ||
 			(value["kind"] === "IndexLocked" &&
 				typeof value["lockPath"] === "string"))
 	);

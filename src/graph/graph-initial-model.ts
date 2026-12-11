@@ -1,0 +1,47 @@
+import type { GraphViewModel } from "./graph-view-model";
+import { DEFAULT_VIEWPORT_HEIGHT } from "./graph-viewport";
+
+export function createInitialGraphModel(
+	lastSeenCompletedOperationRevision = 0,
+): GraphViewModel {
+	return {
+		phase: "loading",
+		data: null,
+		snapshotError: null,
+		reloadError: null,
+		workingCopyError: null,
+		nextPageError: null,
+		blockedNextPageOffset: null,
+		loadingNextPage: false,
+		reloading: false,
+		pendingReload: false,
+		skippedSupersededReload: false,
+		loadedPageCount: 0,
+		selectedRowId: null,
+		selectedCommitHash: null,
+		selectedWorkingCopyEntryKey: null,
+		openOverflowRowId: null,
+		hoverOverflowRowId: null,
+		suppressedHoverOverflowRowId: null,
+		scrollTop: 0,
+		keyboardScrollRevision: 0,
+		viewportHeight: DEFAULT_VIEWPORT_HEIGHT,
+		requestGeneration: 1,
+		nextPageGeneration: 0,
+		lastSeenCompletedOperationRevision,
+		workingCopyRevision: 0,
+		contextMenu: null,
+		lastContextMenuOpener: null,
+		branchDialog: null,
+		branchDialogRevision: 0,
+		branchError: null,
+		workingCopyDialogOpen: false,
+		stashContextMenu: null,
+		lastStashContextMenuOpener: null,
+		dropStashDialog: null,
+		dropStashDialogRevision: 0,
+		stashError: null,
+		conflictViewOpen: false,
+		conflictDraftsByKey: {},
+	};
+}

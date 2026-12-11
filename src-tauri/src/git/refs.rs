@@ -54,6 +54,7 @@ pub struct RemoteBranchRef {
     pub branch: String,
     pub target: String,
     pub is_default: bool,
+    pub is_lossy_name: bool,
 }
 
 /// Tag ref under `refs/tags/` resolved to its target commit.
@@ -131,6 +132,33 @@ pub(crate) fn parse_remote_names_from_config_z(bytes: &[u8]) -> Vec<String> {
     // Match longest remote names first so remotes containing `/` win over shorter prefixes.
     ordered.sort_by(|left, right| right.len().cmp(&left.len()).then_with(|| left.cmp(right)));
     ordered
+}
+
+fn parse_tag_entry(
+    tag_name: &str,
+    ref_name: String,
+    object_type: &str,
+    object_name: String,
+    peeled_type: &str,
+    peeled_name: String,
+) -> Option<TagRef> {
+    if object_type == "commit" && is_valid_commit_oid(&object_name) {
+        return Some(TagRef {
+            name: tag_name.to_owned(),
+            ref_name,
+            target: object_name,
+            is_annotated: false,
+        });
+    }
+    if object_type == "tag" && peeled_type == "commit" && is_valid_commit_oid(&peeled_name) {
+        return Some(TagRef {
+            name: tag_name.to_owned(),
+            ref_name,
+            target: peeled_name,
+            is_annotated: true,
+        });
+    }
+    None
 }
 
 pub(crate) fn parse_for_each_ref(
@@ -213,29 +241,22 @@ pub(crate) fn parse_for_each_ref(
                 branch,
                 target,
                 is_default: false,
+                is_lossy_name: std::str::from_utf8(fields[0]).is_err(),
             });
             continue;
         }
 
-        if let Some(tag_name) = ref_name.strip_prefix("refs/tags/") {
-            if object_type == "commit" && is_valid_commit_oid(&object_name) {
-                parsed.tags.push(TagRef {
-                    name: tag_name.to_owned(),
-                    ref_name,
-                    target: object_name,
-                    is_annotated: false,
-                });
-            } else if object_type == "tag"
-                && peeled_type == "commit"
-                && is_valid_commit_oid(&peeled_name)
-            {
-                parsed.tags.push(TagRef {
-                    name: tag_name.to_owned(),
-                    ref_name,
-                    target: peeled_name,
-                    is_annotated: true,
-                });
-            }
+        if let Some(tag_name) = ref_name.strip_prefix("refs/tags/")
+            && let Some(tag) = parse_tag_entry(
+                tag_name,
+                ref_name.clone(),
+                &object_type,
+                object_name,
+                &peeled_type,
+                peeled_name,
+            )
+        {
+            parsed.tags.push(tag);
         }
     }
 
@@ -552,6 +573,7 @@ mod tests {
                     branch: "main".to_owned(),
                     target: "1111111111111111111111111111111111111111".to_owned(),
                     is_default: true,
+                    is_lossy_name: false,
                 },
                 RemoteBranchRef {
                     name: "team/up.stream/topic/a".to_owned(),
@@ -560,6 +582,7 @@ mod tests {
                     branch: "topic/a".to_owned(),
                     target: "3333333333333333333333333333333333333333".to_owned(),
                     is_default: false,
+                    is_lossy_name: false,
                 },
             ]
         );
@@ -588,8 +611,11 @@ mod tests {
         raw.extend_from_slice(b"refs/heads/topic-\xfe\0commit\x001111111111111111111111111111111111111111\0\0\0\0\0\0\0\n");
         raw.extend_from_slice(b"refs/heads/topic-\xff\0commit\x002222222222222222222222222222222222222222\0\0\0\0\0\0\0\n");
         raw.extend_from_slice("refs/heads/topic-\u{FFFD}\0commit\x003333333333333333333333333333333333333333\0\0\0\0\0\0\0\n".as_bytes());
+        raw.extend_from_slice(b"refs/remotes/origin/bad-\xfe\0commit\x004444444444444444444444444444444444444444\0\0\0\0\0\0\0\n");
+        raw.extend_from_slice("refs/remotes/origin/literal-\u{FFFD}\0commit\x005555555555555555555555555555555555555555\0\0\0\0\0\0\0\n".as_bytes());
 
-        let parsed = parse_for_each_ref(&raw, &[]).expect("parse non-utf8 branch refs");
+        let parsed =
+            parse_for_each_ref(&raw, &["origin".to_owned()]).expect("parse non-utf8 branch refs");
         let matched =
             find_local_branch_by_raw_ref(&parsed.local_branches, b"refs/heads/topic-\xff")
                 .expect("must match exact 0xff branch");
@@ -597,6 +623,8 @@ mod tests {
         assert!(parsed.local_branches[0].branch.is_lossy_name);
         assert!(parsed.local_branches[1].branch.is_lossy_name);
         assert!(!parsed.local_branches[2].branch.is_lossy_name);
+        assert!(parsed.remote_branches[0].is_lossy_name);
+        assert!(!parsed.remote_branches[1].is_lossy_name);
     }
 
     #[test]
@@ -614,6 +642,7 @@ mod tests {
                 branch: "HEAD".to_owned(),
                 target: "1111111111111111111111111111111111111111".to_owned(),
                 is_default: false,
+                is_lossy_name: false,
             }]
         );
     }

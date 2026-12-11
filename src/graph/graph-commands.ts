@@ -273,6 +273,37 @@ export function focusContextMenuOpenerCommand(model: GraphViewModel) {
 			}
 			return null;
 		},
+		RemoteBranch: ({ remote, branch, commitHash }) => {
+			const labels = model.data?.refLabelsByCommit.get(commitHash);
+			if (labels === undefined) {
+				return null;
+			}
+			const { primary, overflow } = splitVisibleRefLabels(labels);
+			if (
+				primary !== null &&
+				primary.kind === "remoteBranch" &&
+				primary.remoteBranch.remote === remote &&
+				primary.remoteBranch.branch === branch
+			) {
+				return HtmlCommand.Focus.make({
+					ref: branchContextMenuPillOpenerRef,
+					options: { preventScroll: true },
+				}).pipe(Command.asNoop);
+			}
+			const inOverflow = overflow.some(
+				(item) =>
+					item.kind === "remoteBranch" &&
+					item.remoteBranch.remote === remote &&
+					item.remoteBranch.branch === branch,
+			);
+			if (inOverflow) {
+				return HtmlCommand.Focus.make({
+					ref: branchContextMenuOverflowOpenerRef,
+					options: { preventScroll: true },
+				}).pipe(Command.asNoop);
+			}
+			return null;
+		},
 	});
 }
 

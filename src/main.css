@@ -322,6 +322,13 @@ body {
 	font-size: var(--font-size-row);
 }
 
+.command-error-note {
+	margin: 0;
+	color: var(--color-text);
+	font-size: var(--font-size-row);
+	font-weight: 550;
+}
+
 .command-error-output {
 	margin: var(--space-1) 0 0;
 	padding: var(--space-2) var(--space-3);
@@ -740,12 +747,18 @@ body {
 	border-color: color-mix(in srgb, var(--lane-color) 70%, transparent);
 	background: color-mix(in srgb, var(--lane-color) 24%, var(--color-canvas));
 	color: var(--color-text);
+	cursor: pointer;
 }
 
 .ref-pill-remote {
 	border-color: color-mix(in srgb, var(--lane-color) 60%, transparent);
 	background: transparent;
 	color: var(--color-text-muted);
+	cursor: pointer;
+}
+
+.ref-pill-remote-static {
+	cursor: default;
 }
 
 .ref-pill-tag {

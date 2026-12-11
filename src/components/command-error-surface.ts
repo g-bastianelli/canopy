@@ -42,6 +42,20 @@ export function describeCommandError(
 				command,
 			};
 		}
+		case "CheckoutBlockedByLocalChanges": {
+			const summary =
+				nonEmptyOrNull(error.message) ??
+				"Checkout blocked by uncommitted changes.";
+			const output =
+				rawOutput !== null && rawOutput !== summary ? rawOutput : null;
+			return {
+				action,
+				summary,
+				lockPath: null,
+				output,
+				command,
+			};
+		}
 		case "Other": {
 			const summary = nonEmptyOrNull(error.message) ?? `${action} failed.`;
 			const output =
@@ -96,11 +110,13 @@ export function renderCommandErrorNotice<Msg>(
 	options: {
 		readonly action: string;
 		readonly error: CommandError;
+		readonly note?: string;
 		readonly onDismiss?: Msg;
 		readonly retry?: { readonly label: string; readonly onRetry: Msg };
 	},
 ): View.Content<Msg> {
 	const described = describeCommandError(options.action, options.error);
+	const note = nonEmptyOrNull(options.note ?? null);
 
 	return h.aside
 		.class("command-error")
@@ -118,6 +134,9 @@ export function renderCommandErrorNotice<Msg>(
 								.children(`${described.action} failed`),
 						),
 					h.p.class("command-error-summary").children(described.summary),
+					note !== null
+						? h.p.class("command-error-note").children(note)
+						: View.text(""),
 					described.lockPath !== null
 						? h.p
 								.class("command-error-lock")

@@ -4,6 +4,8 @@ import { HtmlCommand } from "effect/ui/html";
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Locator, Story } from "effect/ui/testing";
 import {
+	CheckoutBlockedDialog,
+	CheckoutBlockedDialogEvents,
 	CreateBranchDialog,
 	CreateBranchDialogEvents,
 	DeleteBranchDialog,
@@ -46,6 +48,7 @@ import {
 	PopStash,
 } from "./graph-stash-commands";
 import {
+	CheckoutBranch,
 	CreateBranch,
 	DeleteLocalBranch,
 	GraphViewEvents,
@@ -53,8 +56,10 @@ import {
 	LoadGraphSnapshot,
 	LoadNextHistoryPage,
 	ReloadGraphPages,
+	StashAndSwitch,
 } from "./graph-view";
-import { createInitialGraphModel, GraphViewMessage } from "./graph-view-model";
+import { createInitialGraphModel } from "./graph-initial-model";
+import { GraphViewMessage } from "./graph-view-model";
 import { ObserveViewportHeight } from "./graph-viewport-mount";
 
 function makeCommit(
@@ -978,6 +983,7 @@ describe("GraphView HtmlScene", () => {
 								branch: "main",
 								target: commits[0]!.hash,
 								isDefault: true,
+								isLossyName: false,
 							},
 							{
 								name: "origin/renovate",
@@ -986,6 +992,7 @@ describe("GraphView HtmlScene", () => {
 								branch: "renovate",
 								target: commits[2]!.hash,
 								isDefault: false,
+								isLossyName: false,
 							},
 						],
 						tags: [
@@ -2496,6 +2503,7 @@ describe("GraphView HtmlScene", () => {
 				expect(story.model.branchError).toEqual({
 					action: "Create branch",
 					error: hookErr,
+					note: null,
 				});
 
 				// 2. ConfirmationChanged reopens DeleteBranchDialog with updated plan and notice.
@@ -2680,6 +2688,7 @@ describe("GraphView HtmlScene", () => {
 				expect(story.model.branchError).toEqual({
 					action: "Delete branch",
 					error: cleanupError,
+					note: null,
 				});
 			}),
 	);
@@ -4399,6 +4408,627 @@ describe("GraphView HtmlScene", () => {
 					.toHaveText(/status refresh failed/u)
 					.expect(HtmlLocator.role("button", { name: "Retry" }))
 					.toExist();
+			}),
+	);
+
+	it.effect(
+		"checks out local and remote branches on double-click and menu, gating actions while busy (AC-031, AC-032, AC-071)",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(3, 0);
+				const snapshot: GraphSnapshot = {
+					...makeSnapshot(commits),
+					refs: {
+						head: {
+							kind: "branch",
+							name: "main",
+							refName: "refs/heads/main",
+							commit: commits[0]!.hash,
+							isLossyName: false,
+						},
+						localBranches: [
+							{
+								name: "main",
+								refName: "refs/heads/main",
+								target: commits[0]!.hash,
+								upstream: null,
+								isLossyName: false,
+							},
+							{
+								name: "feat/local",
+								refName: "refs/heads/feat/local",
+								target: commits[1]!.hash,
+								upstream: null,
+								isLossyName: false,
+							},
+							{
+								name: "feat/overflow-local",
+								refName: "refs/heads/feat/overflow-local",
+								target: commits[1]!.hash,
+								upstream: null,
+								isLossyName: false,
+							},
+						],
+						remoteBranches: [
+							{
+								name: "origin/feat/remote",
+								refName: "refs/remotes/origin/feat/remote",
+								remote: "origin",
+								branch: "feat/remote",
+								target: commits[2]!.hash,
+								isDefault: false,
+								isLossyName: false,
+							},
+							{
+								name: "origin/feat/local",
+								refName: "refs/remotes/origin/feat/local",
+								remote: "origin",
+								branch: "feat/local",
+								target: commits[2]!.hash,
+								isDefault: false,
+								isLossyName: false,
+							},
+							{
+								name: "origin/literal-\uFFFD",
+								refName: "refs/remotes/origin/literal-\uFFFD",
+								remote: "origin",
+								branch: "literal-\uFFFD",
+								target: commits[2]!.hash,
+								isDefault: false,
+								isLossyName: false,
+							},
+						],
+						tags: [],
+					},
+				};
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-checkout",
+					repositoryName: "canopy",
+				});
+
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-checkout",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot,
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					// Context menu on HEAD branch does not offer Checkout; double-clicking HEAD has no handler.
+					.fire(Locator.attr("data-branch-name", "main"), "contextmenu", {
+						x: 20,
+						y: 20,
+					})
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(HtmlLocator.role("menuitem", { name: "Checkout main" }))
+					.toBeAbsent()
+					.fireDocument("keydown", { key: "Escape" })
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					// Double-clicking non-HEAD local branch runs CheckoutBranch.
+					.fire(Locator.attr("data-branch-name", "feat/local"), "dblclick", {
+						x: 10,
+						y: 10,
+					})
+					.expectExact(
+						CheckoutBranch.make({
+							repositoryId: "repo-checkout",
+							target: { kind: "local", branch: "feat/local" },
+						}),
+					)
+					.resolve(
+						CheckoutBranch,
+						GraphViewMessage.SucceededCheckoutBranch({
+							target: { kind: "local", branch: "feat/local" },
+							result: {
+								branch: "feat/local",
+								createdTracking: null,
+								hookError: null,
+							},
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-checkout",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot,
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 2,
+						}),
+					)
+					// Context menu on remote-only branch offers Checkout <remote>/<branch>, Escape restores focus.
+					.fire(
+						Locator.attr("data-remote-branch", "origin/feat/remote"),
+						"contextmenu",
+						{ x: 40, y: 80 },
+					)
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(
+						HtmlLocator.role("menuitem", {
+							name: "Checkout origin/feat/remote",
+						}),
+					)
+					.toBeDisabled(false)
+					.fireDocument("keydown", { key: "Escape" })
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					// Reopen remote menu and click Checkout.
+					.fire(
+						Locator.attr("data-remote-branch", "origin/feat/remote"),
+						"contextmenu",
+						{ x: 40, y: 80 },
+					)
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.click(
+						HtmlLocator.role("menuitem", {
+							name: "Checkout origin/feat/remote",
+						}),
+					)
+					.expectExact(
+						CheckoutBranch.make({
+							repositoryId: "repo-checkout",
+							target: {
+								kind: "remote",
+								remote: "origin",
+								branch: "feat/remote",
+							},
+						}),
+					)
+					.resolve(
+						CheckoutBranch,
+						GraphViewMessage.SucceededCheckoutBranch({
+							target: {
+								kind: "remote",
+								remote: "origin",
+								branch: "feat/remote",
+							},
+							result: {
+								branch: "feat/remote",
+								createdTracking: "origin/feat/remote",
+								hookError: null,
+							},
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-checkout",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot,
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 3,
+						}),
+					)
+					// Operation running in this tab disables checkout menu items and ignores double-click (AC-071).
+					.shared(OperationStateKey, {
+						runningByRepository: {
+							"repo-checkout": "checkout feat/slow",
+						},
+					})
+					.fire(Locator.attr("data-branch-name", "feat/local"), "dblclick", {
+						x: 10,
+						y: 10,
+					})
+					.expectNone()
+					.fire(
+						Locator.attr("data-remote-branch", "origin/feat/remote"),
+						"dblclick",
+						{ x: 10, y: 10 },
+					)
+					.expectNone()
+					.fire(Locator.attr("data-branch-name", "feat/local"), "contextmenu", {
+						x: 40,
+						y: 60,
+					})
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(HtmlLocator.role("menuitem", { name: "Checkout feat/local" }))
+					.toBeDisabled(true)
+					.fireDocument("keydown", { key: "Escape" })
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					// Clearing busy restores interactions; overflow branch pills stay open through click+click and check out on dblclick.
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.click(HtmlLocator.role("button", { name: "1 more refs" }))
+					.expect(Locator.className("ref-overflow-open"))
+					.toExist()
+					.click(Locator.attr("data-branch-name", "feat/overflow-local"))
+					.expectIgnored()
+					.expect(Locator.className("ref-overflow-open"))
+					.toExist()
+					.click(Locator.attr("data-branch-name", "feat/overflow-local"))
+					.expectIgnored()
+					.expect(Locator.className("ref-overflow-open"))
+					.toExist()
+					.fire(
+						Locator.attr("data-branch-name", "feat/overflow-local"),
+						"dblclick",
+						{ x: 10, y: 10 },
+					)
+					.expectExact(
+						CheckoutBranch.make({
+							repositoryId: "repo-checkout",
+							target: { kind: "local", branch: "feat/overflow-local" },
+						}),
+					)
+					.resolve(
+						CheckoutBranch,
+						GraphViewMessage.SucceededCheckoutBranch({
+							target: { kind: "local", branch: "feat/overflow-local" },
+							result: {
+								branch: "feat/overflow-local",
+								createdTracking: null,
+								hookError: null,
+							},
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-checkout",
+							pageCount: 1,
+							generation: 4,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot,
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 4,
+						}),
+					)
+					// Remote pill whose local branch already exists disables Checkout; valid UTF-8 U+FFFD remote stays enabled.
+					.click(HtmlLocator.role("button", { name: "2 more refs" }))
+					.expect(Locator.attr("data-remote-branch", "origin/feat/local"))
+					.toHaveAttribute("data-checkout-disabled", "true")
+					.fire(
+						Locator.attr("data-remote-branch", "origin/feat/local"),
+						"contextmenu",
+						{ x: 40, y: 90 },
+					)
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(
+						HtmlLocator.role("menuitem", {
+							name: "Checkout origin/feat/local",
+						}),
+					)
+					.toBeDisabled(true)
+					.fireDocument("keydown", { key: "Escape" })
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.fire(
+						Locator.attr("data-remote-branch", "origin/literal-\uFFFD"),
+						"contextmenu",
+						{ x: 40, y: 90 },
+					)
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(
+						HtmlLocator.role("menuitem", {
+							name: "Checkout origin/literal-\uFFFD",
+						}),
+					)
+					.toBeDisabled(false);
+			}),
+	);
+
+	it.effect(
+		"offers Stash and switch when checkout is blocked, handles switch failure after stash without retrying, and surfaces command errors (AC-033, AC-096, AC-093)",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(2, 0);
+				const snapshot: GraphSnapshot = {
+					...makeSnapshot(commits),
+					refs: {
+						head: {
+							kind: "branch",
+							name: "main",
+							refName: "refs/heads/main",
+							commit: commits[0]!.hash,
+							isLossyName: false,
+						},
+						localBranches: [
+							{
+								name: "main",
+								refName: "refs/heads/main",
+								target: commits[0]!.hash,
+								upstream: null,
+								isLossyName: false,
+							},
+							{
+								name: "feat/blocked",
+								refName: "refs/heads/feat/blocked",
+								target: commits[1]!.hash,
+								upstream: null,
+								isLossyName: false,
+							},
+						],
+						remoteBranches: [],
+						tags: [],
+					},
+				};
+				const blockedError: CommandError = {
+					message: "error: Your local changes to file.txt would be overwritten",
+					output:
+						"error: Your local changes to the following files would be overwritten by checkout:\n\tfile.txt",
+					command: "git switch --no-guess feat/blocked",
+					exitCode: 1,
+					failureClass: { kind: "CheckoutBlockedByLocalChanges" },
+				};
+				const postStashError: CommandError = {
+					message: "fatal: 'feat/blocked' is already used by worktree",
+					output: "fatal: 'feat/blocked' is already used by worktree",
+					command: "git switch --no-guess feat/blocked",
+					exitCode: 128,
+					failureClass: { kind: "Other" },
+				};
+				const createdStash: StashEntry = {
+					hash: "abcdef1234567890abcdef1234567890abcdef12",
+					baseCommit: commits[0]!.hash,
+					message: "Before switching to feat/blocked",
+					timestamp: 1_733_600_200,
+					selector: "refs/stash@{0}",
+				};
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-blocked",
+					repositoryName: "canopy",
+				});
+
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-blocked",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot,
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					// 1. Double-clicking feat/blocked fails with CheckoutBlockedByLocalChanges -> opens CheckoutBlockedDialog without stashing.
+					.fire(Locator.attr("data-branch-name", "feat/blocked"), "dblclick", {
+						x: 10,
+						y: 10,
+					})
+					.expectExact(
+						CheckoutBranch.make({
+							repositoryId: "repo-blocked",
+							target: { kind: "local", branch: "feat/blocked" },
+						}),
+					)
+					.resolve(
+						CheckoutBranch,
+						GraphViewMessage.FailedCheckoutBranch({
+							target: { kind: "local", branch: "feat/blocked" },
+							error: blockedError,
+						}),
+					)
+					.expectNone()
+					// 2. Confirming Stash and switch runs StashAndSwitch; switch failure after stash reloads graph and states stash is preserved (AC-096).
+					.childEmit(
+						CheckoutBlockedDialog,
+						"branch-dialog-1",
+						CheckoutBlockedDialogEvents.ConfirmedStashAndSwitch({
+							target: { kind: "local", branch: "feat/blocked" },
+						}),
+					)
+					.expectExact(
+						StashAndSwitch.make({
+							repositoryId: "repo-blocked",
+							target: { kind: "local", branch: "feat/blocked" },
+						}),
+					)
+					.resolve(
+						StashAndSwitch,
+						GraphViewMessage.SucceededStashAndSwitch({
+							target: { kind: "local", branch: "feat/blocked" },
+							result: {
+								kind: "switchFailedAfterStash",
+								branch: "feat/blocked",
+								stash: createdStash,
+								error: postStashError,
+							},
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-blocked",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: { ...snapshot, stashes: [createdStash] },
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 2,
+						}),
+					)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/saved in the new stash/u)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/already used by worktree/u)
+					.expect(HtmlLocator.role("button", { name: "Retry" }))
+					.toBeAbsent()
+					.click(HtmlLocator.role("button", { name: "Dismiss" }))
+					.expect(HtmlLocator.role("alert"))
+					.toBeAbsent()
+					// 3. Direct non-blocked failure (Other / IndexLocked) surfaces command error with no Retry button (AC-093).
+					.fire(Locator.attr("data-branch-name", "feat/blocked"), "dblclick", {
+						x: 10,
+						y: 10,
+					})
+					.expectExact(
+						CheckoutBranch.make({
+							repositoryId: "repo-blocked",
+							target: { kind: "local", branch: "feat/blocked" },
+						}),
+					)
+					.resolve(
+						CheckoutBranch,
+						GraphViewMessage.FailedCheckoutBranch({
+							target: { kind: "local", branch: "feat/blocked" },
+							error: {
+								message: "Another git process is running",
+								output: "fatal: Unable to create index.lock",
+								command: "git switch --no-guess feat/blocked",
+								exitCode: 128,
+								failureClass: {
+									kind: "IndexLocked",
+									lockPath: ".git/index.lock",
+								},
+							},
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-blocked",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: { ...snapshot, stashes: [createdStash] },
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 3,
+						}),
+					)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/Another git process is running/u)
+					.expect(HtmlLocator.role("button", { name: "Retry" }))
+					.toBeAbsent()
+					.click(HtmlLocator.role("button", { name: "Dismiss" }))
+					// 4. Stash-and-switch succeeding with a failing post-checkout hook reloads graph and reports hook error + stash note.
+					.fire(Locator.attr("data-branch-name", "feat/blocked"), "dblclick", {
+						x: 10,
+						y: 10,
+					})
+					.expectExact(
+						CheckoutBranch.make({
+							repositoryId: "repo-blocked",
+							target: { kind: "local", branch: "feat/blocked" },
+						}),
+					)
+					.resolve(
+						CheckoutBranch,
+						GraphViewMessage.FailedCheckoutBranch({
+							target: { kind: "local", branch: "feat/blocked" },
+							error: blockedError,
+						}),
+					)
+					.childEmit(
+						CheckoutBlockedDialog,
+						"branch-dialog-2",
+						CheckoutBlockedDialogEvents.ConfirmedStashAndSwitch({
+							target: { kind: "local", branch: "feat/blocked" },
+						}),
+					)
+					.expectExact(
+						StashAndSwitch.make({
+							repositoryId: "repo-blocked",
+							target: { kind: "local", branch: "feat/blocked" },
+						}),
+					)
+					.resolve(
+						StashAndSwitch,
+						GraphViewMessage.SucceededStashAndSwitch({
+							target: { kind: "local", branch: "feat/blocked" },
+							result: {
+								kind: "switched",
+								branch: "feat/blocked",
+								createdTracking: null,
+								stash: createdStash,
+								hookError: {
+									message: "post-checkout hook exited 1",
+									output: "hook boom",
+									command:
+										"git switch --no-guess --no-overwrite-ignore feat/blocked",
+									exitCode: 1,
+									failureClass: { kind: "Other" },
+								},
+							},
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-blocked",
+							pageCount: 1,
+							generation: 4,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: { ...snapshot, stashes: [createdStash] },
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 4,
+						}),
+					)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/Post-checkout hook failed/u)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/Switched to feat\/blocked/u)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/hook boom/u);
 			}),
 	);
 });

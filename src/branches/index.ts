@@ -1,16 +1,24 @@
+export { renderBranchContextMenu } from "./branch-context-menu";
 export {
 	BranchContextMenuState,
 	BranchContextMenuTarget,
 	focusBranchContextMenuCommand,
 	focusBranchContextMenuItemCommand,
-	renderBranchContextMenu,
-} from "./branch-context-menu";
+} from "./branch-context-menu-state";
 export { BranchesIpc } from "./branches-ipc";
 export {
+	CheckoutBranchResultSchema,
+	CheckoutTargetSchema,
 	CreateBranchResultSchema,
 	DeleteLocalBranchResultSchema,
 	LocalBranchDeletePlanSchema,
+	StashAndSwitchResultSchema,
 } from "./branches-ipc-schemas";
+export {
+	CheckoutBlockedDialog,
+	CheckoutBlockedDialogEvents,
+	formatCheckoutTargetLabel,
+} from "./checkout-blocked-dialog";
 export {
 	CreateBranchDialog,
 	CreateBranchDialogEvents,

@@ -2,18 +2,23 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { Context, Effect, Layer, Schema } from "effect";
 import type {
 	BranchNameValidation,
+	CheckoutBranchResult,
+	CheckoutTarget,
 	CommandError,
 	CreateBranchResult,
 	DeleteLocalBranchResult,
 	LocalBranchDeletePlan,
 	RepositoryId,
+	StashAndSwitchResult,
 } from "../ipc/bindings";
 import { toCommandError } from "../ipc/command-error";
 import {
 	BranchNameValidationSchema,
+	CheckoutBranchResultSchema,
 	CreateBranchResultSchema,
 	DeleteLocalBranchResultSchema,
 	LocalBranchDeletePlanSchema,
+	StashAndSwitchResultSchema,
 } from "./branches-ipc-schemas";
 
 export interface BranchesTransport {
@@ -43,6 +48,32 @@ export interface BranchesService {
 		expectedTipHash: string,
 		expectedUnreachableCommitCount: number,
 	) => Effect.Effect<DeleteLocalBranchResult, CommandError>;
+	readonly checkoutBranch: (
+		repositoryId: RepositoryId,
+		target: CheckoutTarget,
+	) => Effect.Effect<CheckoutBranchResult, CommandError>;
+	readonly stashAndSwitch: (
+		repositoryId: RepositoryId,
+		target: CheckoutTarget,
+	) => Effect.Effect<StashAndSwitchResult, CommandError>;
+}
+
+function assertNeverTarget(value: never): never {
+	throw new Error(`Unexpected checkout target: ${JSON.stringify(value)}`);
+}
+
+function formatTargetLabel(target: CheckoutTarget): string {
+	switch (target.kind) {
+		case "local": {
+			return target.branch;
+		}
+		case "remote": {
+			return `${target.remote}/${target.branch}`;
+		}
+		default: {
+			return assertNeverTarget(target);
+		}
+	}
 }
 
 export function makeBranchesService(
@@ -111,6 +142,20 @@ export function makeBranchesService(
 					expectedTipHash,
 					expectedUnreachableCommitCount,
 				},
+			),
+		checkoutBranch: (repositoryId, target) =>
+			invokeAndDecode(
+				"checkout_branch",
+				CheckoutBranchResultSchema,
+				`Could not switch to branch \`${formatTargetLabel(target)}\`.`,
+				{ repositoryId, target },
+			),
+		stashAndSwitch: (repositoryId, target) =>
+			invokeAndDecode(
+				"stash_and_switch",
+				StashAndSwitchResultSchema,
+				`Could not stash and switch to branch \`${formatTargetLabel(target)}\`.`,
+				{ repositoryId, target },
 			),
 	};
 }

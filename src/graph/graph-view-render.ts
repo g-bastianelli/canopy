@@ -141,6 +141,7 @@ export function renderGraphView(
 		);
 		return model.reloadError !== null ||
 			model.workingCopyError !== null ||
+			model.branchError !== null ||
 			model.stashError !== null
 			? h.div
 					.class("graph-surface")

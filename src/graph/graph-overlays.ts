@@ -1,6 +1,7 @@
 import { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
 import {
+	CheckoutBlockedDialog,
 	CreateBranchDialog,
 	DeleteBranchDialog,
 	renderBranchContextMenu,
@@ -65,6 +66,22 @@ function renderBranchDialog(
 					Closed: () => GraphViewMessage.ClosedBranchDialog(),
 				},
 			}),
+		CheckoutBlocked: ({ target, error }) =>
+			CheckoutBlockedDialog(h, {
+				key,
+				props: {
+					repositoryId,
+					target,
+					error,
+				},
+				onEmit: {
+					ConfirmedStashAndSwitch: ({ target: confirmedTarget }) =>
+						GraphViewMessage.ConfirmedStashAndSwitch({
+							target: confirmedTarget,
+						}),
+					Closed: () => GraphViewMessage.ClosedBranchDialog(),
+				},
+			}),
 	});
 }
 
@@ -105,6 +122,9 @@ export function renderGraphErrorBanners(
 			? renderCommandErrorNotice(h, {
 					action: model.branchError.action,
 					error: model.branchError.error,
+					...(model.branchError.note !== null
+						? { note: model.branchError.note }
+						: {}),
 					onDismiss: GraphViewMessage.DismissedBranchError(),
 				})
 			: View.text("");
@@ -131,6 +151,23 @@ export function renderGraphOverlays(
 					onClose: GraphViewMessage.ClosedContextMenu(),
 					onNavigate: (target) =>
 						GraphViewMessage.NavigatedContextMenu({ target }),
+					onCheckoutLocalBranch: (branchName, isLossyName) =>
+						GraphViewMessage.RequestedCheckoutLocalBranch({
+							branchName,
+							isLossyName,
+						}),
+					onCheckoutRemoteBranch: (
+						remote,
+						branch,
+						isLossyName,
+						hasLocalBranch,
+					) =>
+						GraphViewMessage.RequestedCheckoutRemoteBranch({
+							remote,
+							branch,
+							isLossyName,
+							hasLocalBranch,
+						}),
 					onCreateBranch: (commitHash, commitSubject) =>
 						GraphViewMessage.RequestedCreateBranch({
 							commitHash,

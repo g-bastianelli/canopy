@@ -449,6 +449,7 @@ mod tests {
             branch: "main".to_owned(),
             target: c1.clone(),
             is_default: true,
+            is_lossy_name: false,
         }));
         assert!(snapshot.refs.remote_branches.contains(&RemoteBranchRef {
             name: "team/upstream/main".to_owned(),
@@ -457,6 +458,7 @@ mod tests {
             branch: "main".to_owned(),
             target: c1,
             is_default: true,
+            is_lossy_name: false,
         }));
         assert!(snapshot.refs.remote_branches.contains(&RemoteBranchRef {
             name: "team/upstream/topic/nested".to_owned(),
@@ -465,6 +467,7 @@ mod tests {
             branch: "topic/nested".to_owned(),
             target: c2,
             is_default: false,
+            is_lossy_name: false,
         }));
         assert!(
             !snapshot
@@ -2156,6 +2159,7 @@ mod tests {
                     branch: "main".to_owned(),
                     target: "1111111111111111111111111111111111111111".to_owned(),
                     is_default: true,
+                    is_lossy_name: false,
                 }],
                 tags: vec![TagRef {
                     name: "v1".to_owned(),

@@ -2,10 +2,13 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import type {
 	BranchNameValidation,
+	CheckoutBranchResult,
+	CheckoutTarget,
 	CommandError,
 	CreateBranchResult,
 	DeleteLocalBranchResult,
 	LocalBranchDeletePlan,
+	StashAndSwitchResult,
 } from "../ipc/bindings";
 import { makeBranchesService } from "./branches-ipc";
 
@@ -171,6 +174,112 @@ describe("BranchesIpc", () => {
 					tipHash: "2222222222222222222222222222222222222222",
 					unreachableCommitCount: 2,
 				});
+			}),
+	);
+
+	it.effect(
+		"invokes checkout_branch and stash_and_switch with exact payloads and propagates CheckoutBlockedByLocalChanges without retrying",
+		() =>
+			Effect.gen(function* () {
+				const calls: Array<{ command: string; args: unknown }> = [];
+				const stash = {
+					hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+					baseCommit: "1111111111111111111111111111111111111111",
+					message: "Before switching to feat/topic",
+					timestamp: 1_733_600_200,
+					selector: "refs/stash@{0}",
+				};
+				const switchError: CommandError = {
+					message: "fatal: 'feat/topic' is already used by worktree",
+					output: "fatal: 'feat/topic' is already used by worktree",
+					command: "git switch --no-guess feat/topic",
+					exitCode: 128,
+					failureClass: { kind: "Other" },
+				};
+				const service = makeBranchesService({
+					invoke: async (command, args) => {
+						calls.push({ command, args });
+						switch (command) {
+							case "checkout_branch": {
+								return {
+									branch: "feat/topic",
+									createdTracking: "origin/feat/topic",
+									hookError: null,
+								} satisfies CheckoutBranchResult;
+							}
+							case "stash_and_switch": {
+								return {
+									kind: "switchFailedAfterStash",
+									branch: "feat/topic",
+									stash,
+									error: switchError,
+								} satisfies StashAndSwitchResult;
+							}
+							default: {
+								throw new Error(`Unexpected command ${command}`);
+							}
+						}
+					},
+				});
+
+				const target: CheckoutTarget = {
+					kind: "remote",
+					remote: "origin",
+					branch: "feat/topic",
+				};
+				const checkoutOutcome = yield* service.checkoutBranch("repo-1", target);
+				const stashSwitchOutcome = yield* service.stashAndSwitch("repo-1", {
+					kind: "local",
+					branch: "feat/topic",
+				});
+
+				expect(checkoutOutcome).toEqual({
+					branch: "feat/topic",
+					createdTracking: "origin/feat/topic",
+					hookError: null,
+				});
+				expect(stashSwitchOutcome).toEqual({
+					kind: "switchFailedAfterStash",
+					branch: "feat/topic",
+					stash,
+					error: switchError,
+				});
+				expect(calls).toEqual([
+					{
+						command: "checkout_branch",
+						args: { repositoryId: "repo-1", target },
+					},
+					{
+						command: "stash_and_switch",
+						args: {
+							repositoryId: "repo-1",
+							target: { kind: "local", branch: "feat/topic" },
+						},
+					},
+				]);
+
+				const blockedErr: CommandError = {
+					message: "Your local changes would be overwritten",
+					output: "error: Your local changes would be overwritten",
+					command: "git switch --no-guess feat/topic",
+					exitCode: 1,
+					failureClass: { kind: "CheckoutBlockedByLocalChanges" },
+				};
+				let attempts = 0;
+				const failingService = makeBranchesService({
+					invoke: () => {
+						attempts += 1;
+						return Promise.reject(blockedErr);
+					},
+				});
+				const actualErr = yield* Effect.flip(
+					failingService.checkoutBranch("repo-1", {
+						kind: "local",
+						branch: "feat/topic",
+					}),
+				);
+				expect(attempts).toBe(1);
+				expect(actualErr).toEqual(blockedErr);
 			}),
 	);
 });
