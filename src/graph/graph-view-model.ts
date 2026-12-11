@@ -16,10 +16,7 @@ import {
 	CachedConflictDraftSchema,
 	TextConflictDraftSchema,
 } from "../conflicts";
-import {
-	ActiveRepositoryOperationSchema,
-	OperationActionResultSchema,
-} from "../history";
+import { OperationActionResultSchema } from "../history";
 import { CommandErrorSchema } from "../ipc/command-error";
 import type { PullRequestStateKey } from "../pull-requests";
 import {
@@ -39,8 +36,9 @@ import {
 import { GraphDataSchema } from "./graph-data";
 import { GraphSnapshotSchema, HistoryPageSchema } from "./graph-ipc-schemas";
 import {
-	AbortOperationDialogState,
+	OperationDialogState,
 	OperationErrorSchema,
+	OperationNoticeSchema,
 	PendingOperationActionSchema,
 } from "./graph-operation-state";
 import { RowNavDirection } from "./graph-selection";
@@ -101,9 +99,10 @@ export const GraphViewModel = Schema.Struct({
 	conflictViewOpen: Schema.Boolean,
 	conflictDraftsByKey: Schema.Record(Schema.String, CachedConflictDraftSchema),
 	pendingOperationAction: Schema.NullOr(PendingOperationActionSchema),
-	abortOperationDialog: Schema.NullOr(AbortOperationDialogState),
-	abortOperationDialogRevision: Schema.Finite,
+	operationDialog: Schema.NullOr(OperationDialogState),
+	operationDialogRevision: Schema.Finite,
 	operationError: Schema.NullOr(OperationErrorSchema),
+	operationNotice: Schema.NullOr(OperationNoticeSchema),
 	openConflictViewOnReload: Schema.Boolean,
 	autoOpenConflictArmed: Schema.Boolean,
 });
@@ -328,14 +327,15 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 	RequestedContinueOperation: {},
 	RequestedSkipOperation: {},
 	RequestedAbortOperation: {},
-	ClosedAbortOperationDialog: {},
-	ConfirmedAbortOperation: { operation: ActiveRepositoryOperationSchema },
+	ClosedOperationDialog: {},
+	ConfirmedOperationDialog: { dialog: OperationDialogState },
 	SucceededOperationAction: { result: OperationActionResultSchema },
 	FailedOperationAction: {
 		actionLabel: Schema.String,
 		error: CommandErrorSchema,
 	},
 	DismissedOperationError: {},
+	DismissedOperationNotice: {},
 	ChangedOperationState: {},
 });
 export type GraphViewMessage = typeof GraphViewMessage.Type;

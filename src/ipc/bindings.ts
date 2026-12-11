@@ -101,11 +101,11 @@ export type WorkingCopyFileDiff = { side: WorkingCopySide, diff: FileDiff, isUnt
 
 export type RepositoryOperation = "none" | "merge" | "rebase" | "cherryPick";
 
-export type WorkingCopyStatus = { entries: Array<WorkingCopyEntry>, changedFileCount: number, operation: RepositoryOperation, canSkipOperation: boolean, };
+export type WorkingCopyStatus = { entries: Array<WorkingCopyEntry>, changedFileCount: number, operation: RepositoryOperation, operationIdentity: string | null, canSkipOperation: boolean, };
 
 export type OperationActionOutcome = { "kind": "completed" } | { "kind": "stoppedWithConflicts", operation: RepositoryOperation, conflictCount: number, } | { "kind": "stoppedWithoutConflicts", operation: RepositoryOperation, canSkipOperation: boolean, };
 
-export type OperationActionResult = { operation: RepositoryOperation, command: string, outcome: OperationActionOutcome, };
+export type OperationActionResult = { operation: RepositoryOperation, command: string, outcome: OperationActionOutcome, notice: string | null, };
 
 export type DiscardEntryKind = "tracked" | "untracked";
 

@@ -60,7 +60,8 @@ function isOperationActionResult(
 		isRecord(value) &&
 		isRepositoryOperation(value["operation"]) &&
 		typeof value["command"] === "string" &&
-		isOperationActionOutcome(value["outcome"])
+		isOperationActionOutcome(value["outcome"]) &&
+		(value["notice"] === null || typeof value["notice"] === "string")
 	);
 }
 

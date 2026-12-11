@@ -16,6 +16,7 @@ describe("AbortOperationDialog", () => {
 				const scene = yield* HtmlScene.make(AbortOperationDialog, {
 					repositoryId: "repo-1",
 					operation: "rebase",
+					operationIdentity: "rebase-merge:1:4:abc",
 				});
 
 				scene
@@ -23,6 +24,12 @@ describe("AbortOperationDialog", () => {
 					.expect(HtmlLocator.role("dialog", { name: "Abort rebase?" }))
 					.toExist()
 					.expect(Locator.text("Conflict resolutions in progress will be lost"))
+					.toExist()
+					.expect(
+						Locator.text(
+							"All conflict resolutions, staged changes, and unstaged edits to tracked files made during this rebase will be discarded.",
+						),
+					)
 					.toExist()
 					.expect(
 						Locator.text(
@@ -34,13 +41,16 @@ describe("AbortOperationDialog", () => {
 					.emitted(AbortOperationDialogEvents.Closed())
 					.click(HtmlLocator.role("button", { name: "Abort rebase" }))
 					.emitted(
-						AbortOperationDialogEvents.Confirmed({ operation: "rebase" }),
+						AbortOperationDialogEvents.Confirmed({
+							operation: "rebase",
+							operationIdentity: "rebase-merge:1:4:abc",
+						}),
 					);
 			}),
 	);
 
 	it.effect(
-		"disables confirm button while an operation is running in the tab (AC-071)",
+		"omits tracked-unstaged warning for non-rebase operations and disables confirm while busy (AC-071)",
 		() =>
 			Effect.gen(function* () {
 				const scene = yield* HtmlScene.make(AbortOperationDialog, {
@@ -52,6 +62,12 @@ describe("AbortOperationDialog", () => {
 					.shared(OperationStateKey, {
 						runningByRepository: { "repo-1": "continue cherry-pick" },
 					})
+					.expect(
+						Locator.text(
+							"All conflict resolutions and staged changes made during this cherry-pick will be discarded.",
+						),
+					)
+					.toExist()
 					.expect(HtmlLocator.role("button", { name: "Abort cherry-pick" }))
 					.toBeDisabled();
 			}),

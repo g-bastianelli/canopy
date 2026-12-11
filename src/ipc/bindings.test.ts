@@ -935,6 +935,7 @@ describe("generated IPC bindings", () => {
 			],
 			changedFileCount: 1,
 			operation: "merge",
+			operationIdentity: null,
 			canSkipOperation: false,
 		};
 		const rawStatus: unknown = status;
@@ -951,6 +952,7 @@ describe("generated IPC bindings", () => {
 			operation: "rebase",
 			command: "git rebase --continue",
 			outcome: actionOutcome,
+			notice: null,
 		};
 		expect(actionResult.outcome.kind).toBe("stoppedWithoutConflicts");
 

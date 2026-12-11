@@ -8,9 +8,10 @@ import {
 	renderBranchContextMenu,
 } from "../branches";
 import { type OperationGate, renderCommandErrorNotice } from "../components";
-import { AbortOperationDialog } from "../history";
+import { AbortOperationDialog, SkipOperationDialog } from "../history";
 import { DropStashDialog, renderStashContextMenu } from "../working-copy";
 import { BranchDialogState } from "./graph-branch-state";
+import { OperationDialogState } from "./graph-operation-state";
 import { GraphViewMessage, type GraphViewModel } from "./graph-view-model";
 
 function renderBranchDialog(
@@ -148,26 +149,56 @@ function renderDropStashDialog(
 	});
 }
 
-function renderAbortOperationDialog(
+function renderOperationDialog(
 	h: Html.H<GraphViewMessage>,
 	repositoryId: string,
 	model: GraphViewModel,
 ) {
-	if (model.abortOperationDialog === null) {
+	if (model.operationDialog === null) {
 		return View.text("");
 	}
-	return AbortOperationDialog(h, {
-		key: `abort-operation-dialog-${model.abortOperationDialogRevision}`,
-		props: {
-			repositoryId,
-			operation: model.abortOperationDialog.operation,
-			pending: model.pendingOperationAction === "abort",
-		},
-		onEmit: {
-			Confirmed: ({ operation }) =>
-				GraphViewMessage.ConfirmedAbortOperation({ operation }),
-			Closed: () => GraphViewMessage.ClosedAbortOperationDialog(),
-		},
+	const key = `operation-dialog-${model.operationDialogRevision}`;
+	return OperationDialogState.match(model.operationDialog, {
+		Abort: ({ operation, operationIdentity }) =>
+			AbortOperationDialog(h, {
+				key,
+				props: {
+					repositoryId,
+					operation,
+					operationIdentity,
+					pending: model.pendingOperationAction === "abort",
+				},
+				onEmit: {
+					Confirmed: ({ operation: confirmedOp, operationIdentity: id }) =>
+						GraphViewMessage.ConfirmedOperationDialog({
+							dialog: OperationDialogState.Abort({
+								operation: confirmedOp,
+								operationIdentity: id,
+							}),
+						}),
+					Closed: () => GraphViewMessage.ClosedOperationDialog(),
+				},
+			}),
+		Skip: ({ operation, operationIdentity }) =>
+			SkipOperationDialog(h, {
+				key,
+				props: {
+					repositoryId,
+					operation,
+					operationIdentity,
+					pending: model.pendingOperationAction === "skip",
+				},
+				onEmit: {
+					Confirmed: ({ operation: confirmedOp, operationIdentity: id }) =>
+						GraphViewMessage.ConfirmedOperationDialog({
+							dialog: OperationDialogState.Skip({
+								operation: confirmedOp,
+								operationIdentity: id,
+							}),
+						}),
+					Closed: () => GraphViewMessage.ClosedOperationDialog(),
+				},
+			}),
 	});
 }
 
@@ -285,6 +316,6 @@ export function renderGraphOverlays(
 			model.branchDialogRevision,
 		),
 		renderDropStashDialog(h, repositoryId, model),
-		renderAbortOperationDialog(h, repositoryId, model),
+		renderOperationDialog(h, repositoryId, model),
 	];
 }

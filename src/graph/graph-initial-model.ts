@@ -45,9 +45,10 @@ export function createInitialGraphModel(
 		conflictViewOpen: false,
 		conflictDraftsByKey: {},
 		pendingOperationAction: null,
-		abortOperationDialog: null,
-		abortOperationDialogRevision: 0,
+		operationDialog: null,
+		operationDialogRevision: 0,
 		operationError: null,
+		operationNotice: null,
 		openConflictViewOnReload: false,
 		autoOpenConflictArmed: false,
 	};

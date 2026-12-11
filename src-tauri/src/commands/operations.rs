@@ -30,13 +30,19 @@ pub(crate) async fn continue_operation_inner(
     repositories: &Arc<RepositoryRegistry>,
     repository_id: &RepositoryId,
     expected_operation: Option<RepositoryOperation>,
+    expected_operation_identity: Option<String>,
     events: &Arc<dyn RepositoryEventSink>,
 ) -> Result<OperationActionResult, CommandError> {
     let runner = Arc::clone(runner);
     let label = operation_name_for_action("continue", expected_operation);
     repositories
         .run_mutating_operation(repository_id, label, events, move |repo_path| {
-            continue_repo_operation(&runner, &repo_path, expected_operation)
+            continue_repo_operation(
+                &runner,
+                &repo_path,
+                expected_operation,
+                expected_operation_identity.as_deref(),
+            )
         })
         .await
 }
@@ -46,13 +52,19 @@ pub(crate) async fn skip_operation_inner(
     repositories: &Arc<RepositoryRegistry>,
     repository_id: &RepositoryId,
     expected_operation: Option<RepositoryOperation>,
+    expected_operation_identity: Option<String>,
     events: &Arc<dyn RepositoryEventSink>,
 ) -> Result<OperationActionResult, CommandError> {
     let runner = Arc::clone(runner);
     let label = operation_name_for_action("skip", expected_operation);
     repositories
         .run_mutating_operation(repository_id, label, events, move |repo_path| {
-            skip_repo_operation(&runner, &repo_path, expected_operation)
+            skip_repo_operation(
+                &runner,
+                &repo_path,
+                expected_operation,
+                expected_operation_identity.as_deref(),
+            )
         })
         .await
 }
@@ -62,13 +74,19 @@ pub(crate) async fn abort_operation_inner(
     repositories: &Arc<RepositoryRegistry>,
     repository_id: &RepositoryId,
     expected_operation: Option<RepositoryOperation>,
+    expected_operation_identity: Option<String>,
     events: &Arc<dyn RepositoryEventSink>,
 ) -> Result<OperationActionResult, CommandError> {
     let runner = Arc::clone(runner);
     let label = operation_name_for_action("abort", expected_operation);
     repositories
         .run_mutating_operation(repository_id, label, events, move |repo_path| {
-            abort_repo_operation(&runner, &repo_path, expected_operation)
+            abort_repo_operation(
+                &runner,
+                &repo_path,
+                expected_operation,
+                expected_operation_identity.as_deref(),
+            )
         })
         .await
 }
@@ -79,6 +97,7 @@ pub(crate) async fn abort_operation_inner(
 pub(crate) async fn continue_operation(
     repository_id: RepositoryId,
     expected_operation: Option<RepositoryOperation>,
+    expected_operation_identity: Option<String>,
     app_handle: AppHandle,
     state: State<'_, BackendState>,
 ) -> Result<OperationActionResult, CommandError> {
@@ -89,6 +108,7 @@ pub(crate) async fn continue_operation(
         state.repositories(),
         &repository_id,
         expected_operation,
+        expected_operation_identity,
         &events,
     )
     .await
@@ -100,6 +120,7 @@ pub(crate) async fn continue_operation(
 pub(crate) async fn skip_operation(
     repository_id: RepositoryId,
     expected_operation: Option<RepositoryOperation>,
+    expected_operation_identity: Option<String>,
     app_handle: AppHandle,
     state: State<'_, BackendState>,
 ) -> Result<OperationActionResult, CommandError> {
@@ -110,6 +131,7 @@ pub(crate) async fn skip_operation(
         state.repositories(),
         &repository_id,
         expected_operation,
+        expected_operation_identity,
         &events,
     )
     .await
@@ -121,6 +143,7 @@ pub(crate) async fn skip_operation(
 pub(crate) async fn abort_operation(
     repository_id: RepositoryId,
     expected_operation: Option<RepositoryOperation>,
+    expected_operation_identity: Option<String>,
     app_handle: AppHandle,
     state: State<'_, BackendState>,
 ) -> Result<OperationActionResult, CommandError> {
@@ -131,6 +154,7 @@ pub(crate) async fn abort_operation(
         state.repositories(),
         &repository_id,
         expected_operation,
+        expected_operation_identity,
         &events,
     )
     .await
@@ -328,8 +352,15 @@ mod tests {
                 session.id.clone(),
             );
             let continue_handle = tauri::async_runtime::spawn(async move {
-                continue_operation_inner(&r1, &rep1, &id1, Some(RepositoryOperation::Merge), &s1)
-                    .await
+                continue_operation_inner(
+                    &r1,
+                    &rep1,
+                    &id1,
+                    Some(RepositoryOperation::Merge),
+                    None,
+                    &s1,
+                )
+                .await
             });
 
             wait_for_condition(Duration::from_secs(5), "pre-commit hook starts", || {
@@ -360,7 +391,7 @@ mod tests {
                 Arc::clone(&abort_finished),
             );
             let abort_handle = tauri::async_runtime::spawn(async move {
-                let outcome = abort_operation_inner(&r2, &rep2, &id2, None, &s2).await;
+                let outcome = abort_operation_inner(&r2, &rep2, &id2, None, None, &s2).await;
                 af2.store(true, Ordering::SeqCst);
                 outcome
             });

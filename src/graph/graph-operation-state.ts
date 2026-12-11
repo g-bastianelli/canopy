@@ -1,5 +1,10 @@
 import { Schema } from "effect";
-import { ActiveRepositoryOperationSchema } from "../history";
+import { UiSchema } from "effect/ui";
+import {
+	ActiveRepositoryOperationSchema,
+	SkippableOperationSchema,
+} from "../history";
+import type { WorkingCopyStatus } from "../ipc/bindings";
 import { CommandErrorSchema } from "../ipc/command-error";
 
 export const OperationErrorSchema = Schema.Struct({
@@ -8,6 +13,12 @@ export const OperationErrorSchema = Schema.Struct({
 });
 export type OperationError = typeof OperationErrorSchema.Type;
 
+export const OperationNoticeSchema = Schema.Struct({
+	action: Schema.String,
+	message: Schema.String,
+});
+export type OperationNotice = typeof OperationNoticeSchema.Type;
+
 export const PendingOperationActionSchema = Schema.Literals([
 	"continue",
 	"skip",
@@ -15,7 +26,33 @@ export const PendingOperationActionSchema = Schema.Literals([
 ]);
 export type PendingOperationAction = typeof PendingOperationActionSchema.Type;
 
-export const AbortOperationDialogState = Schema.Struct({
-	operation: ActiveRepositoryOperationSchema,
+export const OperationDialogState = UiSchema.TaggedEnum({
+	Abort: {
+		operation: ActiveRepositoryOperationSchema,
+		operationIdentity: Schema.NullOr(Schema.String),
+	},
+	Skip: {
+		operation: SkippableOperationSchema,
+		operationIdentity: Schema.NullOr(Schema.String),
+	},
 });
-export type AbortOperationDialogState = typeof AbortOperationDialogState.Type;
+export type OperationDialogState = typeof OperationDialogState.Type;
+
+export function retainOperationDialog(
+	dialog: OperationDialogState | null,
+	workingCopy: WorkingCopyStatus,
+): OperationDialogState | null {
+	if (
+		dialog === null ||
+		workingCopy.operation === "none" ||
+		dialog.operation !== workingCopy.operation ||
+		dialog.operationIdentity !== workingCopy.operationIdentity
+	) {
+		return null;
+	}
+	const validForWorkingCopy = OperationDialogState.match(dialog, {
+		Abort: () => true,
+		Skip: () => workingCopy.canSkipOperation,
+	});
+	return validForWorkingCopy ? dialog : null;
+}

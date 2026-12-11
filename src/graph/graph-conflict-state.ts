@@ -70,6 +70,7 @@ export function syncConflictStateAfterLoad(
 	model: GraphViewModel,
 	workingCopy: WorkingCopyStatus,
 	resolvedEntryKey: string | null,
+	previousWorkingCopy: WorkingCopyStatus | null = null,
 ): {
 	readonly conflictViewOpen: boolean;
 	readonly selectedWorkingCopyEntryKey: string | null;
@@ -80,9 +81,23 @@ export function syncConflictStateAfterLoad(
 		model.conflictDraftsByKey,
 		conflicted,
 	);
+	const hadActiveConflictedOperation =
+		previousWorkingCopy !== null &&
+		previousWorkingCopy.operation !== "none" &&
+		findConflictedEntries(previousWorkingCopy.entries).length > 0;
+	const sameOperation =
+		previousWorkingCopy !== null &&
+		previousWorkingCopy.operation === workingCopy.operation &&
+		previousWorkingCopy.operationIdentity === workingCopy.operationIdentity;
+	const watcherDetectedNewOperationConflicts =
+		previousWorkingCopy !== null &&
+		workingCopy.operation !== "none" &&
+		conflicted.length > 0 &&
+		(!hadActiveConflictedOperation || !sameOperation);
 	const shouldOpen =
 		model.conflictViewOpen ||
-		(model.openConflictViewOnReload && workingCopy.operation !== "none");
+		model.openConflictViewOnReload ||
+		watcherDetectedNewOperationConflicts;
 	if (!shouldOpen || conflicted.length === 0) {
 		return {
 			conflictViewOpen: false,

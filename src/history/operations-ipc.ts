@@ -20,14 +20,17 @@ interface OperationsService {
 	readonly continueOperation: (
 		repositoryId: RepositoryId,
 		expectedOperation: RepositoryOperation | null,
+		expectedOperationIdentity?: string | null,
 	) => Effect.Effect<OperationActionResult, CommandError>;
 	readonly skipOperation: (
 		repositoryId: RepositoryId,
 		expectedOperation: RepositoryOperation | null,
+		expectedOperationIdentity?: string | null,
 	) => Effect.Effect<OperationActionResult, CommandError>;
 	readonly abortOperation: (
 		repositoryId: RepositoryId,
 		expectedOperation: RepositoryOperation | null,
+		expectedOperationIdentity?: string | null,
 	) => Effect.Effect<OperationActionResult, CommandError>;
 }
 
@@ -39,9 +42,15 @@ export function makeOperationsService(
 		fallbackMessage: string,
 		repositoryId: RepositoryId,
 		expectedOperation: RepositoryOperation | null,
+		expectedOperationIdentity: string | null = null,
 	): Effect.Effect<OperationActionResult, CommandError> {
 		return Effect.tryPromise({
-			try: () => transport.invoke(command, { repositoryId, expectedOperation }),
+			try: () =>
+				transport.invoke(command, {
+					repositoryId,
+					expectedOperation,
+					expectedOperationIdentity,
+				}),
 			catch: (cause) => toCommandError(cause, fallbackMessage),
 		}).pipe(
 			Effect.flatMap((raw) =>
@@ -60,26 +69,41 @@ export function makeOperationsService(
 	}
 
 	return {
-		continueOperation: (repositoryId, expectedOperation) =>
+		continueOperation: (
+			repositoryId,
+			expectedOperation,
+			expectedOperationIdentity = null,
+		) =>
 			invokeAction(
 				"continue_operation",
 				"Failed to continue operation.",
 				repositoryId,
 				expectedOperation,
+				expectedOperationIdentity,
 			),
-		skipOperation: (repositoryId, expectedOperation) =>
+		skipOperation: (
+			repositoryId,
+			expectedOperation,
+			expectedOperationIdentity = null,
+		) =>
 			invokeAction(
 				"skip_operation",
 				"Failed to skip commit.",
 				repositoryId,
 				expectedOperation,
+				expectedOperationIdentity,
 			),
-		abortOperation: (repositoryId, expectedOperation) =>
+		abortOperation: (
+			repositoryId,
+			expectedOperation,
+			expectedOperationIdentity = null,
+		) =>
 			invokeAction(
 				"abort_operation",
 				"Failed to abort operation.",
 				repositoryId,
 				expectedOperation,
+				expectedOperationIdentity,
 			),
 	};
 }

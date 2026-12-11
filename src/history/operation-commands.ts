@@ -14,6 +14,7 @@ export class ContinueOperation extends Command.Service<ContinueOperation>()(
 		args: {
 			repositoryId: Schema.String,
 			expectedOperation: ActiveRepositoryOperationSchema,
+			expectedOperationIdentity: Schema.NullOr(Schema.String),
 		},
 		success: OperationActionResultSchema,
 		error: CommandErrorSchema,
@@ -25,7 +26,13 @@ export class ContinueOperation extends Command.Service<ContinueOperation>()(
 			return (args: {
 				readonly repositoryId: string;
 				readonly expectedOperation: ActiveRepositoryOperation;
-			}) => ipc.continueOperation(args.repositoryId, args.expectedOperation);
+				readonly expectedOperationIdentity: string | null;
+			}) =>
+				ipc.continueOperation(
+					args.repositoryId,
+					args.expectedOperation,
+					args.expectedOperationIdentity,
+				);
 		}),
 	);
 }
@@ -36,6 +43,7 @@ export class SkipOperation extends Command.Service<SkipOperation>()(
 		args: {
 			repositoryId: Schema.String,
 			expectedOperation: ActiveRepositoryOperationSchema,
+			expectedOperationIdentity: Schema.NullOr(Schema.String),
 		},
 		success: OperationActionResultSchema,
 		error: CommandErrorSchema,
@@ -47,7 +55,13 @@ export class SkipOperation extends Command.Service<SkipOperation>()(
 			return (args: {
 				readonly repositoryId: string;
 				readonly expectedOperation: ActiveRepositoryOperation;
-			}) => ipc.skipOperation(args.repositoryId, args.expectedOperation);
+				readonly expectedOperationIdentity: string | null;
+			}) =>
+				ipc.skipOperation(
+					args.repositoryId,
+					args.expectedOperation,
+					args.expectedOperationIdentity,
+				);
 		}),
 	);
 }
@@ -58,6 +72,7 @@ export class AbortOperation extends Command.Service<AbortOperation>()(
 		args: {
 			repositoryId: Schema.String,
 			expectedOperation: ActiveRepositoryOperationSchema,
+			expectedOperationIdentity: Schema.NullOr(Schema.String),
 		},
 		success: OperationActionResultSchema,
 		error: CommandErrorSchema,
@@ -69,7 +84,13 @@ export class AbortOperation extends Command.Service<AbortOperation>()(
 			return (args: {
 				readonly repositoryId: string;
 				readonly expectedOperation: ActiveRepositoryOperation;
-			}) => ipc.abortOperation(args.repositoryId, args.expectedOperation);
+				readonly expectedOperationIdentity: string | null;
+			}) =>
+				ipc.abortOperation(
+					args.repositoryId,
+					args.expectedOperation,
+					args.expectedOperationIdentity,
+				);
 		}),
 	);
 }

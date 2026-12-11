@@ -13,6 +13,7 @@ const AbortOperationDialogMessage = UiSchema.TaggedEnum({
 export const AbortOperationDialogEvents = UiSchema.TaggedEnum({
 	Confirmed: {
 		operation: ActiveRepositoryOperationSchema,
+		operationIdentity: Schema.NullOr(Schema.String),
 	},
 	Closed: {},
 });
@@ -23,6 +24,7 @@ export const AbortOperationDialog = Html.component({
 	props: Schema.Struct({
 		repositoryId: Schema.String,
 		operation: ActiveRepositoryOperationSchema,
+		operationIdentity: Schema.optionalKey(Schema.NullOr(Schema.String)),
 		pending: Schema.optionalKey(Schema.Boolean),
 	}),
 	model: Schema.Struct({}),
@@ -42,6 +44,7 @@ export const AbortOperationDialog = Html.component({
 			return $.emit(
 				AbortOperationDialogEvents.Confirmed({
 					operation: $.props.operation,
+					operationIdentity: $.props.operationIdentity ?? null,
 				}),
 			);
 		},
@@ -55,6 +58,10 @@ export const AbortOperationDialog = Html.component({
 		const busyTitle = gate.busy
 			? `Unavailable while ${gate.operation ?? "a git operation"} is running`
 			: undefined;
+		const warningDetail =
+			h.props.operation === "rebase"
+				? "All conflict resolutions, staged changes, and unstaged edits to tracked files made during this rebase will be discarded."
+				: `All conflict resolutions and staged changes made during this ${noun} will be discarded.`;
 
 		return h.dialog
 			.modal(true)
@@ -86,9 +93,7 @@ export const AbortOperationDialog = Html.component({
 							h.strong.children(
 								"Conflict resolutions in progress will be lost",
 							),
-							h.p.children(
-								`All conflict resolutions and staged changes made during this ${noun} will be discarded.`,
-							),
+							h.p.children(warningDetail),
 						),
 					h.div.class("branch-dialog-actions").children(
 						h.button

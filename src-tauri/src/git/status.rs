@@ -63,6 +63,7 @@ pub struct WorkingCopyStatus {
     pub entries: Vec<WorkingCopyEntry>,
     pub changed_file_count: u32,
     pub operation: RepositoryOperation,
+    pub operation_identity: Option<String>,
     pub can_skip_operation: bool,
 }
 
@@ -80,6 +81,7 @@ pub(crate) fn read_working_copy_status(
     let (entries, changed_file_count) = parse_status_v2_z(&output.stdout)?;
     let git_dir = resolve_git_dir(runner, repo_path)?;
     let operation = detect_repository_operation_in_git_dir(&git_dir);
+    let operation_identity = detect_operation_identity(runner, repo_path, &git_dir, operation);
     let can_skip_operation =
         detect_can_skip_operation(runner, repo_path, &git_dir, operation, &entries);
 
@@ -87,12 +89,100 @@ pub(crate) fn read_working_copy_status(
         entries,
         changed_file_count,
         operation,
+        operation_identity,
         can_skip_operation,
     })
 }
 
+fn read_head_oid_lossy(runner: &ProcessRunner, repo_path: &Path) -> String {
+    runner
+        .run_git_output(
+            repo_path,
+            GitRunMode::Read,
+            ["rev-parse", "--verify", "--quiet", "HEAD"],
+        )
+        .ok()
+        .filter(|out| out.success)
+        .map_or_else(String::new, |out| {
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        })
+}
+
+fn read_git_dir_file_hex(path: &Path) -> String {
+    let Ok(bytes) = fs::read(path) else {
+        return String::new();
+    };
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn read_git_dir_trimmed(path: &Path) -> String {
+    fs::read(path).map_or_else(
+        |_| String::new(),
+        |bytes| String::from_utf8_lossy(&bytes).trim().to_owned(),
+    )
+}
+
+fn detect_operation_identity(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    git_dir: &Path,
+    operation: RepositoryOperation,
+) -> Option<String> {
+    match operation {
+        RepositoryOperation::None => None,
+        RepositoryOperation::Merge => {
+            let head = read_head_oid_lossy(runner, repo_path);
+            let merge_head = read_git_dir_trimmed(&git_dir.join("MERGE_HEAD"));
+            let merge_mode = read_git_dir_trimmed(&git_dir.join("MERGE_MODE"));
+            Some(format!("merge:{head}:{merge_head}:{merge_mode}"))
+        }
+        RepositoryOperation::Rebase => {
+            let rebase_merge = git_dir.join("rebase-merge");
+            if rebase_merge.exists() {
+                let orig_head = read_git_dir_trimmed(&rebase_merge.join("orig-head"));
+                let onto = read_git_dir_trimmed(&rebase_merge.join("onto"));
+                let head_name = read_git_dir_trimmed(&rebase_merge.join("head-name"));
+                let msgnum = read_git_dir_trimmed(&rebase_merge.join("msgnum"));
+                let end = read_git_dir_trimmed(&rebase_merge.join("end"));
+                let stopped = read_git_dir_trimmed(&rebase_merge.join("stopped-sha"));
+                let amend = read_git_dir_trimmed(&rebase_merge.join("amend"));
+                Some(format!(
+                    "rebase-merge:{orig_head}:{onto}:{head_name}:{msgnum}:{end}:{stopped}:{amend}"
+                ))
+            } else {
+                let rebase_apply = git_dir.join("rebase-apply");
+                let orig_head = read_git_dir_trimmed(&rebase_apply.join("orig-head"));
+                let onto = read_git_dir_trimmed(&rebase_apply.join("onto"));
+                let head_name = read_git_dir_trimmed(&rebase_apply.join("head-name"));
+                let next = read_git_dir_trimmed(&rebase_apply.join("next"));
+                let last = read_git_dir_trimmed(&rebase_apply.join("last"));
+                let original_commit = read_git_dir_trimmed(&rebase_apply.join("original-commit"));
+                Some(format!(
+                    "rebase-apply:{orig_head}:{onto}:{head_name}:{next}:{last}:{original_commit}"
+                ))
+            }
+        }
+        RepositoryOperation::CherryPick => {
+            let head = read_head_oid_lossy(runner, repo_path);
+            let cp_head = read_git_dir_trimmed(&git_dir.join("CHERRY_PICK_HEAD"));
+            let seq_head = read_git_dir_trimmed(&git_dir.join("sequencer").join("head"));
+            let seq_todo = read_git_dir_file_hex(&git_dir.join("sequencer").join("todo"));
+            Some(format!(
+                "cherry-pick:{head}:{cp_head}:{seq_head}:{seq_todo}"
+            ))
+        }
+    }
+}
+
 /// Detects whether a stopped rebase or cherry-pick can be skipped because all
-/// conflicts are resolved and nothing remains staged to commit (AC-092, D8).
+/// conflicts are resolved, nothing remains staged to commit, and no tracked
+/// file has unstaged changes that `--skip` would silently overwrite
+/// (AC-092, D8, AGENTS.md § Non-negotiables).
 fn detect_can_skip_operation(
     runner: &ProcessRunner,
     repo_path: &Path,
@@ -100,10 +190,12 @@ fn detect_can_skip_operation(
     operation: RepositoryOperation,
     entries: &[WorkingCopyEntry],
 ) -> bool {
-    if entries
-        .iter()
-        .any(|entry| entry.conflicted || entry.side == WorkingCopySide::Staged)
-    {
+    if entries.iter().any(|entry| {
+        entry.conflicted
+            || entry.side == WorkingCopySide::Staged
+            || (entry.side == WorkingCopySide::Unstaged
+                && entry.change_type != WorkingCopyChangeType::Untracked)
+    }) {
         return false;
     }
 
@@ -728,6 +820,7 @@ mod tests {
                 entries: Vec::new(),
                 changed_file_count: 0,
                 operation: RepositoryOperation::None,
+                operation_identity: None,
                 can_skip_operation: false,
             }
         );
@@ -958,7 +1051,22 @@ mod tests {
         git_run(&runner, &repo_dir, ["add", "shared.txt"]);
         let rebase_empty = read_working_copy_status(&runner, &repo_dir).expect("rebase empty");
         assert_eq!(rebase_empty.operation, RepositoryOperation::Rebase);
+        assert!(rebase_empty.operation_identity.is_some());
         assert!(rebase_empty.can_skip_operation);
+
+        // Untracked files do not block skip, while tracked unstaged edits MUST block skip.
+        fs::write(repo_dir.join("notes.untracked"), "keep\n").expect("write untracked");
+        let with_untracked =
+            read_working_copy_status(&runner, &repo_dir).expect("rebase with untracked");
+        assert!(with_untracked.can_skip_operation);
+        fs::remove_file(repo_dir.join("notes.untracked")).expect("remove untracked");
+
+        fs::write(repo_dir.join("shared.txt"), "unstaged local edit\n")
+            .expect("write tracked unstaged edit");
+        let with_tracked_edit =
+            read_working_copy_status(&runner, &repo_dir).expect("rebase with tracked edit");
+        assert!(!with_tracked_edit.can_skip_operation);
+        git_run(&runner, &repo_dir, ["restore", "--worktree", "shared.txt"]);
 
         // `rebase-merge/amend` (from interactive `edit`) is never skippable.
         fs::write(repo_dir.join(".git/rebase-merge/amend"), "deadbeef\n").expect("write amend");

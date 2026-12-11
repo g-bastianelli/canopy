@@ -14,7 +14,10 @@ import {
 } from "../history";
 import type { CommandError, OperationActionResult } from "../ipc/bindings";
 import { findConflictedEntries } from "./graph-conflict-state";
-import type { PendingOperationAction } from "./graph-operation-state";
+import {
+	OperationDialogState,
+	type PendingOperationAction,
+} from "./graph-operation-state";
 import { GraphViewMessage, type GraphViewModel } from "./graph-view-model";
 import { transitionRequestedReload } from "./graph-view-transitions";
 
@@ -67,10 +70,12 @@ export function planContinueOperation(
 		patch: {
 			pendingOperationAction: "continue" as const,
 			operationError: null,
+			operationNotice: null,
 		},
 		cmd: ContinueOperation.make({
 			repositoryId,
 			expectedOperation: operation,
+			expectedOperationIdentity: model.data.workingCopy.operationIdentity,
 		}).pipe(
 			Command.match({
 				onSuccess: (result) =>
@@ -82,7 +87,7 @@ export function planContinueOperation(
 	};
 }
 
-export function planSkipOperation(
+export function requestSkipOperationPatch(
 	model: GraphViewModel,
 	repositoryId: string,
 	operations: OperationStateValue,
@@ -94,7 +99,8 @@ export function planSkipOperation(
 	) {
 		return null;
 	}
-	const { operation, canSkipOperation, entries } = model.data.workingCopy;
+	const { operation, operationIdentity, canSkipOperation, entries } =
+		model.data.workingCopy;
 	if (
 		(operation !== "rebase" && operation !== "cherryPick") ||
 		!canSkipOperation ||
@@ -102,23 +108,14 @@ export function planSkipOperation(
 	) {
 		return null;
 	}
-	const actionLabel = operationActionLabel("skip", operation);
 	return {
-		patch: {
-			pendingOperationAction: "skip" as const,
-			operationError: null,
-		},
-		cmd: SkipOperation.make({
-			repositoryId,
-			expectedOperation: operation,
-		}).pipe(
-			Command.match({
-				onSuccess: (result) =>
-					GraphViewMessage.SucceededOperationAction({ result }),
-				onFailure: (error) =>
-					GraphViewMessage.FailedOperationAction({ actionLabel, error }),
-			}),
-		),
+		operationDialog: OperationDialogState.Skip({
+			operation,
+			operationIdentity,
+		}),
+		operationDialogRevision: model.operationDialogRevision + 1,
+		operationError: null,
+		operationNotice: null,
 	};
 }
 
@@ -134,22 +131,26 @@ export function requestAbortOperationPatch(
 	) {
 		return null;
 	}
-	const operation = model.data.workingCopy.operation;
+	const { operation, operationIdentity } = model.data.workingCopy;
 	if (!isActiveRepositoryOperation(operation)) {
 		return null;
 	}
 	return {
-		abortOperationDialog: { operation },
-		abortOperationDialogRevision: model.abortOperationDialogRevision + 1,
+		operationDialog: OperationDialogState.Abort({
+			operation,
+			operationIdentity,
+		}),
+		operationDialogRevision: model.operationDialogRevision + 1,
 		operationError: null,
+		operationNotice: null,
 	};
 }
 
-export function planConfirmedAbortOperation(
+export function planConfirmedOperationDialog(
 	model: GraphViewModel,
 	repositoryId: string,
 	operations: OperationStateValue,
-	operation: ActiveRepositoryOperation,
+	dialog: OperationDialogState,
 ) {
 	if (
 		readOperationGate(operations, repositoryId).busy ||
@@ -157,43 +158,91 @@ export function planConfirmedAbortOperation(
 	) {
 		return null;
 	}
-	const actionLabel = operationActionLabel("abort", operation);
-	return {
-		patch: {
-			pendingOperationAction: "abort" as const,
-			abortOperationDialog: null,
-			operationError: null,
+	return OperationDialogState.match(dialog, {
+		Skip: ({ operation, operationIdentity }) => {
+			const actionLabel = operationActionLabel("skip", operation);
+			return {
+				patch: {
+					pendingOperationAction: "skip" as const,
+					operationDialog: null,
+					operationError: null,
+					operationNotice: null,
+				},
+				cmd: SkipOperation.make({
+					repositoryId,
+					expectedOperation: operation,
+					expectedOperationIdentity: operationIdentity,
+				}).pipe(
+					Command.match({
+						onSuccess: (result) =>
+							GraphViewMessage.SucceededOperationAction({ result }),
+						onFailure: (error) =>
+							GraphViewMessage.FailedOperationAction({ actionLabel, error }),
+					}),
+				),
+			};
 		},
-		cmd: AbortOperation.make({
-			repositoryId,
-			expectedOperation: operation,
-		}).pipe(
-			Command.match({
-				onSuccess: (result) =>
-					GraphViewMessage.SucceededOperationAction({ result }),
-				onFailure: (error) =>
-					GraphViewMessage.FailedOperationAction({ actionLabel, error }),
-			}),
-		),
-	};
+		Abort: ({ operation, operationIdentity }) => {
+			const actionLabel = operationActionLabel("abort", operation);
+			return {
+				patch: {
+					pendingOperationAction: "abort" as const,
+					operationDialog: null,
+					operationError: null,
+					operationNotice: null,
+				},
+				cmd: AbortOperation.make({
+					repositoryId,
+					expectedOperation: operation,
+					expectedOperationIdentity: operationIdentity,
+				}).pipe(
+					Command.match({
+						onSuccess: (result) =>
+							GraphViewMessage.SucceededOperationAction({ result }),
+						onFailure: (error) =>
+							GraphViewMessage.FailedOperationAction({ actionLabel, error }),
+					}),
+				),
+			};
+		},
+	});
 }
 
 export function applyOperationActionSuccess(
 	model: GraphViewModel,
+	operations: OperationStateValue,
+	repositoryId: string,
 	result: OperationActionResult,
 ) {
-	const next = transitionRequestedReload(model);
+	const next = model.reloading
+		? { model, action: null }
+		: transitionRequestedReload(model);
+	const completedRevision = readCompletedOperationRevision(
+		operations,
+		repositoryId,
+	);
 	const stoppedWithConflicts = result.outcome.kind === "stoppedWithConflicts";
 	const completed = result.outcome.kind === "completed";
 	return {
 		model: {
 			...next.model,
 			pendingOperationAction: null,
-			abortOperationDialog: null,
+			operationDialog: null,
 			operationError: null,
+			operationNotice:
+				result.notice !== null
+					? {
+							action: "Operation completed with conflicts",
+							message: result.notice,
+						}
+					: null,
 			autoOpenConflictArmed: false,
 			openConflictViewOnReload: stoppedWithConflicts,
 			conflictViewOpen: completed ? false : next.model.conflictViewOpen,
+			lastSeenCompletedOperationRevision: Math.max(
+				next.model.lastSeenCompletedOperationRevision,
+				completedRevision,
+			),
 		},
 		action: next.action,
 	};
@@ -252,18 +301,31 @@ export function reloadOnCompletedOperation(
 
 export function applyOperationActionFailure(
 	model: GraphViewModel,
+	operations: OperationStateValue,
+	repositoryId: string,
 	actionLabel: string,
 	error: CommandError,
 ) {
-	const next = transitionRequestedReload(model);
+	const next = model.reloading
+		? { model, action: null }
+		: transitionRequestedReload(model);
+	const completedRevision = readCompletedOperationRevision(
+		operations,
+		repositoryId,
+	);
 	return {
 		model: {
 			...next.model,
 			pendingOperationAction: null,
-			abortOperationDialog: null,
+			operationDialog: null,
 			operationError: { action: actionLabel, error },
+			operationNotice: null,
 			autoOpenConflictArmed: false,
 			openConflictViewOnReload: false,
+			lastSeenCompletedOperationRevision: Math.max(
+				next.model.lastSeenCompletedOperationRevision,
+				completedRevision,
+			),
 		},
 		action: next.action,
 	};

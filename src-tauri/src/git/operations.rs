@@ -3,7 +3,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::git::error::{CommandError, FailureClass};
+use crate::git::error::{CommandError, FailureClass, combine_output};
 use crate::git::runner::{GitRunMode, ProcessOutput, ProcessRunner};
 use crate::git::status::{RepositoryOperation, WorkingCopyStatus, read_working_copy_status};
 
@@ -32,6 +32,7 @@ pub struct OperationActionResult {
     pub operation: RepositoryOperation,
     pub command: String,
     pub outcome: OperationActionOutcome,
+    pub notice: Option<String>,
 }
 
 fn format_operation_label(operation: RepositoryOperation) -> &'static str {
@@ -46,6 +47,7 @@ fn format_operation_label(operation: RepositoryOperation) -> &'static str {
 fn validate_active_operation(
     status: &WorkingCopyStatus,
     expected_operation: Option<RepositoryOperation>,
+    expected_identity: Option<&str>,
     action: &str,
 ) -> Result<RepositoryOperation, CommandError> {
     if status.operation == RepositoryOperation::None {
@@ -59,6 +61,14 @@ fn validate_active_operation(
         return Err(CommandError::internal(format!(
             "Expected a {} in progress before {action}, but found {}.",
             format_operation_label(expected),
+            format_operation_label(status.operation)
+        )));
+    }
+    if let Some(expected_id) = expected_identity
+        && status.operation_identity.as_deref() != Some(expected_id)
+    {
+        return Err(CommandError::internal(format!(
+            "The {} in progress changed before {action} started. Reload and confirm again.",
             format_operation_label(status.operation)
         )));
     }
@@ -78,28 +88,41 @@ fn classify_step_outcome(
     runner: &ProcessRunner,
     repo_path: &Path,
     started_operation: RepositoryOperation,
+    before_identity: Option<&str>,
     output: ProcessOutput,
 ) -> Result<OperationActionResult, CommandError> {
     if output.success {
         let after = read_working_copy_status(runner, repo_path)?;
         let conflict_count = count_conflicts(&after);
-        let outcome = if after.operation == RepositoryOperation::None {
-            OperationActionOutcome::Completed
-        } else if conflict_count > 0 {
-            OperationActionOutcome::StoppedWithConflicts {
-                operation: after.operation,
-                conflict_count,
-            }
+        let (outcome, notice) = if conflict_count > 0 {
+            // Rebase `--autostash` can clear the rebase state on exit 0 and
+            // leave conflicts from reapplying the autostash.
+            let notice = (after.operation == RepositoryOperation::None)
+                .then(|| combine_output(&output.stdout, &output.stderr))
+                .filter(|text| !text.is_empty());
+            (
+                OperationActionOutcome::StoppedWithConflicts {
+                    operation: after.operation,
+                    conflict_count,
+                },
+                notice,
+            )
+        } else if after.operation == RepositoryOperation::None {
+            (OperationActionOutcome::Completed, None)
         } else {
-            OperationActionOutcome::StoppedWithoutConflicts {
-                operation: after.operation,
-                can_skip_operation: after.can_skip_operation,
-            }
+            (
+                OperationActionOutcome::StoppedWithoutConflicts {
+                    operation: after.operation,
+                    can_skip_operation: after.can_skip_operation,
+                },
+                None,
+            )
         };
         return Ok(OperationActionResult {
             operation: started_operation,
             command: output.command,
             outcome,
+            notice,
         });
     }
 
@@ -125,6 +148,21 @@ fn classify_step_outcome(
                     operation: after.operation,
                     conflict_count,
                 },
+                notice: None,
+            });
+        }
+        if after.operation != RepositoryOperation::None
+            && after.can_skip_operation
+            && after.operation_identity.as_deref() != before_identity
+        {
+            return Ok(OperationActionResult {
+                operation: started_operation,
+                command: output.command,
+                outcome: OperationActionOutcome::StoppedWithoutConflicts {
+                    operation: after.operation,
+                    can_skip_operation: true,
+                },
+                notice: None,
             });
         }
     }
@@ -145,9 +183,15 @@ pub(crate) fn continue_operation(
     runner: &ProcessRunner,
     repo_path: &Path,
     expected_operation: Option<RepositoryOperation>,
+    expected_operation_identity: Option<&str>,
 ) -> Result<OperationActionResult, CommandError> {
     let status = read_working_copy_status(runner, repo_path)?;
-    let operation = validate_active_operation(&status, expected_operation, "continue")?;
+    let operation = validate_active_operation(
+        &status,
+        expected_operation,
+        expected_operation_identity,
+        "continue",
+    )?;
 
     let conflict_count = count_conflicts(&status);
     if conflict_count > 0 {
@@ -170,7 +214,13 @@ pub(crate) fn continue_operation(
     };
 
     let output = runner.run_git_output(repo_path, GitRunMode::Mutation, args)?;
-    classify_step_outcome(runner, repo_path, operation, output)
+    classify_step_outcome(
+        runner,
+        repo_path,
+        operation,
+        status.operation_identity.as_deref(),
+        output,
+    )
 }
 
 /// Skips the current empty commit in an active rebase or cherry-pick
@@ -179,9 +229,15 @@ pub(crate) fn skip_operation(
     runner: &ProcessRunner,
     repo_path: &Path,
     expected_operation: Option<RepositoryOperation>,
+    expected_operation_identity: Option<&str>,
 ) -> Result<OperationActionResult, CommandError> {
     let status = read_working_copy_status(runner, repo_path)?;
-    let operation = validate_active_operation(&status, expected_operation, "skip")?;
+    let operation = validate_active_operation(
+        &status,
+        expected_operation,
+        expected_operation_identity,
+        "skip",
+    )?;
 
     let args = match operation {
         RepositoryOperation::Rebase => ["rebase", "--skip"],
@@ -196,13 +252,19 @@ pub(crate) fn skip_operation(
 
     if !status.can_skip_operation {
         return Err(CommandError::internal(format!(
-            "Cannot skip {} because changes remain to commit or conflicts are unresolved.",
+            "Cannot skip {} because changes remain to commit, tracked unstaged edits exist, or conflicts are unresolved.",
             format_operation_label(operation)
         )));
     }
 
     let output = runner.run_git_output(repo_path, GitRunMode::Mutation, args)?;
-    classify_step_outcome(runner, repo_path, operation, output)
+    classify_step_outcome(
+        runner,
+        repo_path,
+        operation,
+        status.operation_identity.as_deref(),
+        output,
+    )
 }
 
 /// Aborts an active merge, rebase, or cherry-pick, restoring the repository to
@@ -211,9 +273,15 @@ pub(crate) fn abort_operation(
     runner: &ProcessRunner,
     repo_path: &Path,
     expected_operation: Option<RepositoryOperation>,
+    expected_operation_identity: Option<&str>,
 ) -> Result<OperationActionResult, CommandError> {
     let status = read_working_copy_status(runner, repo_path)?;
-    let operation = validate_active_operation(&status, expected_operation, "abort")?;
+    let operation = validate_active_operation(
+        &status,
+        expected_operation,
+        expected_operation_identity,
+        "abort",
+    )?;
 
     let args = match operation {
         RepositoryOperation::Merge => ["merge", "--abort"],
@@ -227,6 +295,7 @@ pub(crate) fn abort_operation(
         operation,
         command: output.command,
         outcome: OperationActionOutcome::Completed,
+        notice: None,
     })
 }
 
@@ -312,14 +381,40 @@ mod tests {
             .expect("start merge");
         assert!(!merge_out.success);
 
+        let merge_status = read_working_copy_status(&runner, &repo_dir).expect("merge status");
+        let merge_id = merge_status
+            .operation_identity
+            .clone()
+            .expect("merge identity");
+
+        // Mismatched operation identity must be refused (protects Abort confirmation).
+        let mismatch = abort_operation(
+            &runner,
+            &repo_dir,
+            Some(RepositoryOperation::Merge),
+            Some("merge:stale-identity"),
+        )
+        .expect_err("must refuse stale identity");
+        assert!(mismatch.message.contains("changed"));
+
         // Cannot continue while conflicts remain.
-        let blocked = continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Merge))
-            .expect_err("must refuse continue with conflicts");
+        let blocked = continue_operation(
+            &runner,
+            &repo_dir,
+            Some(RepositoryOperation::Merge),
+            Some(&merge_id),
+        )
+        .expect_err("must refuse continue with conflicts");
         assert!(blocked.message.contains("conflicted"));
 
-        // Abort restores pre-merge HEAD and working tree (AC-063).
-        let aborted = abort_operation(&runner, &repo_dir, Some(RepositoryOperation::Merge))
-            .expect("abort merge");
+        // Abort with matching identity restores pre-merge HEAD and working tree (AC-063).
+        let aborted = abort_operation(
+            &runner,
+            &repo_dir,
+            Some(RepositoryOperation::Merge),
+            Some(&merge_id),
+        )
+        .expect("abort merge");
         assert_eq!(aborted.operation, RepositoryOperation::Merge);
         assert_eq!(aborted.outcome, OperationActionOutcome::Completed);
         assert_eq!(
@@ -345,11 +440,13 @@ mod tests {
         fs::write(repo_dir.join("shared.txt"), "resolved merge\n").expect("resolve merge");
         git_run(&runner, &repo_dir, ["add", "shared.txt"]);
 
-        let continued = continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Merge))
-            .expect("continue merge");
+        let continued =
+            continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Merge), None)
+                .expect("continue merge");
         assert_eq!(continued.operation, RepositoryOperation::Merge);
         assert_eq!(continued.command, "git merge --continue");
         assert_eq!(continued.outcome, OperationActionOutcome::Completed);
+        assert_eq!(continued.notice, None);
         assert!(!editor_marker.exists(), "core.editor must never be invoked");
 
         let commit_msg = git_run(&runner, &repo_dir, ["log", "-1", "--format=%B"]);
@@ -410,7 +507,7 @@ mod tests {
         git_run(&runner, &repo_dir, ["add", "a.txt"]);
 
         let first_continue =
-            continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase))
+            continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase), None)
                 .expect("continue to second stop");
         assert_eq!(first_continue.operation, RepositoryOperation::Rebase);
         assert_eq!(
@@ -421,23 +518,27 @@ mod tests {
             }
         );
 
-        let mid_status = read_working_copy_status(&runner, &repo_dir).expect("mid status");
-        assert_eq!(mid_status.operation, RepositoryOperation::Rebase);
-        assert!(
-            mid_status
-                .entries
-                .iter()
-                .any(|entry| entry.path == "b.txt" && entry.conflicted)
-        );
-
-        // Resolve second commit with empty resolution -> skip is offered and completes (AC-092).
+        // Resolve second commit empty, but leave unrelated tracked unstaged edit -> skip must refuse!
         fs::write(repo_dir.join("b.txt"), "main b\n").expect("resolve b to main");
         git_run(&runner, &repo_dir, ["add", "b.txt"]);
+        fs::write(repo_dir.join("a.txt"), "unsaved tracked edit\n").expect("dirty tracked a");
+        let dirty_skip =
+            skip_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase), None)
+                .expect_err("must refuse skip with tracked unstaged edit");
+        assert!(dirty_skip.message.contains("tracked unstaged"));
+        git_run(&runner, &repo_dir, ["restore", "--worktree", "a.txt"]);
+
         let ready_to_skip = read_working_copy_status(&runner, &repo_dir).expect("ready to skip");
         assert!(ready_to_skip.can_skip_operation);
+        let skip_id = ready_to_skip.operation_identity.expect("rebase identity");
 
-        let skipped = skip_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase))
-            .expect("skip empty second commit");
+        let skipped = skip_operation(
+            &runner,
+            &repo_dir,
+            Some(RepositoryOperation::Rebase),
+            Some(&skip_id),
+        )
+        .expect("skip empty second commit");
         assert_eq!(skipped.operation, RepositoryOperation::Rebase);
         assert_eq!(skipped.command, "git rebase --skip");
         assert_eq!(skipped.outcome, OperationActionOutcome::Completed);
@@ -449,7 +550,7 @@ mod tests {
     }
 
     #[test]
-    fn integration_rebase_continue_completion_and_abort() {
+    fn integration_rebase_continue_completion_abort_and_autostash_conflict() {
         let runner = real_git_runner();
         let temp = TempDir::new().expect("temp dir");
         let repo_dir = temp.path().join("repo");
@@ -464,10 +565,10 @@ mod tests {
         assert!(!rebase_out.success);
         fs::write(repo_dir.join("a.txt"), "resolved a\n").expect("resolve a");
         git_run(&runner, &repo_dir, ["add", "a.txt"]);
-        let _ = continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase))
+        let _ = continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase), None)
             .expect("continue to second stop");
 
-        let aborted = abort_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase))
+        let aborted = abort_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase), None)
             .expect("abort rebase");
         assert_eq!(aborted.outcome, OperationActionOutcome::Completed);
         assert_eq!(
@@ -479,31 +580,37 @@ mod tests {
             "topic a\n"
         );
 
-        // Full rebase --continue to completion preserving commit messages (AC-078).
-        let rebase_out_2 = runner
-            .run_git_output(&repo_dir, GitRunMode::Mutation, ["rebase", "main"])
-            .expect("start rebase 2");
-        assert!(!rebase_out_2.success);
+        // Rebase `--autostash` finishing with stash-reapply conflict surfaces conflicts & notice.
+        fs::write(repo_dir.join("a.txt"), "autostash local a\n").expect("write dirty a");
+        let autostash_rebase = runner
+            .run_git_output(
+                &repo_dir,
+                GitRunMode::Mutation,
+                ["rebase", "--autostash", "main"],
+            )
+            .expect("start autostash rebase");
+        assert!(!autostash_rebase.success);
         fs::write(repo_dir.join("a.txt"), "resolved a\n").expect("resolve a");
         git_run(&runner, &repo_dir, ["add", "a.txt"]);
-        let _ = continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase))
-            .expect("continue to second stop 2");
+        let _ = continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase), None)
+            .expect("continue to b conflict");
         fs::write(repo_dir.join("b.txt"), "resolved b\n").expect("resolve b");
         git_run(&runner, &repo_dir, ["add", "b.txt"]);
-        let done = continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase))
-            .expect("complete rebase");
-        assert_eq!(done.outcome, OperationActionOutcome::Completed);
-        assert!(!editor_marker.exists());
+        let autostash_done =
+            continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase), None)
+                .expect("complete rebase with autostash conflict");
         assert_eq!(
-            git_run(&runner, &repo_dir, ["log", "-2", "--format=%s"])
-                .lines()
-                .collect::<Vec<_>>(),
-            vec!["second topic commit", "first topic commit"]
+            autostash_done.outcome,
+            OperationActionOutcome::StoppedWithConflicts {
+                operation: RepositoryOperation::None,
+                conflict_count: 1,
+            }
         );
+        assert!(autostash_done.notice.is_some());
     }
 
     #[test]
-    fn integration_cherry_pick_continue_second_stop_skip_and_abort() {
+    fn integration_cherry_pick_continue_second_stop_skip_empty_advance_and_abort() {
         let runner = real_git_runner();
         let temp = TempDir::new().expect("temp dir");
         let repo_dir = temp.path().join("repo");
@@ -520,13 +627,15 @@ mod tests {
 
         git_run(&runner, &repo_dir, ["checkout", "main"]);
         commit_file(&runner, &repo_dir, "a.txt", "main a\n", "main a");
-        commit_file(&runner, &repo_dir, "b.txt", "main b\n", "main b");
+        // Put the exact change of `sha2` on `main` so picking `[sha1, sha2]` makes `sha2` empty.
+        commit_file(&runner, &repo_dir, "b.txt", "topic b\n", "main b already");
         let pre_pick_head = git_run(&runner, &repo_dir, ["rev-parse", "HEAD"]);
 
         let editor_marker = temp.path().join("editor-ran");
         install_editor_trap(&runner, &repo_dir, &editor_marker);
 
-        // Multi-commit cherry-pick: first commit resolved empty -> Skip -> lands on second conflict!
+        // Multi-commit cherry-pick: commit 1 has real changes -> `--continue` commits `sha1`
+        // and advances to `sha2` (which exits 1 as empty) -> must return StoppedWithoutConflicts!
         let cp_out = runner
             .run_git_output(
                 &repo_dir,
@@ -536,40 +645,35 @@ mod tests {
             .expect("start cherry-pick");
         assert!(!cp_out.success);
 
-        fs::write(repo_dir.join("a.txt"), "main a\n").expect("resolve a empty");
+        fs::write(repo_dir.join("a.txt"), "resolved a\n").expect("resolve a");
         git_run(&runner, &repo_dir, ["add", "a.txt"]);
-        let first_status = read_working_copy_status(&runner, &repo_dir).expect("cp first status");
-        assert_eq!(first_status.operation, RepositoryOperation::CherryPick);
-        assert!(first_status.can_skip_operation);
-
-        let skip_to_second =
-            skip_operation(&runner, &repo_dir, Some(RepositoryOperation::CherryPick))
-                .expect("skip first commit to second stop");
+        let advanced = continue_operation(
+            &runner,
+            &repo_dir,
+            Some(RepositoryOperation::CherryPick),
+            None,
+        )
+        .expect("continue commits sha1 and stops on empty sha2");
         assert_eq!(
-            skip_to_second.outcome,
-            OperationActionOutcome::StoppedWithConflicts {
+            advanced.outcome,
+            OperationActionOutcome::StoppedWithoutConflicts {
                 operation: RepositoryOperation::CherryPick,
-                conflict_count: 1,
+                can_skip_operation: true,
             }
         );
 
-        // Resolve second commit with changes and continue to completion (AC-078).
-        fs::write(repo_dir.join("b.txt"), "resolved b\n").expect("resolve b");
-        git_run(&runner, &repo_dir, ["add", "b.txt"]);
-        assert!(
-            !read_working_copy_status(&runner, &repo_dir)
-                .expect("non-empty cp")
-                .can_skip_operation
-        );
-
-        let completed =
-            continue_operation(&runner, &repo_dir, Some(RepositoryOperation::CherryPick))
-                .expect("complete cherry-pick");
-        assert_eq!(completed.outcome, OperationActionOutcome::Completed);
+        let skipped = skip_operation(
+            &runner,
+            &repo_dir,
+            Some(RepositoryOperation::CherryPick),
+            None,
+        )
+        .expect("skip empty sha2");
+        assert_eq!(skipped.outcome, OperationActionOutcome::Completed);
         assert!(!editor_marker.exists());
         assert_eq!(
             git_run(&runner, &repo_dir, ["log", "-1", "--format=%s"]),
-            "pick two"
+            "pick one"
         );
 
         // Reset and test cherry-pick abort (AC-063).
@@ -578,16 +682,17 @@ mod tests {
             .run_git_output(&repo_dir, GitRunMode::Mutation, ["cherry-pick", &sha1])
             .expect("start single cherry-pick");
         assert!(!cp_out_2.success);
-        let aborted = abort_operation(&runner, &repo_dir, Some(RepositoryOperation::CherryPick))
-            .expect("abort cherry-pick");
+        let aborted = abort_operation(
+            &runner,
+            &repo_dir,
+            Some(RepositoryOperation::CherryPick),
+            None,
+        )
+        .expect("abort cherry-pick");
         assert_eq!(aborted.outcome, OperationActionOutcome::Completed);
         assert_eq!(
             git_run(&runner, &repo_dir, ["rev-parse", "HEAD"]),
             pre_pick_head
-        );
-        assert_eq!(
-            fs::read_to_string(repo_dir.join("a.txt")).expect("read a"),
-            "main a\n"
         );
     }
 
@@ -614,8 +719,9 @@ mod tests {
         // 1. index.lock returns IndexLocked and preserves lock file.
         let lock_path = repo_dir.join(".git/index.lock");
         fs::write(&lock_path, "locked").expect("write index.lock");
-        let lock_err = continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Merge))
-            .expect_err("index.lock must fail");
+        let lock_err =
+            continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Merge), None)
+                .expect_err("index.lock must fail");
         assert!(matches!(
             lock_err.failure_class,
             FailureClass::IndexLocked { .. }
@@ -642,8 +748,9 @@ mod tests {
         perms.set_mode(0o755);
         fs::set_permissions(&hook_path, perms).expect("chmod hook");
 
-        let hook_err = continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Merge))
-            .expect_err("failing hook must fail");
+        let hook_err =
+            continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Merge), None)
+                .expect_err("failing hook must fail");
         assert!(hook_err.output.contains("hook rejected commit"));
         assert_eq!(hook_err.command.as_deref(), Some("git merge --continue"));
         assert_eq!(

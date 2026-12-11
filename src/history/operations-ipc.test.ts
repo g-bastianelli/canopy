@@ -22,6 +22,7 @@ describe("OperationsIpc", () => {
 										operation: "rebase",
 										conflictCount: 2,
 									},
+									notice: null,
 								} satisfies OperationActionResult;
 							}
 							case "skip_operation": {
@@ -33,6 +34,7 @@ describe("OperationsIpc", () => {
 										operation: "cherryPick",
 										canSkipOperation: false,
 									},
+									notice: null,
 								} satisfies OperationActionResult;
 							}
 							case "abort_operation": {
@@ -40,6 +42,7 @@ describe("OperationsIpc", () => {
 									operation: "merge",
 									command: "git merge --abort",
 									outcome: { kind: "completed" },
+									notice: "Autostash conflicts remain",
 								} satisfies OperationActionResult;
 							}
 							default: {
@@ -49,8 +52,16 @@ describe("OperationsIpc", () => {
 					},
 				});
 
-				const continued = yield* service.continueOperation("repo-1", "rebase");
-				const skipped = yield* service.skipOperation("repo-1", "cherryPick");
+				const continued = yield* service.continueOperation(
+					"repo-1",
+					"rebase",
+					"rebase-merge:1:2:abc",
+				);
+				const skipped = yield* service.skipOperation(
+					"repo-1",
+					"cherryPick",
+					"cherry-pick:def",
+				);
 				const aborted = yield* service.abortOperation("repo-1", "merge");
 
 				expect(continued.outcome).toEqual({
@@ -64,21 +75,31 @@ describe("OperationsIpc", () => {
 					canSkipOperation: false,
 				});
 				expect(aborted.outcome).toEqual({ kind: "completed" });
+				expect(aborted.notice).toBe("Autostash conflicts remain");
 				expect(calls).toEqual([
 					{
 						command: "continue_operation",
-						args: { repositoryId: "repo-1", expectedOperation: "rebase" },
+						args: {
+							repositoryId: "repo-1",
+							expectedOperation: "rebase",
+							expectedOperationIdentity: "rebase-merge:1:2:abc",
+						},
 					},
 					{
 						command: "skip_operation",
 						args: {
 							repositoryId: "repo-1",
 							expectedOperation: "cherryPick",
+							expectedOperationIdentity: "cherry-pick:def",
 						},
 					},
 					{
 						command: "abort_operation",
-						args: { repositoryId: "repo-1", expectedOperation: "merge" },
+						args: {
+							repositoryId: "repo-1",
+							expectedOperation: "merge",
+							expectedOperationIdentity: null,
+						},
 					},
 				]);
 			}),

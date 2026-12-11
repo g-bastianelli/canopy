@@ -21,6 +21,8 @@ import {
 	AbortOperationDialogEvents,
 	ContinueOperation,
 	SkipOperation,
+	SkipOperationDialog,
+	SkipOperationDialogEvents,
 } from "../history";
 import type {
 	CommandError,
@@ -2767,6 +2769,7 @@ describe("GraphView HtmlScene", () => {
 					],
 					changedFileCount: 3,
 					operation: "none",
+					operationIdentity: null,
 					canSkipOperation: false,
 				};
 
@@ -2892,6 +2895,7 @@ describe("GraphView HtmlScene", () => {
 					],
 					changedFileCount: 1,
 					operation: "none",
+					operationIdentity: null,
 					canSkipOperation: false,
 				};
 				const stagedAfterAdd: WorkingCopyStatus = {
@@ -2900,6 +2904,7 @@ describe("GraphView HtmlScene", () => {
 					],
 					changedFileCount: 1,
 					operation: "none",
+					operationIdentity: null,
 					canSkipOperation: false,
 				};
 
@@ -3023,6 +3028,7 @@ describe("GraphView HtmlScene", () => {
 					],
 					changedFileCount: 1,
 					operation: "none",
+					operationIdentity: null,
 					canSkipOperation: false,
 				};
 
@@ -3177,6 +3183,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [entryA, entryB],
 								changedFileCount: 2,
 								operation: "none",
+								operationIdentity: null,
 								canSkipOperation: false,
 							},
 							workingCopyError: null,
@@ -3219,6 +3226,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [entryB],
 								changedFileCount: 1,
 								operation: "none",
+								operationIdentity: null,
 								canSkipOperation: false,
 							},
 							workingCopyError: null,
@@ -3252,6 +3260,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [entryA, entryB],
 								changedFileCount: 2,
 								operation: "none",
+								operationIdentity: null,
 								canSkipOperation: false,
 							},
 							workingCopyError: null,
@@ -3305,6 +3314,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [entryA],
 								changedFileCount: 1,
 								operation: "none",
+								operationIdentity: null,
 								canSkipOperation: false,
 							},
 							workingCopyError: null,
@@ -3386,6 +3396,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [entryA],
 								changedFileCount: 1,
 								operation: "none",
+								operationIdentity: null,
 								canSkipOperation: false,
 							},
 							workingCopyError: null,
@@ -3466,6 +3477,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [entryA],
 								changedFileCount: 1,
 								operation: "none",
+								operationIdentity: null,
 								canSkipOperation: false,
 							},
 							workingCopyError: null,
@@ -3581,6 +3593,7 @@ describe("GraphView HtmlScene", () => {
 					],
 					changedFileCount: 1,
 					operation: "none",
+					operationIdentity: null,
 					canSkipOperation: false,
 				};
 				const newStash: StashEntry = {
@@ -4159,6 +4172,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [conflictA, conflictB],
 								changedFileCount: 2,
 								operation: "none",
+								operationIdentity: null,
 								canSkipOperation: false,
 							},
 							workingCopyError: null,
@@ -4243,6 +4257,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [conflictA, conflictB],
 								changedFileCount: 2,
 								operation: "rebase",
+								operationIdentity: null,
 								canSkipOperation: false,
 							},
 							workingCopyError: null,
@@ -4295,6 +4310,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [conflictA],
 								changedFileCount: 1,
 								operation: "rebase",
+								operationIdentity: null,
 								canSkipOperation: false,
 							},
 							workingCopyError: null,
@@ -4388,6 +4404,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [conflictA, conflictB],
 								changedFileCount: 2,
 								operation: "merge",
+								operationIdentity: null,
 								canSkipOperation: false,
 							},
 							workingCopyError: null,
@@ -6089,6 +6106,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [conflictA],
 								changedFileCount: 1,
 								operation: "rebase",
+								operationIdentity: null,
 								canSkipOperation: false,
 							},
 							workingCopyError: null,
@@ -6132,6 +6150,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [resolvedA],
 								changedFileCount: 1,
 								operation: "rebase",
+								operationIdentity: null,
 								canSkipOperation: false,
 							},
 							workingCopyError: null,
@@ -6152,6 +6171,7 @@ describe("GraphView HtmlScene", () => {
 							operation: "rebase",
 							conflictCount: 1,
 						},
+						notice: null,
 					})
 					.expectExact(
 						ReloadGraphPages.make({
@@ -6169,6 +6189,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [conflictB],
 								changedFileCount: 1,
 								operation: "rebase",
+								operationIdentity: null,
 								canSkipOperation: false,
 							},
 							workingCopyError: null,
@@ -6215,6 +6236,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [resolvedB],
 								changedFileCount: 1,
 								operation: "rebase",
+								operationIdentity: null,
 								canSkipOperation: false,
 							},
 							workingCopyError: null,
@@ -6230,6 +6252,7 @@ describe("GraphView HtmlScene", () => {
 						operation: "rebase",
 						command: "git rebase --continue",
 						outcome: { kind: "completed" },
+						notice: null,
 					})
 					.expectExact(
 						ReloadGraphPages.make({
@@ -6282,6 +6305,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [],
 								changedFileCount: 0,
 								operation: "cherryPick",
+								operationIdentity: "cherry-pick:1",
 								canSkipOperation: true,
 							},
 							workingCopyError: null,
@@ -6309,7 +6333,7 @@ describe("GraphView HtmlScene", () => {
 					.toBeDisabled()
 					.shared(OperationStateKey, { runningByRepository: {} });
 
-				// AC-092 & AC-093: Skip runs once; failure surfaces error and never retries.
+				// AC-092 & AC-093: Skip asks for confirmation with operationIdentity, runs once, and surfaces error without retry.
 				const skipError: CommandError = {
 					message: "Another git process is running",
 					output: "fatal: Unable to create index.lock",
@@ -6320,8 +6344,34 @@ describe("GraphView HtmlScene", () => {
 						lockPath: "/repo/.git/index.lock",
 					},
 				};
+				scene.click(HtmlLocator.role("button", { name: "Skip" }));
+				expect(JSON.stringify(scene.view)).toContain(
+					'"key":"operation-dialog-1"',
+				);
 				scene
-					.click(HtmlLocator.role("button", { name: "Skip" }))
+					.childEmit(
+						SkipOperationDialog,
+						"operation-dialog-1",
+						SkipOperationDialogEvents.Closed(),
+					)
+					.expectNone();
+				expect(JSON.stringify(scene.view)).not.toContain(
+					'"key":"operation-dialog-1"',
+				);
+
+				scene.click(HtmlLocator.role("button", { name: "Skip" }));
+				expect(JSON.stringify(scene.view)).toContain(
+					'"key":"operation-dialog-2"',
+				);
+				scene
+					.childEmit(
+						SkipOperationDialog,
+						"operation-dialog-2",
+						SkipOperationDialogEvents.Confirmed({
+							operation: "cherryPick",
+							operationIdentity: "cherry-pick:1",
+						}),
+					)
 					.expectExact(SkipOperation)
 					.fail(SkipOperation, skipError)
 					.expectExact(
@@ -6340,6 +6390,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [],
 								changedFileCount: 0,
 								operation: "cherryPick",
+								operationIdentity: "cherry-pick:1",
 								canSkipOperation: true,
 							},
 							workingCopyError: null,
@@ -6357,37 +6408,41 @@ describe("GraphView HtmlScene", () => {
 					.expect(Locator.text("Skip cherry-pick failed"))
 					.toBeAbsent();
 
-				// AC-063: Abort opens confirmation modal warning about lost conflict resolutions, then confirms.
+				// AC-063: Abort opens confirmation modal warning about lost conflict resolutions, then confirms with identity.
 				scene.click(HtmlLocator.role("button", { name: "Abort" }));
 				expect(JSON.stringify(scene.view)).toContain(
-					'"key":"abort-operation-dialog-1"',
+					'"key":"operation-dialog-3"',
 				);
 				scene
 					.childEmit(
 						AbortOperationDialog,
-						"abort-operation-dialog-1",
+						"operation-dialog-3",
 						AbortOperationDialogEvents.Closed(),
 					)
 					.expectNone();
 				expect(JSON.stringify(scene.view)).not.toContain(
-					'"key":"abort-operation-dialog-1"',
+					'"key":"operation-dialog-3"',
 				);
 
 				scene.click(HtmlLocator.role("button", { name: "Abort" }));
 				expect(JSON.stringify(scene.view)).toContain(
-					'"key":"abort-operation-dialog-2"',
+					'"key":"operation-dialog-4"',
 				);
 				scene
 					.childEmit(
 						AbortOperationDialog,
-						"abort-operation-dialog-2",
-						AbortOperationDialogEvents.Confirmed({ operation: "cherryPick" }),
+						"operation-dialog-4",
+						AbortOperationDialogEvents.Confirmed({
+							operation: "cherryPick",
+							operationIdentity: "cherry-pick:1",
+						}),
 					)
 					.expectExact(AbortOperation)
 					.resolve(AbortOperation, {
 						operation: "cherryPick",
 						command: "git cherry-pick --abort",
 						outcome: { kind: "completed" },
+						notice: null,
 					})
 					.expectExact(
 						ReloadGraphPages.make({
@@ -6474,6 +6529,7 @@ describe("GraphView HtmlScene", () => {
 								entries: [conflict],
 								changedFileCount: 1,
 								operation: "rebase",
+								operationIdentity: null,
 								canSkipOperation: false,
 							},
 							workingCopyError: null,
@@ -6489,6 +6545,310 @@ describe("GraphView HtmlScene", () => {
 
 				expect(JSON.stringify(scene.view)).toContain(
 					`"key":"repo-pull-conflict:conflict:${conflictKey}"`,
+				);
+			}),
+	);
+
+	it.effect(
+		"closes stale Abort dialog when operationIdentity changes and avoids duplicate reload when OperationStateKey completes before action result",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(3);
+				const autostashConflict = makeTestWorkingCopyEntry(
+					"src/stash.ts",
+					"unstaged",
+					"conflicted",
+				);
+				const autostashKey = workingCopyEntryKey(autostashConflict);
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-op-race",
+					repositoryName: "canopy",
+				});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-op-race",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits),
+							workingCopy: {
+								entries: [],
+								changedFileCount: 0,
+								operation: "rebase",
+								operationIdentity: "rebase-merge:1:2:step-1",
+								canSkipOperation: false,
+							},
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300);
+
+				// Open Abort dialog, then reload arrives with a different operationIdentity -> dialog closes.
+				scene.click(HtmlLocator.role("button", { name: "Abort" }));
+				expect(JSON.stringify(scene.view)).toContain(
+					'"key":"operation-dialog-1"',
+				);
+				scene
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-op-race",
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-op-race",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							workingCopy: {
+								entries: [],
+								changedFileCount: 0,
+								operation: "rebase",
+								operationIdentity: "rebase-merge:2:2:step-2",
+								canSkipOperation: false,
+							},
+							workingCopyError: null,
+							generation: 2,
+						}),
+					);
+				expect(JSON.stringify(scene.view)).not.toContain(
+					'"key":"operation-dialog-1"',
+				);
+
+				// Continue completes via OperationStateKey FIRST -> single ReloadGraphPages, then autostash conflict notice renders.
+				scene
+					.click(HtmlLocator.role("button", { name: "Continue" }))
+					.expectExact(ContinueOperation)
+					.keepPending(ContinueOperation)
+					.shared(OperationStateKey, {
+						runningByRepository: {},
+						completedRevisionByRepository: { "repo-op-race": 1 },
+					})
+					.expectExact(
+						ContinueOperation,
+						ReloadGraphPages.make({
+							repositoryId: "repo-op-race",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.keepPending(ReloadGraphPages)
+					.resolve(ContinueOperation, {
+						operation: "rebase",
+						command: "git rebase --continue",
+						outcome: {
+							kind: "stoppedWithConflicts",
+							operation: "none",
+							conflictCount: 1,
+						},
+						notice:
+							"Applying autostash resulted in conflicts. Resolve conflicts before continuing.",
+					})
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-op-race",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							workingCopy: {
+								entries: [autostashConflict],
+								changedFileCount: 1,
+								operation: "none",
+								operationIdentity: null,
+								canSkipOperation: false,
+							},
+							workingCopyError: null,
+							generation: 3,
+						}),
+					)
+					.expectNone()
+					.expect(Locator.text("Operation completed with conflicts"))
+					.toExist()
+					.expect(
+						Locator.text(
+							"Applying autostash resulted in conflicts. Resolve conflicts before continuing.",
+						),
+					)
+					.toExist()
+					.click(HtmlLocator.role("button", { name: "Dismiss" }))
+					.expect(Locator.text("Operation completed with conflicts"))
+					.toBeAbsent();
+
+				expect(JSON.stringify(scene.view)).toContain(
+					`"key":"repo-op-race:conflict:${autostashKey}"`,
+				);
+			}),
+	);
+
+	it.effect(
+		"auto-opens conflict view on watcher reload for new external operation conflicts without reopening after closing",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(3);
+				const conflictA = makeTestWorkingCopyEntry(
+					"src/ext-a.ts",
+					"unstaged",
+					"conflicted",
+				);
+				const conflictB = makeTestWorkingCopyEntry(
+					"src/ext-b.ts",
+					"unstaged",
+					"conflicted",
+				);
+				const keyA = workingCopyEntryKey(conflictA);
+				const keyB = workingCopyEntryKey(conflictB);
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-ext-watcher",
+					repositoryName: "canopy",
+				});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-ext-watcher",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits),
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-ext-watcher",
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-ext-watcher",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							workingCopy: {
+								entries: [conflictA],
+								changedFileCount: 1,
+								operation: "rebase",
+								operationIdentity: "rebase-merge:1:3:ext-1",
+								canSkipOperation: false,
+							},
+							workingCopyError: null,
+							generation: 2,
+						}),
+					);
+				expect(JSON.stringify(scene.view)).toContain(
+					`"key":"repo-ext-watcher:conflict:${keyA}"`,
+				);
+
+				// User closes ConflictView -> subsequent reload of same operation keeps it closed.
+				scene
+					.childEmit(
+						ConflictView,
+						`repo-ext-watcher:conflict:${keyA}`,
+						ConflictViewEvents.RequestedClose(),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-ext-watcher",
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-ext-watcher",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							workingCopy: {
+								entries: [conflictA],
+								changedFileCount: 1,
+								operation: "rebase",
+								operationIdentity: "rebase-merge:1:3:ext-1",
+								canSkipOperation: false,
+							},
+							workingCopyError: null,
+							generation: 3,
+						}),
+					);
+				expect(JSON.stringify(scene.view)).not.toContain(
+					"repo-ext-watcher:conflict:",
+				);
+
+				// External CLI advances to next conflicted step -> new operationIdentity opens ConflictView again.
+				scene
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-ext-watcher",
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-ext-watcher",
+							pageCount: 1,
+							generation: 4,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							workingCopy: {
+								entries: [conflictB],
+								changedFileCount: 1,
+								operation: "rebase",
+								operationIdentity: "rebase-merge:2:3:ext-2",
+								canSkipOperation: false,
+							},
+							workingCopyError: null,
+							generation: 4,
+						}),
+					);
+				expect(JSON.stringify(scene.view)).toContain(
+					`"key":"repo-ext-watcher:conflict:${keyB}"`,
 				);
 			}),
 	);

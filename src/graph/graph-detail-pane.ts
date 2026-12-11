@@ -13,7 +13,7 @@ import type {
 	WorkingCopyEntry,
 	WorkingCopyStatus,
 } from "../ipc/bindings";
-import type { OperationError } from "./graph-operation-state";
+import type { OperationError, OperationNotice } from "./graph-operation-state";
 import {
 	StashDetailPanel,
 	WORKING_COPY_ROW_ID,
@@ -54,6 +54,43 @@ export function renderOperationErrorBanner(
 		error: operationError.error,
 		onDismiss: GraphViewMessage.DismissedOperationError(),
 	});
+}
+
+export function renderOperationNoticeBanner(
+	h: Html.H<GraphViewMessage>,
+	operationNotice: OperationNotice | null,
+) {
+	if (operationNotice === null) {
+		return View.text("");
+	}
+	return h.div
+		.class("operation-banner")
+		.attrs({ role: "status", "aria-live": "polite" })
+		.children(
+			h.div
+				.class("operation-banner-body")
+				.children(
+					h.div
+						.class("operation-banner-copy")
+						.children(
+							h.strong
+								.class("operation-banner-title")
+								.children(operationNotice.action),
+							h.span
+								.class("operation-banner-detail")
+								.children(operationNotice.message),
+						),
+				),
+			h.div
+				.class("operation-banner-actions")
+				.children(
+					h.button
+						.attr("type", "button")
+						.class("shell-button", "shell-button-ghost")
+						.on("click", GraphViewMessage.DismissedOperationNotice())
+						.children("Dismiss"),
+				),
+		);
 }
 
 export function renderActiveOperationOrConflictsBanner(

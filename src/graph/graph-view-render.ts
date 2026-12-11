@@ -18,6 +18,7 @@ import {
 	renderGraphConflictWorkspace,
 	renderGraphDetailPane,
 	renderOperationErrorBanner,
+	renderOperationNoticeBanner,
 	renderWorkingCopyErrorBanner,
 } from "./graph-detail-pane";
 import { renderGraphErrorBanners, renderGraphOverlays } from "./graph-overlays";
@@ -78,6 +79,7 @@ function hasAnyGraphErrorBanner(model: GraphViewModel): boolean {
 		model.reloadError !== null ||
 		model.workingCopyError !== null ||
 		model.operationError !== null ||
+		model.operationNotice !== null ||
 		model.branchError !== null ||
 		model.stashError !== null ||
 		model.pullRequestError !== null
@@ -141,6 +143,10 @@ export function renderGraphView(
 		h,
 		model.operationError,
 	);
+	const operationNoticeBanner = renderOperationNoticeBanner(
+		h,
+		model.operationNotice,
+	);
 	const gate = readOperationGate(operations, repositoryId);
 	const conflictedEntries = findConflictedEntries(data.workingCopy.entries);
 	const activeOperationBanner = renderActiveOperationOrConflictsBanner(
@@ -159,6 +165,7 @@ export function renderGraphView(
 				reloadErrorBanner,
 				workingCopyErrorBanner,
 				operationErrorBanner,
+				operationNoticeBanner,
 				activeOperationBanner,
 				renderGraphConflictWorkspace(h, repositoryId, model, conflictedEntries),
 				...renderGraphOverlays(h, repositoryId, model, gate),
@@ -184,6 +191,7 @@ export function renderGraphView(
 						reloadErrorBanner,
 						workingCopyErrorBanner,
 						operationErrorBanner,
+						operationNoticeBanner,
 						...renderGraphErrorBanners(h, model),
 						activeOperationBanner,
 						emptyState,
@@ -225,6 +233,7 @@ export function renderGraphView(
 				reloadErrorBanner,
 				workingCopyErrorBanner,
 				operationErrorBanner,
+				operationNoticeBanner,
 				...renderGraphErrorBanners(h, model),
 				activeOperationBanner,
 				h.div

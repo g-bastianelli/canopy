@@ -44,6 +44,8 @@ function resolveWorkingCopyEntrySelection(
 		: null;
 }
 
+import { retainOperationDialog } from "./graph-operation-state";
+
 export function applySnapshotLoaded(
 	model: GraphViewModel,
 	snapshot: GraphSnapshot,
@@ -90,8 +92,7 @@ export function applySnapshotLoaded(
 		conflictViewOpen: conflictSync.conflictViewOpen,
 		conflictDraftsByKey: conflictSync.conflictDraftsByKey,
 		openConflictViewOnReload: false,
-		abortOperationDialog:
-			workingCopy.operation === "none" ? null : model.abortOperationDialog,
+		operationDialog: retainOperationDialog(model.operationDialog, workingCopy),
 		workingCopyDialogOpen:
 			selectedRowId === WORKING_COPY_ROW_ID
 				? model.workingCopyDialogOpen
@@ -177,6 +178,7 @@ export function applyReloadedGraph(
 			model.selectedWorkingCopyEntryKey,
 			effectiveWorkingCopy,
 		),
+		model.data?.workingCopy ?? null,
 	);
 
 	return {
@@ -198,10 +200,10 @@ export function applyReloadedGraph(
 		conflictViewOpen: conflictSync.conflictViewOpen,
 		conflictDraftsByKey: conflictSync.conflictDraftsByKey,
 		openConflictViewOnReload: false,
-		abortOperationDialog:
-			effectiveWorkingCopy.operation === "none"
-				? null
-				: model.abortOperationDialog,
+		operationDialog: retainOperationDialog(
+			model.operationDialog,
+			effectiveWorkingCopy,
+		),
 		workingCopyDialogOpen:
 			nextSelectedRowId === WORKING_COPY_ROW_ID
 				? model.workingCopyDialogOpen
