@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -5,7 +6,9 @@ use ts_rs::TS;
 
 use crate::git::error::{CommandError, FailureClass, combine_output};
 use crate::git::runner::{GitRunMode, ProcessOutput, ProcessRunner};
-use crate::git::status::{RepositoryOperation, WorkingCopyStatus, read_working_copy_status};
+use crate::git::status::{
+    RepositoryOperation, WorkingCopyStatus, read_working_copy_status, resolve_git_dir,
+};
 
 /// Outcome of continuing, skipping, or aborting a multi-step git operation
 /// (AC-078, AC-079, AC-092, AC-063).
@@ -84,11 +87,159 @@ fn count_conflicts(status: &WorkingCopyStatus) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
+const EMPTY_TREE_OID: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+#[derive(Debug, Clone, Default)]
+struct PreContinueStashState {
+    autostash_oid: Option<String>,
+    before_stash_oid: Option<String>,
+}
+
+fn read_rev_parse_oid_opt(runner: &ProcessRunner, repo_path: &Path, rev: &str) -> Option<String> {
+    let output = runner
+        .run_git_output(
+            repo_path,
+            GitRunMode::Read,
+            ["rev-parse", "--verify", "--quiet", rev],
+        )
+        .ok()?;
+    if !output.success {
+        return None;
+    }
+    let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+fn read_autostash_oid(git_dir: &Path) -> Option<String> {
+    for rel in ["rebase-merge/autostash", "rebase-apply/autostash"] {
+        if let Ok(bytes) = fs::read(git_dir.join(rel)) {
+            let trimmed = String::from_utf8_lossy(&bytes).trim().to_owned();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    None
+}
+
+fn capture_pre_continue_stash_state(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    operation: RepositoryOperation,
+) -> PreContinueStashState {
+    if operation != RepositoryOperation::Rebase {
+        return PreContinueStashState::default();
+    }
+    let autostash_oid = resolve_git_dir(runner, repo_path)
+        .ok()
+        .and_then(|git_dir| read_autostash_oid(&git_dir));
+    let before_stash_oid = autostash_oid
+        .as_ref()
+        .and_then(|_| read_rev_parse_oid_opt(runner, repo_path, "refs/stash"));
+    PreContinueStashState {
+        autostash_oid,
+        before_stash_oid,
+    }
+}
+
+fn autostash_left_unapplied_notice(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    stash_state: &PreContinueStashState,
+    output: &ProcessOutput,
+) -> Option<String> {
+    let autostash_oid = stash_state.autostash_oid.as_deref()?;
+    let after_stash_oid = read_rev_parse_oid_opt(runner, repo_path, "refs/stash")?;
+    let stash_retained = after_stash_oid == autostash_oid
+        || stash_state.before_stash_oid.as_deref() != Some(after_stash_oid.as_str());
+    if !stash_retained {
+        return None;
+    }
+    let combined = combine_output(&output.stdout, &output.stderr);
+    Some(if combined.is_empty() {
+        "Applying autostash did not succeed; your changes were saved in the stash list.".to_owned()
+    } else {
+        combined
+    })
+}
+
+fn read_stopped_commit_oid(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    git_dir: &Path,
+    operation: RepositoryOperation,
+) -> Option<String> {
+    match operation {
+        RepositoryOperation::CherryPick => {
+            read_rev_parse_oid_opt(runner, repo_path, "CHERRY_PICK_HEAD")
+        }
+        RepositoryOperation::Rebase => {
+            for rel in ["rebase-merge/stopped-sha", "rebase-apply/original-commit"] {
+                if let Ok(bytes) = fs::read(git_dir.join(rel)) {
+                    let trimmed = String::from_utf8_lossy(&bytes).trim().to_owned();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed);
+                    }
+                }
+            }
+            read_rev_parse_oid_opt(runner, repo_path, "CHERRY_PICK_HEAD")
+                .or_else(|| read_rev_parse_oid_opt(runner, repo_path, "REBASE_HEAD"))
+        }
+        RepositoryOperation::None | RepositoryOperation::Merge => None,
+    }
+}
+
+/// Checks whether the stopped commit would leave `HEAD^{tree}` completely
+/// unchanged when replayed onto `HEAD`, avoiding false empty-commit stops when
+/// `rebase --apply` fails on a non-empty patch (e.g. an untracked collision).
+fn is_stopped_commit_empty_against_head(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    operation: RepositoryOperation,
+) -> bool {
+    let Ok(git_dir) = resolve_git_dir(runner, repo_path) else {
+        return false;
+    };
+    let Some(commit_oid) = read_stopped_commit_oid(runner, repo_path, &git_dir, operation) else {
+        return false;
+    };
+    let Some(head_tree) = read_rev_parse_oid_opt(runner, repo_path, "HEAD^{tree}") else {
+        return false;
+    };
+    let parent_rev = format!("{commit_oid}^");
+    let base_rev = read_rev_parse_oid_opt(runner, repo_path, &parent_rev)
+        .unwrap_or_else(|| EMPTY_TREE_OID.to_owned());
+    let Ok(merge_out) = runner.run_git_output(
+        repo_path,
+        GitRunMode::Read,
+        [
+            "merge-tree",
+            "--write-tree",
+            &format!("--merge-base={base_rev}"),
+            "HEAD",
+            &commit_oid,
+        ],
+    ) else {
+        return false;
+    };
+    if !merge_out.success {
+        return false;
+    }
+    let result_tree = String::from_utf8_lossy(&merge_out.stdout)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    !result_tree.is_empty() && result_tree == head_tree
+}
+
 fn classify_step_outcome(
     runner: &ProcessRunner,
     repo_path: &Path,
     started_operation: RepositoryOperation,
     before_identity: Option<&str>,
+    stash_state: &PreContinueStashState,
     output: ProcessOutput,
 ) -> Result<OperationActionResult, CommandError> {
     if output.success {
@@ -108,7 +259,8 @@ fn classify_step_outcome(
                 notice,
             )
         } else if after.operation == RepositoryOperation::None {
-            (OperationActionOutcome::Completed, None)
+            let notice = autostash_left_unapplied_notice(runner, repo_path, stash_state, &output);
+            (OperationActionOutcome::Completed, notice)
         } else {
             (
                 OperationActionOutcome::StoppedWithoutConflicts {
@@ -154,6 +306,7 @@ fn classify_step_outcome(
         if after.operation != RepositoryOperation::None
             && after.can_skip_operation
             && after.operation_identity.as_deref() != before_identity
+            && is_stopped_commit_empty_against_head(runner, repo_path, after.operation)
         {
             return Ok(OperationActionResult {
                 operation: started_operation,
@@ -213,12 +366,14 @@ pub(crate) fn continue_operation(
         RepositoryOperation::None => unreachable!(),
     };
 
+    let stash_state = capture_pre_continue_stash_state(runner, repo_path, operation);
     let output = runner.run_git_output(repo_path, GitRunMode::Mutation, args)?;
     classify_step_outcome(
         runner,
         repo_path,
         operation,
         status.operation_identity.as_deref(),
+        &stash_state,
         output,
     )
 }
@@ -263,6 +418,7 @@ pub(crate) fn skip_operation(
         repo_path,
         operation,
         status.operation_identity.as_deref(),
+        &PreContinueStashState::default(),
         output,
     )
 }
@@ -760,6 +916,94 @@ mod tests {
                 .count(),
             1,
             "failed continue must never be retried (AC-093)"
+        );
+    }
+
+    #[test]
+    fn integration_preserves_rebase_apply_untracked_error_and_reports_unapplied_autostash_notice() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let apply_repo = temp.path().join("apply-repo");
+        init_repo(&runner, &apply_repo);
+
+        // 1. `rebase --apply` advancing to a nonempty patch adding a file blocked by an
+        // untracked file must return Git's real error instead of StoppedWithoutConflicts.
+        commit_file(&runner, &apply_repo, "shared.txt", "base\n", "base");
+        git_run(&runner, &apply_repo, ["checkout", "-b", "topic"]);
+        commit_file(&runner, &apply_repo, "shared.txt", "topic\n", "patch 1");
+        commit_file(&runner, &apply_repo, "added.txt", "from patch\n", "patch 2");
+
+        git_run(&runner, &apply_repo, ["checkout", "main"]);
+        commit_file(&runner, &apply_repo, "shared.txt", "main\n", "main change");
+
+        git_run(&runner, &apply_repo, ["checkout", "topic"]);
+        let rebase_apply = runner
+            .run_git_output(
+                &apply_repo,
+                GitRunMode::Mutation,
+                ["rebase", "--apply", "main"],
+            )
+            .expect("start rebase --apply");
+        assert!(!rebase_apply.success);
+
+        fs::write(apply_repo.join("shared.txt"), "resolved\n").expect("resolve patch 1");
+        git_run(&runner, &apply_repo, ["add", "shared.txt"]);
+        fs::write(apply_repo.join("added.txt"), "untracked blocker\n")
+            .expect("create blocking untracked file");
+
+        let err = continue_operation(
+            &runner,
+            &apply_repo,
+            Some(RepositoryOperation::Rebase),
+            None,
+        )
+        .expect_err("untracked collision must surface git error");
+        assert!(
+            err.output.contains("added.txt") || err.message.contains("added.txt"),
+            "expected untracked collision message, got: {} / {}",
+            err.message,
+            err.output
+        );
+
+        // 2. Rebase `--autostash --continue` where autostash cannot reapply without conflicts
+        // saves stash@{0} and must report notice on Completed.
+        let stash_repo = temp.path().join("stash-repo");
+        init_repo(&runner, &stash_repo);
+        commit_file(&runner, &stash_repo, "shared.txt", "base\n", "base");
+        git_run(&runner, &stash_repo, ["checkout", "-b", "topic"]);
+        commit_file(&runner, &stash_repo, "shared.txt", "topic\n", "topic");
+        git_run(&runner, &stash_repo, ["checkout", "main"]);
+        commit_file(&runner, &stash_repo, "shared.txt", "main\n", "main");
+
+        git_run(&runner, &stash_repo, ["checkout", "topic"]);
+        fs::write(stash_repo.join("new-stashed.txt"), "precious\n").expect("write staged file");
+        git_run(&runner, &stash_repo, ["add", "new-stashed.txt"]);
+
+        let rebase_auto = runner
+            .run_git_output(
+                &stash_repo,
+                GitRunMode::Mutation,
+                ["rebase", "--autostash", "main"],
+            )
+            .expect("start rebase --autostash");
+        assert!(!rebase_auto.success);
+
+        fs::write(stash_repo.join("shared.txt"), "main+topic\n").expect("resolve rebase conflict");
+        git_run(&runner, &stash_repo, ["add", "shared.txt"]);
+        fs::write(stash_repo.join("new-stashed.txt"), "untracked collision\n")
+            .expect("create untracked collision for autostash");
+
+        let completed = continue_operation(
+            &runner,
+            &stash_repo,
+            Some(RepositoryOperation::Rebase),
+            None,
+        )
+        .expect("autostash continue completes");
+        assert_eq!(completed.outcome, OperationActionOutcome::Completed);
+        assert!(
+            completed.notice.is_some(),
+            "expected notice when unapplied autostash remains saved"
         );
     }
 }

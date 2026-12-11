@@ -4,14 +4,18 @@ import type {
 	HistoryPage,
 	WorkingCopyStatus,
 } from "../ipc/bindings";
-import { WORKING_COPY_ROW_ID, workingCopyEntryKey } from "../working-copy";
-import { syncConflictStateAfterLoad } from "./graph-conflict-state";
+import { WORKING_COPY_ROW_ID } from "../working-copy";
+import {
+	resolveWorkingCopyEntrySelection,
+	syncConflictStateAfterLoad,
+} from "./graph-conflict-state";
 import {
 	applyNextPageLoaded,
 	buildInitialGraphData,
 	type GraphData,
 	stashNodeId,
 } from "./graph-data";
+import { retainOperationDialog } from "./graph-operation-state";
 import {
 	resolveCommitHashForRowId,
 	ROW_HEIGHT_PX,
@@ -28,23 +32,6 @@ function retainExistingRowId(
 		? rowId
 		: null;
 }
-
-function resolveWorkingCopyEntrySelection(
-	selectedRowId: string | null,
-	selectedEntryKey: string | null,
-	workingCopy: WorkingCopyStatus,
-): string | null {
-	if (selectedRowId !== WORKING_COPY_ROW_ID || selectedEntryKey === null) {
-		return null;
-	}
-	return workingCopy.entries.some(
-		(entry) => workingCopyEntryKey(entry) === selectedEntryKey,
-	)
-		? selectedEntryKey
-		: null;
-}
-
-import { retainOperationDialog } from "./graph-operation-state";
 
 export function applySnapshotLoaded(
 	model: GraphViewModel,
@@ -90,8 +77,10 @@ export function applySnapshotLoaded(
 		selectedCommitHash: resolveCommitHashForRowId(data.rows, selectedRowId),
 		selectedWorkingCopyEntryKey: conflictSync.selectedWorkingCopyEntryKey,
 		conflictViewOpen: conflictSync.conflictViewOpen,
+		conflictStepRevision: conflictSync.conflictStepRevision,
 		conflictDraftsByKey: conflictSync.conflictDraftsByKey,
 		openConflictViewOnReload: false,
+		reloadingFromCompletedRevision: null,
 		operationDialog: retainOperationDialog(model.operationDialog, workingCopy),
 		workingCopyDialogOpen:
 			selectedRowId === WORKING_COPY_ROW_ID
@@ -198,8 +187,12 @@ export function applyReloadedGraph(
 		selectedCommitHash: nextSelectedCommitHash,
 		selectedWorkingCopyEntryKey: conflictSync.selectedWorkingCopyEntryKey,
 		conflictViewOpen: conflictSync.conflictViewOpen,
+		conflictStepRevision: conflictSync.conflictStepRevision,
 		conflictDraftsByKey: conflictSync.conflictDraftsByKey,
-		openConflictViewOnReload: false,
+		openConflictViewOnReload: model.pendingReload
+			? model.openConflictViewOnReload
+			: false,
+		reloadingFromCompletedRevision: null,
 		operationDialog: retainOperationDialog(
 			model.operationDialog,
 			effectiveWorkingCopy,
@@ -237,6 +230,7 @@ export function applyReloadFailure(
 			snapshotError: error,
 			reloading: false,
 			loadingNextPage: false,
+			reloadingFromCompletedRevision: null,
 		};
 	}
 	return {
@@ -244,6 +238,7 @@ export function applyReloadFailure(
 		phase: "ready",
 		reloadError: error,
 		reloading: false,
+		reloadingFromCompletedRevision: null,
 	};
 }
 

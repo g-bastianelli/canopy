@@ -29,6 +29,7 @@ export const SkipOperationDialog = Html.component({
 		repositoryId: Schema.String,
 		operation: SkippableOperationSchema,
 		operationIdentity: Schema.optionalKey(Schema.NullOr(Schema.String)),
+		confirmContinueEmpty: Schema.optionalKey(Schema.Boolean),
 		pending: Schema.optionalKey(Schema.Boolean),
 	}),
 	model: Schema.Struct({}),
@@ -57,18 +58,37 @@ export const SkipOperationDialog = Html.component({
 	view: (h) => {
 		const gate = readOperationGate(h.reads.operations, h.props.repositoryId);
 		const pending = h.props.pending === true;
+		const continueEmpty = h.props.confirmContinueEmpty === true;
 		const disabled = gate.busy || pending;
 		const noun = formatOperationNoun(h.props.operation);
 		const busyTitle = gate.busy
 			? `Unavailable while ${gate.operation ?? "a git operation"} is running`
 			: undefined;
+		const title = continueEmpty
+			? "Continue with empty commit?"
+			: "Skip current commit?";
+		const copy = continueEmpty
+			? `Continuing this ${noun} with no changes to commit drops the current commit and continues with the remaining commits.`
+			: `Dropping this commit removes it from the ${noun} and continues with the remaining commits.`;
+		const warningBody = continueEmpty
+			? `Continuing an empty ${noun} resolution discards this commit from branch history and cannot be undone.`
+			: "Skipping discards the empty commit from this sequence and cannot be undone.";
+		const confirmLabel = continueEmpty
+			? pending
+				? "Continuing\u2026"
+				: "Drop commit and continue"
+			: pending
+				? "Skipping\u2026"
+				: "Skip commit";
 
 		return h.dialog
 			.modal(true)
 			.class("branch-dialog")
 			.attrs({
 				"aria-labelledby": "skip-operation-dialog-title",
-				"data-dialog": "skip-operation",
+				"data-dialog": continueEmpty
+					? "continue-empty-operation"
+					: "skip-operation",
 			})
 			.on("cancel", SkipOperationDialogMessage.ClickedCancel())
 			.children(
@@ -79,21 +99,15 @@ export const SkipOperationDialog = Html.component({
 							h.h2
 								.attrs({ id: "skip-operation-dialog-title" })
 								.class("branch-dialog-title")
-								.children("Skip current commit?"),
+								.children(title),
 						),
-					h.p
-						.class("branch-dialog-copy")
-						.children(
-							`Dropping this commit removes it from the ${noun} and continues with the remaining commits.`,
-						),
+					h.p.class("branch-dialog-copy").children(copy),
 					h.div
 						.class("branch-dialog-warning")
 						.attrs({ role: "alert" })
 						.children(
 							h.strong.children("The current commit will be dropped"),
-							h.p.children(
-								"Skipping discards the empty commit from this sequence and cannot be undone.",
-							),
+							h.p.children(warningBody),
 						),
 					h.div.class("branch-dialog-actions").children(
 						h.button
@@ -111,7 +125,7 @@ export const SkipOperationDialog = Html.component({
 							.disabled(disabled)
 							.attrs(busyTitle !== undefined ? { title: busyTitle } : {})
 							.on("click", SkipOperationDialogMessage.ClickedConfirmSkip())
-							.children(pending ? "Skipping\u2026" : "Skip commit"),
+							.children(confirmLabel),
 					),
 				),
 			);

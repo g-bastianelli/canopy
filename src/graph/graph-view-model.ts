@@ -97,6 +97,7 @@ export const GraphViewModel = Schema.Struct({
 	dropStashDialogRevision: Schema.Finite,
 	stashError: Schema.NullOr(StashErrorSchema),
 	conflictViewOpen: Schema.Boolean,
+	conflictStepRevision: Schema.Finite,
 	conflictDraftsByKey: Schema.Record(Schema.String, CachedConflictDraftSchema),
 	pendingOperationAction: Schema.NullOr(PendingOperationActionSchema),
 	operationDialog: Schema.NullOr(OperationDialogState),
@@ -105,6 +106,7 @@ export const GraphViewModel = Schema.Struct({
 	operationNotice: Schema.NullOr(OperationNoticeSchema),
 	openConflictViewOnReload: Schema.Boolean,
 	autoOpenConflictArmed: Schema.Boolean,
+	reloadingFromCompletedRevision: Schema.NullOr(Schema.Finite),
 });
 export type GraphViewModel = typeof GraphViewModel.Type;
 

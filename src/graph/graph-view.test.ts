@@ -6848,7 +6848,177 @@ describe("GraphView HtmlScene", () => {
 						}),
 					);
 				expect(JSON.stringify(scene.view)).toContain(
-					`"key":"repo-ext-watcher:conflict:${keyB}"`,
+					`"key":"repo-ext-watcher:conflict:step-1:${keyB}"`,
+				);
+
+				// External CLI advances to another step conflicting on the SAME file -> increments key to remount editor.
+				scene
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-ext-watcher",
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-ext-watcher",
+							pageCount: 1,
+							generation: 5,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							workingCopy: {
+								entries: [conflictB],
+								changedFileCount: 1,
+								operation: "rebase",
+								operationIdentity: "rebase-merge:3:3:ext-3",
+								canSkipOperation: false,
+							},
+							workingCopyError: null,
+							generation: 5,
+						}),
+					);
+				expect(JSON.stringify(scene.view)).toContain(
+					`"key":"repo-ext-watcher:conflict:step-2:${keyB}"`,
+				);
+			}),
+	);
+
+	it.effect(
+		"confirms empty rebase Continue, avoids reusing pre-mutation watcher reloads, and surfaces unapplied autostash notices",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(3);
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-empty-rebase",
+					repositoryName: "canopy",
+				});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-empty-rebase",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits),
+							workingCopy: {
+								entries: [],
+								changedFileCount: 0,
+								operation: "rebase",
+								operationIdentity: "rebase-merge:1:2:empty",
+								canSkipOperation: true,
+							},
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300);
+
+				// Pre-mutation watcher reload starts BEFORE Continue finishes -> must NOT be reused as post-Continue state.
+				scene
+					.subscription(
+						"repositoryChanges",
+						GraphViewMessage.ReceivedRepositoryChanged({
+							repositoryId: "repo-empty-rebase",
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-empty-rebase",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.keepPending(ReloadGraphPages);
+
+				// Clicking Continue on an empty rebase stop opens confirmation before running git rebase --continue.
+				scene.click(HtmlLocator.role("button", { name: "Continue" }));
+				expect(JSON.stringify(scene.view)).toContain(
+					'"key":"operation-dialog-1"',
+				);
+				scene
+					.childEmit(
+						SkipOperationDialog,
+						"operation-dialog-1",
+						SkipOperationDialogEvents.Confirmed({
+							operation: "rebase",
+							operationIdentity: "rebase-merge:1:2:empty",
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-empty-rebase",
+							pageCount: 1,
+							generation: 2,
+						}),
+						ContinueOperation,
+					)
+					.keepPending(ReloadGraphPages)
+					.resolve(ContinueOperation, {
+						operation: "rebase",
+						command: "git rebase --continue",
+						outcome: { kind: "completed" },
+						notice: "Applying autostash saved changes to refs/stash.",
+					})
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-empty-rebase",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					// Resolving stale pre-mutation gen 2 immediately triggers fresh gen 3 post-mutation reload.
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							workingCopy: {
+								entries: [],
+								changedFileCount: 0,
+								operation: "rebase",
+								operationIdentity: "rebase-merge:1:2:empty",
+								canSkipOperation: true,
+							},
+							workingCopyError: null,
+							generation: 2,
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-empty-rebase",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 3,
+						}),
+					)
+					.expectNone()
+					.expect(Locator.text("Autostash not applied"))
+					.toExist()
+					.expect(
+						Locator.text("Applying autostash saved changes to refs/stash."),
+					)
+					.toExist();
+				expect(JSON.stringify(scene.view)).not.toContain(
+					"repo-empty-rebase:conflict:",
 				);
 			}),
 	);

@@ -1,9 +1,5 @@
 import { Command } from "effect/ui";
-import {
-	type OperationStateValue,
-	readCompletedOperationRevision,
-	readOperationGate,
-} from "../components";
+import { type OperationStateValue, readOperationGate } from "../components";
 import {
 	AbortOperation,
 	type ActiveRepositoryOperation,
@@ -19,7 +15,6 @@ import {
 	type PendingOperationAction,
 } from "./graph-operation-state";
 import { GraphViewMessage, type GraphViewModel } from "./graph-view-model";
-import { transitionRequestedReload } from "./graph-view-transitions";
 
 function assertNeverAction(value: never): never {
 	throw new Error(`Unexpected operation action: ${JSON.stringify(value)}`);
@@ -46,7 +41,57 @@ function operationActionLabel(
 	}
 }
 
-export function planContinueOperation(
+function buildOperationActionPlan(
+	action: PendingOperationAction,
+	operation: ActiveRepositoryOperation,
+	operationIdentity: string | null,
+	repositoryId: string,
+	clearDialog: boolean,
+) {
+	const actionLabel = operationActionLabel(action, operation);
+	const matcher = Command.match({
+		onSuccess: (result: OperationActionResult) =>
+			GraphViewMessage.SucceededOperationAction({ result }),
+		onFailure: (error: CommandError) =>
+			GraphViewMessage.FailedOperationAction({ actionLabel, error }),
+	});
+	const args = {
+		repositoryId,
+		expectedOperation: operation,
+		expectedOperationIdentity: operationIdentity,
+	};
+	const cmd = (() => {
+		switch (action) {
+			case "continue": {
+				return ContinueOperation.make(args).pipe(matcher);
+			}
+			case "skip": {
+				return SkipOperation.make({
+					...args,
+					expectedOperation: operation === "merge" ? "rebase" : operation,
+				}).pipe(matcher);
+			}
+			case "abort": {
+				return AbortOperation.make(args).pipe(matcher);
+			}
+			default: {
+				return assertNeverAction(action);
+			}
+		}
+	})();
+	return {
+		kind: "run" as const,
+		patch: {
+			pendingOperationAction: action,
+			...(clearDialog ? { operationDialog: null } : {}),
+			operationError: null,
+			operationNotice: null,
+		},
+		cmd,
+	};
+}
+
+function activeWorkingCopyForBannerAction(
 	model: GraphViewModel,
 	repositoryId: string,
 	operations: OperationStateValue,
@@ -58,33 +103,61 @@ export function planContinueOperation(
 	) {
 		return null;
 	}
-	const operation = model.data.workingCopy.operation;
-	if (!isActiveRepositoryOperation(operation)) {
-		return null;
-	}
-	if (findConflictedEntries(model.data.workingCopy.entries).length > 0) {
-		return null;
-	}
-	const actionLabel = operationActionLabel("continue", operation);
+	return model.data.workingCopy;
+}
+
+function openOperationDialogPatch(
+	model: GraphViewModel,
+	dialog: OperationDialogState,
+) {
 	return {
-		patch: {
-			pendingOperationAction: "continue" as const,
-			operationError: null,
-			operationNotice: null,
-		},
-		cmd: ContinueOperation.make({
-			repositoryId,
-			expectedOperation: operation,
-			expectedOperationIdentity: model.data.workingCopy.operationIdentity,
-		}).pipe(
-			Command.match({
-				onSuccess: (result) =>
-					GraphViewMessage.SucceededOperationAction({ result }),
-				onFailure: (error) =>
-					GraphViewMessage.FailedOperationAction({ actionLabel, error }),
-			}),
-		),
+		operationDialog: dialog,
+		operationDialogRevision: model.operationDialogRevision + 1,
+		operationError: null,
+		operationNotice: null,
 	};
+}
+
+export function planContinueOperation(
+	model: GraphViewModel,
+	repositoryId: string,
+	operations: OperationStateValue,
+) {
+	const workingCopy = activeWorkingCopyForBannerAction(
+		model,
+		repositoryId,
+		operations,
+	);
+	if (workingCopy === null) {
+		return null;
+	}
+	const { operation, operationIdentity, canSkipOperation, entries } =
+		workingCopy;
+	if (
+		!isActiveRepositoryOperation(operation) ||
+		findConflictedEntries(entries).length > 0
+	) {
+		return null;
+	}
+	if (operation === "rebase" && canSkipOperation) {
+		return {
+			kind: "confirmEmptyRebase" as const,
+			patch: openOperationDialogPatch(
+				model,
+				OperationDialogState.ContinueEmptyRebase({
+					operation: "rebase",
+					operationIdentity,
+				}),
+			),
+		};
+	}
+	return buildOperationActionPlan(
+		"continue",
+		operation,
+		operationIdentity,
+		repositoryId,
+		false,
+	);
 }
 
 export function requestSkipOperationPatch(
@@ -92,15 +165,16 @@ export function requestSkipOperationPatch(
 	repositoryId: string,
 	operations: OperationStateValue,
 ) {
-	if (
-		readOperationGate(operations, repositoryId).busy ||
-		model.pendingOperationAction !== null ||
-		model.data === null
-	) {
+	const workingCopy = activeWorkingCopyForBannerAction(
+		model,
+		repositoryId,
+		operations,
+	);
+	if (workingCopy === null) {
 		return null;
 	}
 	const { operation, operationIdentity, canSkipOperation, entries } =
-		model.data.workingCopy;
+		workingCopy;
 	if (
 		(operation !== "rebase" && operation !== "cherryPick") ||
 		!canSkipOperation ||
@@ -108,15 +182,10 @@ export function requestSkipOperationPatch(
 	) {
 		return null;
 	}
-	return {
-		operationDialog: OperationDialogState.Skip({
-			operation,
-			operationIdentity,
-		}),
-		operationDialogRevision: model.operationDialogRevision + 1,
-		operationError: null,
-		operationNotice: null,
-	};
+	return openOperationDialogPatch(
+		model,
+		OperationDialogState.Skip({ operation, operationIdentity }),
+	);
 }
 
 export function requestAbortOperationPatch(
@@ -124,26 +193,24 @@ export function requestAbortOperationPatch(
 	repositoryId: string,
 	operations: OperationStateValue,
 ) {
+	const workingCopy = activeWorkingCopyForBannerAction(
+		model,
+		repositoryId,
+		operations,
+	);
 	if (
-		readOperationGate(operations, repositoryId).busy ||
-		model.pendingOperationAction !== null ||
-		model.data === null
+		workingCopy === null ||
+		!isActiveRepositoryOperation(workingCopy.operation)
 	) {
 		return null;
 	}
-	const { operation, operationIdentity } = model.data.workingCopy;
-	if (!isActiveRepositoryOperation(operation)) {
-		return null;
-	}
-	return {
-		operationDialog: OperationDialogState.Abort({
-			operation,
-			operationIdentity,
+	return openOperationDialogPatch(
+		model,
+		OperationDialogState.Abort({
+			operation: workingCopy.operation,
+			operationIdentity: workingCopy.operationIdentity,
 		}),
-		operationDialogRevision: model.operationDialogRevision + 1,
-		operationError: null,
-		operationNotice: null,
-	};
+	);
 }
 
 export function planConfirmedOperationDialog(
@@ -159,174 +226,29 @@ export function planConfirmedOperationDialog(
 		return null;
 	}
 	return OperationDialogState.match(dialog, {
-		Skip: ({ operation, operationIdentity }) => {
-			const actionLabel = operationActionLabel("skip", operation);
-			return {
-				patch: {
-					pendingOperationAction: "skip" as const,
-					operationDialog: null,
-					operationError: null,
-					operationNotice: null,
-				},
-				cmd: SkipOperation.make({
-					repositoryId,
-					expectedOperation: operation,
-					expectedOperationIdentity: operationIdentity,
-				}).pipe(
-					Command.match({
-						onSuccess: (result) =>
-							GraphViewMessage.SucceededOperationAction({ result }),
-						onFailure: (error) =>
-							GraphViewMessage.FailedOperationAction({ actionLabel, error }),
-					}),
-				),
-			};
-		},
-		Abort: ({ operation, operationIdentity }) => {
-			const actionLabel = operationActionLabel("abort", operation);
-			return {
-				patch: {
-					pendingOperationAction: "abort" as const,
-					operationDialog: null,
-					operationError: null,
-					operationNotice: null,
-				},
-				cmd: AbortOperation.make({
-					repositoryId,
-					expectedOperation: operation,
-					expectedOperationIdentity: operationIdentity,
-				}).pipe(
-					Command.match({
-						onSuccess: (result) =>
-							GraphViewMessage.SucceededOperationAction({ result }),
-						onFailure: (error) =>
-							GraphViewMessage.FailedOperationAction({ actionLabel, error }),
-					}),
-				),
-			};
-		},
+		Skip: ({ operation, operationIdentity }) =>
+			buildOperationActionPlan(
+				"skip",
+				operation,
+				operationIdentity,
+				repositoryId,
+				true,
+			),
+		Abort: ({ operation, operationIdentity }) =>
+			buildOperationActionPlan(
+				"abort",
+				operation,
+				operationIdentity,
+				repositoryId,
+				true,
+			),
+		ContinueEmptyRebase: ({ operation, operationIdentity }) =>
+			buildOperationActionPlan(
+				"continue",
+				operation,
+				operationIdentity,
+				repositoryId,
+				true,
+			),
 	});
-}
-
-export function applyOperationActionSuccess(
-	model: GraphViewModel,
-	operations: OperationStateValue,
-	repositoryId: string,
-	result: OperationActionResult,
-) {
-	const next = model.reloading
-		? { model, action: null }
-		: transitionRequestedReload(model);
-	const completedRevision = readCompletedOperationRevision(
-		operations,
-		repositoryId,
-	);
-	const stoppedWithConflicts = result.outcome.kind === "stoppedWithConflicts";
-	const completed = result.outcome.kind === "completed";
-	return {
-		model: {
-			...next.model,
-			pendingOperationAction: null,
-			operationDialog: null,
-			operationError: null,
-			operationNotice:
-				result.notice !== null
-					? {
-							action: "Operation completed with conflicts",
-							message: result.notice,
-						}
-					: null,
-			autoOpenConflictArmed: false,
-			openConflictViewOnReload: stoppedWithConflicts,
-			conflictViewOpen: completed ? false : next.model.conflictViewOpen,
-			lastSeenCompletedOperationRevision: Math.max(
-				next.model.lastSeenCompletedOperationRevision,
-				completedRevision,
-			),
-		},
-		action: next.action,
-	};
-}
-
-export function reloadOnCompletedOperation(
-	repositoryId: string,
-	operations: OperationStateValue,
-	model: GraphViewModel,
-) {
-	const completedRevision = readCompletedOperationRevision(
-		operations,
-		repositoryId,
-	);
-	if (completedRevision <= model.lastSeenCompletedOperationRevision) {
-		if (
-			readOperationGate(operations, repositoryId).busy &&
-			model.data !== null &&
-			!model.autoOpenConflictArmed &&
-			findConflictedEntries(model.data.workingCopy.entries).length === 0
-		) {
-			return {
-				model: { ...model, autoOpenConflictArmed: true },
-				action: null,
-			};
-		}
-		return null;
-	}
-	const shouldAutoOpen =
-		model.autoOpenConflictArmed ||
-		(model.data !== null &&
-			findConflictedEntries(model.data.workingCopy.entries).length === 0);
-	if (model.data === null && (model.phase === "loading" || model.reloading)) {
-		return {
-			model: {
-				...model,
-				pendingReload: true,
-				autoOpenConflictArmed: false,
-				openConflictViewOnReload: shouldAutoOpen,
-				lastSeenCompletedOperationRevision: completedRevision,
-			},
-			action: null,
-		};
-	}
-	const next = transitionRequestedReload(model);
-	return {
-		model: {
-			...next.model,
-			autoOpenConflictArmed: false,
-			openConflictViewOnReload: shouldAutoOpen,
-			lastSeenCompletedOperationRevision: completedRevision,
-		},
-		action: next.action,
-	};
-}
-
-export function applyOperationActionFailure(
-	model: GraphViewModel,
-	operations: OperationStateValue,
-	repositoryId: string,
-	actionLabel: string,
-	error: CommandError,
-) {
-	const next = model.reloading
-		? { model, action: null }
-		: transitionRequestedReload(model);
-	const completedRevision = readCompletedOperationRevision(
-		operations,
-		repositoryId,
-	);
-	return {
-		model: {
-			...next.model,
-			pendingOperationAction: null,
-			operationDialog: null,
-			operationError: { action: actionLabel, error },
-			operationNotice: null,
-			autoOpenConflictArmed: false,
-			openConflictViewOnReload: false,
-			lastSeenCompletedOperationRevision: Math.max(
-				next.model.lastSeenCompletedOperationRevision,
-				completedRevision,
-			),
-		},
-		action: next.action,
-	};
 }

@@ -199,6 +199,27 @@ function renderOperationDialog(
 					Closed: () => GraphViewMessage.ClosedOperationDialog(),
 				},
 			}),
+		ContinueEmptyRebase: ({ operationIdentity }) =>
+			SkipOperationDialog(h, {
+				key,
+				props: {
+					repositoryId,
+					operation: "rebase",
+					operationIdentity,
+					confirmContinueEmpty: true,
+					pending: model.pendingOperationAction === "continue",
+				},
+				onEmit: {
+					Confirmed: ({ operationIdentity: id }) =>
+						GraphViewMessage.ConfirmedOperationDialog({
+							dialog: OperationDialogState.ContinueEmptyRebase({
+								operation: "rebase",
+								operationIdentity: id,
+							}),
+						}),
+					Closed: () => GraphViewMessage.ClosedOperationDialog(),
+				},
+			}),
 	});
 }
 

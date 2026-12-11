@@ -1,6 +1,10 @@
 import type { CommandError, OperationActionResult } from "../ipc/bindings";
 import { applyGraphPlan } from "./graph-commands";
 import * as operationActions from "./graph-operation-actions";
+import {
+	applyOperationActionFailure,
+	applyOperationActionSuccess,
+} from "./graph-operation-reload";
 import type { OperationDialogState } from "./graph-operation-state";
 import type { GraphViewUpdateCtx } from "./graph-view-model";
 
@@ -11,8 +15,11 @@ export const operationUpdateHandlers = {
 			$.props.repositoryId,
 			$.reads.operations,
 		);
-		return planned === null
-			? $.model
+		if (planned === null) {
+			return $.model;
+		}
+		return planned.kind === "confirmEmptyRebase"
+			? $.evolve(planned.patch)
 			: $.evolve(planned.patch).run(planned.cmd);
 	},
 	RequestedSkipOperation: ($: GraphViewUpdateCtx) => {
@@ -53,7 +60,7 @@ export const operationUpdateHandlers = {
 	) =>
 		applyGraphPlan(
 			$,
-			operationActions.applyOperationActionSuccess(
+			applyOperationActionSuccess(
 				$.model,
 				$.reads.operations,
 				$.props.repositoryId,
@@ -69,7 +76,7 @@ export const operationUpdateHandlers = {
 	) =>
 		applyGraphPlan(
 			$,
-			operationActions.applyOperationActionFailure(
+			applyOperationActionFailure(
 				$.model,
 				$.reads.operations,
 				$.props.repositoryId,

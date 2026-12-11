@@ -46,7 +46,7 @@ import {
 	toggleOverflowPatch,
 } from "./graph-row-view";
 import { graphStashCommandLayers } from "./graph-stash-commands";
-import { reloadOnCompletedOperation } from "./graph-operation-actions";
+import { reloadOnCompletedOperation } from "./graph-operation-reload";
 import { operationUpdateHandlers } from "./graph-operation-update";
 import { stashUpdateHandlers } from "./graph-stash-update";
 import { createInitialGraphModel } from "./graph-initial-model";

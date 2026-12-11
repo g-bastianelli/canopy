@@ -61,6 +61,7 @@ function startInitialSnapshot(model: GraphViewModel): GraphTransitionPlan {
 			hoverOverflowRowId: null,
 			suppressedHoverOverflowRowId: null,
 			requestGeneration: generation,
+			reloadingFromCompletedRevision: null,
 		},
 		action: { kind: "loadSnapshot", generation },
 	};
@@ -88,6 +89,7 @@ function startReloadPages(
 			suppressedHoverOverflowRowId: null,
 			requestGeneration: generation,
 			nextPageGeneration,
+			reloadingFromCompletedRevision: null,
 		},
 		action: {
 			kind: "reloadPages",

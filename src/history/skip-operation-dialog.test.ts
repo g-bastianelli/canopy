@@ -44,6 +44,35 @@ describe("SkipOperationDialog", () => {
 	);
 
 	it.effect(
+		"confirms dropping an empty rebase commit when triggered via Continue",
+		() =>
+			Effect.gen(function* () {
+				const scene = yield* HtmlScene.make(SkipOperationDialog, {
+					repositoryId: "repo-1",
+					operation: "rebase",
+					operationIdentity: "rebase-merge:1:2:abc",
+					confirmContinueEmpty: true,
+				});
+
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expect(
+						HtmlLocator.role("dialog", { name: "Continue with empty commit?" }),
+					)
+					.toExist()
+					.click(
+						HtmlLocator.role("button", { name: "Drop commit and continue" }),
+					)
+					.emitted(
+						SkipOperationDialogEvents.Confirmed({
+							operation: "rebase",
+							operationIdentity: "rebase-merge:1:2:abc",
+						}),
+					);
+			}),
+	);
+
+	it.effect(
 		"disables Skip commit while an operation is running in the tab (AC-071)",
 		() =>
 			Effect.gen(function* () {

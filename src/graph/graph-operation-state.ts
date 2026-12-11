@@ -35,6 +35,10 @@ export const OperationDialogState = UiSchema.TaggedEnum({
 		operation: SkippableOperationSchema,
 		operationIdentity: Schema.NullOr(Schema.String),
 	},
+	ContinueEmptyRebase: {
+		operation: Schema.Literal("rebase"),
+		operationIdentity: Schema.NullOr(Schema.String),
+	},
 });
 export type OperationDialogState = typeof OperationDialogState.Type;
 
@@ -53,6 +57,7 @@ export function retainOperationDialog(
 	const validForWorkingCopy = OperationDialogState.match(dialog, {
 		Abort: () => true,
 		Skip: () => workingCopy.canSkipOperation,
+		ContinueEmptyRebase: () => workingCopy.canSkipOperation,
 	});
 	return validForWorkingCopy ? dialog : null;
 }

@@ -154,9 +154,11 @@ export function renderGraphConflictWorkspace(
 		conflictedEntries,
 		model.selectedWorkingCopyEntryKey,
 	);
+	const stepPrefix =
+		model.conflictStepRevision > 0 ? `step-${model.conflictStepRevision}:` : "";
 	return h.div.class("graph-workbench").children(
 		ConflictView(h, {
-			key: `${repositoryId}:conflict:${activeEntryKey ?? "none"}`,
+			key: `${repositoryId}:conflict:${stepPrefix}${activeEntryKey ?? "none"}`,
 			props: {
 				repositoryId,
 				conflictedEntries,
