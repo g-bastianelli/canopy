@@ -6,6 +6,10 @@ import {
 	DeleteLocalBranchResultSchema,
 } from "../branches";
 import type { OperationStateKey } from "../components";
+import {
+	CachedConflictDraftSchema,
+	TextConflictDraftSchema,
+} from "../conflicts";
 import { CommandErrorSchema } from "../ipc/command-error";
 import {
 	ApplyStashResultSchema,
@@ -79,6 +83,8 @@ export const GraphViewModel = Schema.Struct({
 	dropStashDialog: Schema.NullOr(DropStashDialogState),
 	dropStashDialogRevision: Schema.Finite,
 	stashError: Schema.NullOr(StashErrorSchema),
+	conflictViewOpen: Schema.Boolean,
+	conflictDraftsByKey: Schema.Record(Schema.String, CachedConflictDraftSchema),
 });
 export type GraphViewModel = typeof GraphViewModel.Type;
 
@@ -225,6 +231,18 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 	SucceededDropStash: { result: DropStashResultSchema },
 	FailedDropStash: { error: CommandErrorSchema },
 	DismissedStashError: {},
+	OpenedConflictView: {},
+	SelectedConflictFile: { entryKey: Schema.String },
+	ClosedConflictView: {},
+	UpdatedConflictDraft: {
+		entryKey: Schema.String,
+		version: Schema.String,
+		draft: TextConflictDraftSchema,
+	},
+	ResolvedConflictFile: {
+		path: Schema.String,
+		remainingConflictCount: Schema.Finite,
+	},
 	ChangedOperationState: {},
 });
 export type GraphViewMessage = typeof GraphViewMessage.Type;
@@ -243,6 +261,13 @@ export type GraphViewUpdateCtx = Component.Update<
 		};
 	}
 >;
+
+export function worktreeActivatedEvent(
+	repositoryId: string,
+	worktree: WorktreeActivation,
+) {
+	return GraphViewEvents.WorktreeActivated({ repositoryId, worktree });
+}
 
 export function createInitialGraphModel(
 	lastSeenCompletedOperationRevision = 0,
@@ -284,5 +309,7 @@ export function createInitialGraphModel(
 		dropStashDialog: null,
 		dropStashDialogRevision: 0,
 		stashError: null,
+		conflictViewOpen: false,
+		conflictDraftsByKey: {},
 	};
 }

@@ -108,6 +108,8 @@ pub fn run() {
             commands::stashes::apply_stash,
             commands::stashes::pop_stash,
             commands::stashes::drop_stash,
+            commands::conflicts::get_conflict_file,
+            commands::conflicts::resolve_conflict_file,
             commands::worktrees::open_worktree,
             commands::branches::validate_new_branch_name,
             commands::branches::create_branch,

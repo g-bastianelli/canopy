@@ -5,6 +5,7 @@ import type {
 	WorkingCopyStatus,
 } from "../ipc/bindings";
 import { WORKING_COPY_ROW_ID, workingCopyEntryKey } from "../working-copy";
+import { syncConflictStateAfterLoad } from "./graph-conflict-state";
 import {
 	applyNextPageLoaded,
 	buildInitialGraphData,
@@ -52,6 +53,15 @@ export function applySnapshotLoaded(
 	const hoverOverflowStillExists =
 		model.hoverOverflowRowId !== null &&
 		data.rows.some((row) => row.id === model.hoverOverflowRowId);
+	const conflictSync = syncConflictStateAfterLoad(
+		model,
+		workingCopy,
+		resolveWorkingCopyEntrySelection(
+			selectedRowId,
+			model.selectedWorkingCopyEntryKey,
+			workingCopy,
+		),
+	);
 
 	return {
 		...model,
@@ -68,11 +78,9 @@ export function applySnapshotLoaded(
 		loadedPageCount: 1,
 		selectedRowId,
 		selectedCommitHash: resolveCommitHashForRowId(data.rows, selectedRowId),
-		selectedWorkingCopyEntryKey: resolveWorkingCopyEntrySelection(
-			selectedRowId,
-			model.selectedWorkingCopyEntryKey,
-			workingCopy,
-		),
+		selectedWorkingCopyEntryKey: conflictSync.selectedWorkingCopyEntryKey,
+		conflictViewOpen: conflictSync.conflictViewOpen,
+		conflictDraftsByKey: conflictSync.conflictDraftsByKey,
 		workingCopyDialogOpen:
 			selectedRowId === WORKING_COPY_ROW_ID
 				? model.workingCopyDialogOpen
@@ -152,6 +160,15 @@ export function applyReloadedGraph(
 	);
 	const nextScrollTop = Math.min(model.scrollTop, maxScrollTop);
 	const scrollAdjusted = nextScrollTop !== model.scrollTop;
+	const conflictSync = syncConflictStateAfterLoad(
+		model,
+		effectiveWorkingCopy,
+		resolveWorkingCopyEntrySelection(
+			nextSelectedRowId,
+			model.selectedWorkingCopyEntryKey,
+			effectiveWorkingCopy,
+		),
+	);
 
 	return {
 		...model,
@@ -168,11 +185,9 @@ export function applyReloadedGraph(
 		loadedPageCount: 1 + extraPages.length,
 		selectedRowId: nextSelectedRowId,
 		selectedCommitHash: nextSelectedCommitHash,
-		selectedWorkingCopyEntryKey: resolveWorkingCopyEntrySelection(
-			nextSelectedRowId,
-			model.selectedWorkingCopyEntryKey,
-			effectiveWorkingCopy,
-		),
+		selectedWorkingCopyEntryKey: conflictSync.selectedWorkingCopyEntryKey,
+		conflictViewOpen: conflictSync.conflictViewOpen,
+		conflictDraftsByKey: conflictSync.conflictDraftsByKey,
 		workingCopyDialogOpen:
 			nextSelectedRowId === WORKING_COPY_ROW_ID
 				? model.workingCopyDialogOpen
@@ -272,6 +287,7 @@ export const CLEARED_SELECTION_PATCH = {
 	selectedCommitHash: null,
 	selectedWorkingCopyEntryKey: null,
 	workingCopyDialogOpen: false,
+	conflictViewOpen: false,
 } as const;
 
 export function selectRowPatch(model: GraphViewModel, rowId: string) {
@@ -282,6 +298,8 @@ export function selectRowPatch(model: GraphViewModel, rowId: string) {
 			rowId === WORKING_COPY_ROW_ID ? model.selectedWorkingCopyEntryKey : null,
 		workingCopyDialogOpen:
 			rowId === WORKING_COPY_ROW_ID ? model.workingCopyDialogOpen : false,
+		conflictViewOpen:
+			rowId === WORKING_COPY_ROW_ID ? model.conflictViewOpen : false,
 		openOverflowRowId: null,
 		hoverOverflowRowId: null,
 		suppressedHoverOverflowRowId: null,

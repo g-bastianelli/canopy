@@ -10,6 +10,7 @@ import {
 	DeleteBranchDialogEvents,
 } from "../branches";
 import { CommitDetailEvents, CommitDetailPanel } from "../commit-detail";
+import { ConflictView, ConflictViewEvents } from "../conflicts";
 import type {
 	CommandError,
 	GraphCommit,
@@ -4044,6 +4045,360 @@ describe("GraphView HtmlScene", () => {
 					.toHaveCount(1)
 					.expect(olderRow)
 					.toBeAbsent();
+			}),
+	);
+
+	it.effect(
+		"opens conflict view from notice bar, suppresses Escape, and closes on RequestedClose",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(3);
+				const conflictA = makeTestWorkingCopyEntry(
+					"src/a.ts",
+					"unstaged",
+					"conflicted",
+				);
+				const conflictB = makeTestWorkingCopyEntry(
+					"src/b.ts",
+					"unstaged",
+					"conflicted",
+				);
+				const keyA = workingCopyEntryKey(conflictA);
+				const wcRow = Locator.attr("data-row-kind", "working-copy");
+				const notice = HtmlLocator.role("region", { name: "Conflicts" });
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-conflict-notice",
+					repositoryName: "canopy",
+				});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-conflict-notice",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits),
+							workingCopy: {
+								entries: [conflictA, conflictB],
+								changedFileCount: 2,
+								operation: "merge",
+							},
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.click(wcRow)
+					.expect(wcRow)
+					.toHaveAttribute("aria-selected", "true")
+					.expect(notice)
+					.toHaveText(/2 conflicted files need resolution\./u)
+					.click(HtmlLocator.role("button", { name: "Resolve conflicts" }));
+
+				expect(JSON.stringify(scene.view)).toContain(
+					`"key":"repo-conflict-notice:conflict:${keyA}"`,
+				);
+				expect(
+					graphSubscriptions({
+						...createInitialGraphModel(),
+						selectedRowId: WORKING_COPY_ROW_ID,
+						conflictViewOpen: true,
+					})[1],
+				).toBe(false);
+
+				scene
+					.childEmit(
+						ConflictView,
+						`repo-conflict-notice:conflict:${keyA}`,
+						ConflictViewEvents.RequestedClose(),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.expect(notice)
+					.toExist()
+					.fireDocument("keydown", { key: "Escape" })
+					.expect(wcRow)
+					.toHaveAttribute("aria-selected", "false");
+
+				expect(JSON.stringify(scene.view)).not.toContain(
+					"repo-conflict-notice:conflict:",
+				);
+			}),
+	);
+
+	it.effect(
+		"opens conflict view when selecting a conflicted entry, advances to next remaining file, and closes when clean",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(3);
+				const conflictA = makeTestWorkingCopyEntry(
+					"src/a.ts",
+					"unstaged",
+					"conflicted",
+				);
+				const conflictB = makeTestWorkingCopyEntry(
+					"src/b.ts",
+					"unstaged",
+					"conflicted",
+				);
+				const keyA = workingCopyEntryKey(conflictA);
+				const keyB = workingCopyEntryKey(conflictB);
+				const wcRow = Locator.attr("data-row-kind", "working-copy");
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-conflict-wc",
+					repositoryName: "canopy",
+				});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-conflict-wc",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits),
+							workingCopy: {
+								entries: [conflictA, conflictB],
+								changedFileCount: 2,
+								operation: "rebase",
+							},
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.click(wcRow)
+					.childEmit(
+						WorkingCopyPanel,
+						"repo-conflict-wc:working-copy",
+						WorkingCopyPanelEvents.SelectedEntry({ entryKey: keyA }),
+					);
+
+				expect(JSON.stringify(scene.view)).toContain(
+					`"key":"repo-conflict-wc:conflict:${keyA}"`,
+				);
+
+				scene.childEmit(
+					ConflictView,
+					`repo-conflict-wc:conflict:${keyA}`,
+					ConflictViewEvents.SelectedFile({ entryKey: keyB }),
+				);
+				expect(JSON.stringify(scene.view)).toContain(
+					`"key":"repo-conflict-wc:conflict:${keyB}"`,
+				);
+
+				scene
+					.childEmit(
+						ConflictView,
+						`repo-conflict-wc:conflict:${keyB}`,
+						ConflictViewEvents.ResolvedFile({
+							path: "src/b.ts",
+							remainingConflictCount: 1,
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-conflict-wc",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							workingCopy: {
+								entries: [conflictA],
+								changedFileCount: 1,
+								operation: "rebase",
+							},
+							workingCopyError: null,
+							generation: 2,
+						}),
+					);
+
+				expect(JSON.stringify(scene.view)).toContain(
+					`"key":"repo-conflict-wc:conflict:${keyA}"`,
+				);
+
+				scene
+					.childEmit(
+						ConflictView,
+						`repo-conflict-wc:conflict:${keyA}`,
+						ConflictViewEvents.ResolvedFile({
+							path: "src/a.ts",
+							remainingConflictCount: 0,
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-conflict-wc",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 3,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.expect(HtmlLocator.role("region", { name: "Conflicts" }))
+					.toBeAbsent();
+
+				expect(JSON.stringify(scene.view)).not.toContain(
+					"repo-conflict-wc:conflict:",
+				);
+			}),
+	);
+
+	it.effect(
+		"caches conflict drafts across file switches and close/reopen, and surfaces refresh errors in conflict workspace",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(3);
+				const conflictA = makeTestWorkingCopyEntry(
+					"src/a.ts",
+					"unstaged",
+					"conflicted",
+				);
+				const conflictB = makeTestWorkingCopyEntry(
+					"src/b.ts",
+					"unstaged",
+					"conflicted",
+				);
+				const keyA = workingCopyEntryKey(conflictA);
+				const keyB = workingCopyEntryKey(conflictB);
+				const wcError: CommandError = {
+					message: "status refresh failed",
+					output: "fatal: failed to read working tree",
+					command: "git status",
+					exitCode: 128,
+					failureClass: { kind: "Other" },
+				};
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-conflict-draft",
+					repositoryName: "canopy",
+				});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-conflict-draft",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits),
+							workingCopy: {
+								entries: [conflictA, conflictB],
+								changedFileCount: 2,
+								operation: "merge",
+							},
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.click(HtmlLocator.role("button", { name: "Resolve conflicts" }));
+
+				const sampleDraft = {
+					blocks: {
+						"0": {
+							_tag: "Chosen" as const,
+							choice: "current" as const,
+							text: "saved-choice",
+						},
+					},
+					contextEdits: {},
+					conflictCount: 1,
+					highlightedUnresolvedBlock: null,
+					unresolvedNotice: null,
+				};
+
+				scene
+					.childEmit(
+						ConflictView,
+						`repo-conflict-draft:conflict:${keyA}`,
+						ConflictViewEvents.DraftChanged({
+							entryKey: keyA,
+							version: "v1|a",
+							draft: sampleDraft,
+						}),
+					)
+					.childEmit(
+						ConflictView,
+						`repo-conflict-draft:conflict:${keyA}`,
+						ConflictViewEvents.SelectedFile({ entryKey: keyB }),
+					);
+				expect(JSON.stringify(scene.view)).toContain(
+					`"key":"repo-conflict-draft:conflict:${keyB}"`,
+				);
+
+				scene
+					.childEmit(
+						ConflictView,
+						`repo-conflict-draft:conflict:${keyB}`,
+						ConflictViewEvents.RequestedClose(),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.click(HtmlLocator.role("button", { name: "Resolve conflicts" }));
+
+				scene.childEmit(
+					ConflictView,
+					`repo-conflict-draft:conflict:${keyB}`,
+					ConflictViewEvents.SelectedFile({ entryKey: keyA }),
+				);
+				expect(JSON.stringify(scene.view)).toContain('"version":"v1|a"');
+				expect(JSON.stringify(scene.view)).toContain('"saved-choice"');
+
+				scene
+					.childEmit(
+						ConflictView,
+						`repo-conflict-draft:conflict:${keyA}`,
+						ConflictViewEvents.ResolvedFile({
+							path: "src/a.ts",
+							remainingConflictCount: 1,
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-conflict-draft",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: wcError,
+							generation: 2,
+						}),
+					)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/status refresh failed/u)
+					.expect(HtmlLocator.role("button", { name: "Retry" }))
+					.toExist();
 			}),
 	);
 });

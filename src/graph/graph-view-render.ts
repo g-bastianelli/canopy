@@ -7,8 +7,11 @@ import {
 	renderLoadingSkeleton,
 } from "../components";
 import type { HeadState } from "../ipc/bindings";
+import { findConflictedEntries } from "./graph-conflict-state";
 import { stashNodeId } from "./graph-data";
 import {
+	renderConflictsNoticeBar,
+	renderGraphConflictWorkspace,
 	renderGraphDetailPane,
 	renderWorkingCopyErrorBanner,
 } from "./graph-detail-pane";
@@ -118,6 +121,17 @@ export function renderGraphView(
 		model.workingCopyError,
 	);
 
+	const conflictedEntries = findConflictedEntries(data.workingCopy.entries);
+	if (model.conflictViewOpen && conflictedEntries.length > 0) {
+		return h.div
+			.class("graph-conflict-shell")
+			.children(
+				reloadErrorBanner,
+				workingCopyErrorBanner,
+				renderGraphConflictWorkspace(h, repositoryId, model, conflictedEntries),
+			);
+	}
+
 	if (data.rows.length === 0) {
 		const emptyState = renderEmptyRepository(
 			h,
@@ -170,6 +184,7 @@ export function renderGraphView(
 				reloadErrorBanner,
 				workingCopyErrorBanner,
 				...renderGraphErrorBanners(h, model),
+				renderConflictsNoticeBar(h, conflictedEntries.length),
 				h.div
 					.ref(graphViewportRef)
 					.class("graph-scroll")

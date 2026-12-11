@@ -250,6 +250,20 @@ export function toggleOverflowPatch(
 	};
 }
 
+export const CLEAR_OVERFLOW_PATCH = {
+	openOverflowRowId: null,
+	hoverOverflowRowId: null,
+	suppressedHoverOverflowRowId: null,
+} as const;
+
+export function closeOverflowPatch(hoverOverflowRowId: string | null) {
+	return {
+		openOverflowRowId: null,
+		hoverOverflowRowId: null,
+		suppressedHoverOverflowRowId: hoverOverflowRowId,
+	};
+}
+
 export function enterOverflowPatch(
 	model: { readonly openOverflowRowId: string | null },
 	rowId: string,

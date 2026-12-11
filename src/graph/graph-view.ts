@@ -1,5 +1,5 @@
 import { Layer, Schema } from "effect";
-import { Component, Mount } from "effect/ui";
+import { Component } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { focusBranchContextMenuItemCommand } from "../branches";
 import { OperationStateKey } from "../components";
@@ -18,8 +18,15 @@ import {
 	LoadNextHistoryPage,
 	withCompletedOperationRevision,
 } from "./graph-commands";
+import {
+	openConflictViewPatch,
+	saveConflictDraftPatch,
+	selectWorkingCopyEntryPatch,
+} from "./graph-conflict-state";
 import { ReloadGraphPages } from "./graph-reload-command";
 import {
+	CLEAR_OVERFLOW_PATCH,
+	closeOverflowPatch,
 	enterOverflowPatch,
 	leaveOverflowPatch,
 	toggleOverflowPatch,
@@ -31,6 +38,7 @@ import {
 	GraphViewEvents,
 	GraphViewMessage,
 	GraphViewModel,
+	worktreeActivatedEvent,
 } from "./graph-view-model";
 import { renderGraphView } from "./graph-view-render";
 import {
@@ -39,7 +47,7 @@ import {
 	selectRowPatch,
 } from "./graph-view-state";
 import * as transitions from "./graph-view-transitions";
-import { ObserveViewportHeight } from "./graph-viewport-mount";
+import { createViewportHeightMount } from "./graph-viewport-mount";
 
 export {
 	CreateBranch,
@@ -136,22 +144,15 @@ export const GraphViewNoDeps = Html.component({
 		ClickedRow: ($, { rowId }) => $.evolve(selectRowPatch($.model, rowId)),
 		ClearedSelection: ($) => $.evolve(CLEARED_SELECTION_PATCH),
 		SelectedWorkingCopyEntry: ($, { entryKey }) =>
-			$.evolve({ selectedWorkingCopyEntryKey: entryKey }),
+			$.evolve(selectWorkingCopyEntryPatch($.model, entryKey)),
 		SelectedParentCommit: ($, { hash }) =>
 			applySelectionPlan(
 				$,
 				transitions.transitionSelectedParentCommit($.model, hash),
 			),
 		ClickedWorktree: ($, { worktree }) =>
-			$.evolve({
-				openOverflowRowId: null,
-				hoverOverflowRowId: null,
-				suppressedHoverOverflowRowId: null,
-			}).emit(
-				GraphViewEvents.WorktreeActivated({
-					repositoryId: $.props.repositoryId,
-					worktree,
-				}),
+			$.evolve(CLEAR_OVERFLOW_PATCH).emit(
+				worktreeActivatedEvent($.props.repositoryId, worktree),
 			),
 		ToggledOverflow: ($, { rowId }) =>
 			$.evolve(toggleOverflowPatch($.model, rowId)),
@@ -162,11 +163,7 @@ export const GraphViewNoDeps = Html.component({
 		LeftOverflow: ($, { rowId }) =>
 			$.evolve(leaveOverflowPatch($.model, rowId)),
 		ClosedOverflow: ($) =>
-			$.evolve({
-				openOverflowRowId: null,
-				hoverOverflowRowId: null,
-				suppressedHoverOverflowRowId: $.model.hoverOverflowRowId,
-			}),
+			$.evolve(closeOverflowPatch($.model.hoverOverflowRowId)),
 		PressedRowNav: ($, { direction }) =>
 			applySelectionPlan($, transitions.transitionRowNav($.model, direction)),
 		SucceededLoadNextPage: ($, { page, generation }) =>
@@ -258,15 +255,25 @@ export const GraphViewNoDeps = Html.component({
 			$.evolve({ branchError: { action: "Delete branch", error } }),
 		RequestedOpenWorktreeFromDialog: ($, { worktree }) =>
 			$.evolve({ branchDialog: null }).emit(
-				GraphViewEvents.WorktreeActivated({
-					repositoryId: $.props.repositoryId,
-					worktree,
-				}),
+				worktreeActivatedEvent($.props.repositoryId, worktree),
 			),
 		DismissedBranchError: ($) => $.evolve({ branchError: null }),
 		WorkingCopyDialogOpenChanged: ($, { open }) =>
 			$.evolve({ workingCopyDialogOpen: open }),
 		...stashUpdateHandlers,
+		OpenedConflictView: ($) => {
+			const patch = openConflictViewPatch($.model);
+			return patch !== null ? $.evolve(patch) : $.model;
+		},
+		SelectedConflictFile: ($, { entryKey }) =>
+			$.evolve({ selectedWorkingCopyEntryKey: entryKey }),
+		ClosedConflictView: ($) => $.evolve({ conflictViewOpen: false }),
+		UpdatedConflictDraft: ($, args) =>
+			$.evolve(saveConflictDraftPatch($.model, args)),
+		ResolvedConflictFile: ($) =>
+			$.model.reloading
+				? $.model
+				: applyGraphPlan($, transitions.transitionRequestedReload($.model)),
 		ChangedOperationState: ($) => {
 			const plan = branchActions.reloadOnCompletedOperation(
 				$.props.repositoryId,
@@ -284,14 +291,7 @@ export const GraphViewNoDeps = Html.component({
 			h.props.repositoryId,
 			model,
 			h.reads.operations,
-			ObserveViewportHeight({
-				repositoryId: h.props.repositoryId,
-				ready: model.phase === "ready",
-				keyboardScrollTop: model.scrollTop,
-				keyboardScrollRevision: model.keyboardScrollRevision,
-			}).pipe(
-				Mount.map((height) => GraphViewMessage.ResizedViewport({ height })),
-			),
+			createViewportHeightMount(h.props.repositoryId, model),
 		),
 });
 
