@@ -8,7 +8,9 @@ use crate::git::branches::{
 };
 use crate::git::checkout::{self, CheckoutBranchResult, CheckoutTarget, StashAndSwitchResult};
 use crate::git::error::CommandError;
-use crate::git::remote_branches::{self, DeleteRemoteBranchResult, RemoteBranchDeletePlan};
+use crate::git::remote_branches::{
+    self, DeleteRemoteBranchResult, RemoteBranchDeleteExpectation, RemoteBranchDeletePlan,
+};
 use crate::git::runner::ProcessRunner;
 use crate::repositories::events::{RepositoryEventSink, TauriEventSink};
 use crate::repositories::registry::{RepositoryId, RepositoryRegistry};
@@ -132,6 +134,7 @@ pub(crate) async fn inspect_remote_branch_delete_inner(
 pub(crate) struct DeleteRemoteBranchArgs {
     pub(crate) remote: String,
     pub(crate) branch: String,
+    pub(crate) expected_remote_branch: String,
     pub(crate) expected_tip_hash: String,
     pub(crate) expected_unreachable_commit_count: u32,
 }
@@ -145,6 +148,11 @@ pub(crate) async fn delete_remote_branch_inner(
 ) -> Result<DeleteRemoteBranchResult, CommandError> {
     let runner = Arc::clone(runner);
     let operation = format!("delete remote branch {}/{}", args.remote, args.branch);
+    let expected = RemoteBranchDeleteExpectation {
+        remote_branch: args.expected_remote_branch,
+        tip_hash: args.expected_tip_hash,
+        unreachable_commit_count: args.expected_unreachable_commit_count,
+    };
     repositories
         .run_mutating_operation(repository_id, operation, events, move |repo_path| {
             remote_branches::delete_remote_branch(
@@ -152,8 +160,7 @@ pub(crate) async fn delete_remote_branch_inner(
                 &repo_path,
                 &args.remote,
                 &args.branch,
-                &args.expected_tip_hash,
-                args.expected_unreachable_commit_count,
+                &expected,
             )
         })
         .await
@@ -298,10 +305,15 @@ pub(crate) async fn inspect_remote_branch_delete(
 /// Deletes a remote branch after confirmation via the per-repository
 /// mutating-operation entry point (AC-105, AC-106, AC-071).
 #[tauri::command]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri command arguments mirror the flat IPC invocation fields"
+)]
 pub(crate) async fn delete_remote_branch(
     repository_id: RepositoryId,
     remote: String,
     branch: String,
+    expected_remote_branch: String,
     expected_tip_hash: String,
     expected_unreachable_commit_count: u32,
     app_handle: AppHandle,
@@ -316,6 +328,7 @@ pub(crate) async fn delete_remote_branch(
         DeleteRemoteBranchArgs {
             remote,
             branch,
+            expected_remote_branch,
             expected_tip_hash,
             expected_unreachable_commit_count,
         },
@@ -838,6 +851,7 @@ exit 0
                     DeleteRemoteBranchArgs {
                         remote: "origin".to_owned(),
                         branch: "to-delete".to_owned(),
+                        expected_remote_branch: "to-delete".to_owned(),
                         expected_tip_hash: head_commit,
                         expected_unreachable_commit_count: 0,
                     },

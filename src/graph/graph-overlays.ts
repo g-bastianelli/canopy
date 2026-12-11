@@ -86,12 +86,14 @@ function renderBranchDialog(
 					Confirmed: ({
 						remote: targetRemote,
 						branch: targetBranch,
+						expectedRemoteBranch,
 						expectedTipHash,
 						expectedUnreachableCommitCount,
 					}) =>
 						GraphViewMessage.ConfirmedDeleteRemoteBranch({
 							remote: targetRemote,
 							branch: targetBranch,
+							expectedRemoteBranch,
 							expectedTipHash,
 							expectedUnreachableCommitCount,
 						}),

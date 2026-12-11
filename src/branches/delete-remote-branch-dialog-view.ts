@@ -26,12 +26,17 @@ function renderPlanContent(
 	onConfirm: DeleteRemoteBranchDialogMessage,
 	onCancel: DeleteRemoteBranchDialogMessage,
 ) {
-	const displayName = `${plan.remote}/${plan.branch}`;
 	switch (plan.kind) {
 		case "confirm": {
 			const hasLoss = plan.unreachableCommitCount > 0;
+			const targetDisplay = `${plan.remote}/${plan.remoteBranch}`;
+			const trackingDisplay = `${plan.remote}/${plan.branch}`;
+			const isMappedAlias = plan.remoteBranch !== plan.branch;
+			const impactCopy = isMappedAlias
+				? `This deletes branch ${plan.remoteBranch} on remote ${plan.remote} (tracked locally as ${trackingDisplay}) for everyone. Local branches are not changed.`
+				: `This deletes branch ${plan.remoteBranch} on remote ${plan.remote} for everyone. Local branches are not changed.`;
 			return {
-				title: `Delete ${displayName}?`,
+				title: `Delete ${targetDisplay}?`,
 				body: [
 					confirmationChanged
 						? h.div
@@ -40,15 +45,11 @@ function renderPlanContent(
 								.children(
 									h.strong.children("Remote branch state changed"),
 									h.p.children(
-										"The remote branch tip or its reachable commits changed while this dialog was open. Review the updated impact before deleting.",
+										"The remote branch target, tip, or reachable commits changed while this dialog was open. Review the updated impact before deleting.",
 									),
 								)
 						: View.text(""),
-					h.p
-						.class("branch-dialog-copy")
-						.children(
-							`This deletes branch ${plan.branch} on remote ${plan.remote} for everyone. Local branches are not changed.`,
-						),
+					h.p.class("branch-dialog-copy").children(impactCopy),
 					hasLoss
 						? h.div
 								.class("branch-dialog-warning")
@@ -62,7 +63,7 @@ function renderPlanContent(
 						: h.p
 								.class("branch-dialog-copy-muted")
 								.children(
-									`0 commits are unique to ${displayName}; all of its commits are reachable from another branch, tag, or remote-tracking ref.`,
+									`0 commits are unique to ${trackingDisplay}; all of its commits are reachable from another branch, tag, or remote-tracking ref.`,
 								),
 					openOrDraftPr !== null
 						? h.div
@@ -73,7 +74,7 @@ function renderPlanContent(
 										`Pull request #${openOrDraftPr.number} will be closed`,
 									),
 									h.p.children(
-										`Deleting ${displayName} will close the ${openOrDraftPr.state} pull request #${openOrDraftPr.number}.`,
+										`Deleting ${targetDisplay} will close the ${openOrDraftPr.state} pull request #${openOrDraftPr.number}.`,
 									),
 								)
 						: View.text(""),
@@ -93,11 +94,12 @@ function renderPlanContent(
 						)
 						.disabled(busy)
 						.on("click", onConfirm)
-						.children(`Delete ${displayName}`),
+						.children(`Delete ${targetDisplay}`),
 				],
 			};
 		}
 		case "refusedDefaultBranch": {
+			const displayName = `${plan.remote}/${plan.branch}`;
 			return {
 				title: `Cannot delete ${displayName}`,
 				body: [

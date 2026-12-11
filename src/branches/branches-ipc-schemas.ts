@@ -115,6 +115,7 @@ function isRemoteBranchDeletePlan(
 	}
 	if (value["kind"] === "confirm") {
 		return (
+			typeof value["remoteBranch"] === "string" &&
 			typeof value["tipHash"] === "string" &&
 			typeof value["unreachableCommitCount"] === "number" &&
 			Number.isFinite(value["unreachableCommitCount"])
@@ -138,6 +139,7 @@ function isDeleteRemoteBranchResult(
 	}
 	return (
 		value["kind"] === "confirmationChanged" &&
+		typeof value["remoteBranch"] === "string" &&
 		typeof value["tipHash"] === "string" &&
 		typeof value["unreachableCommitCount"] === "number" &&
 		Number.isFinite(value["unreachableCommitCount"])

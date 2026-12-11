@@ -91,6 +91,7 @@ export function planConfirmedDeleteRemoteBranch(
 	args: {
 		readonly remote: string;
 		readonly branch: string;
+		readonly expectedRemoteBranch: string;
 		readonly expectedTipHash: string;
 		readonly expectedUnreachableCommitCount: number;
 	},
@@ -102,6 +103,7 @@ export function planConfirmedDeleteRemoteBranch(
 		repositoryId,
 		remote: args.remote,
 		branch: args.branch,
+		expectedRemoteBranch: args.expectedRemoteBranch,
 		expectedTipHash: args.expectedTipHash,
 		expectedUnreachableCommitCount: args.expectedUnreachableCommitCount,
 	});
@@ -187,6 +189,7 @@ export function applyDeleteRemoteBranchResult(
 							kind: "confirm",
 							remote: result.remote,
 							branch: result.branch,
+							remoteBranch: result.remoteBranch,
 							tipHash: result.tipHash,
 							unreachableCommitCount: result.unreachableCommitCount,
 						},

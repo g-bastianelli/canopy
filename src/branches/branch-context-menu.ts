@@ -207,6 +207,7 @@ export function renderBranchContextMenu<Msg>(
 		460,
 	);
 	const clampedTop = `max(8px, min(${Math.round(menu.y)}px, calc(100vh - ${estimatedHeight}px)))`;
+	const maxMenuHeight = `calc(100vh - ${clampedTop} - 8px)`;
 
 	return h.div.class("context-menu-layer").children(
 		h.div
@@ -223,7 +224,7 @@ export function renderBranchContextMenu<Msg>(
 				tabindex: "-1",
 				"aria-label": "Branch and commit actions",
 			})
-			.style({ left: clampedLeft, top: clampedTop })
+			.style({ left: clampedLeft, top: clampedTop, maxHeight: maxMenuHeight })
 			.children(...menuItems),
 	);
 }

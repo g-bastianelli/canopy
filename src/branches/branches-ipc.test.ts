@@ -299,6 +299,7 @@ describe("BranchesIpc", () => {
 									kind: "confirm",
 									remote: "origin",
 									branch: "feat/remote",
+									remoteBranch: "feat/remote",
 									tipHash: "1111111111111111111111111111111111111111",
 									unreachableCommitCount: 2,
 								} satisfies RemoteBranchDeletePlan;
@@ -326,6 +327,7 @@ describe("BranchesIpc", () => {
 					"repo-1",
 					"origin",
 					"feat/remote",
+					"feat/remote",
 					"1111111111111111111111111111111111111111",
 					2,
 				);
@@ -333,6 +335,7 @@ describe("BranchesIpc", () => {
 					kind: "confirm",
 					remote: "origin",
 					branch: "feat/remote",
+					remoteBranch: "feat/remote",
 					tipHash: "1111111111111111111111111111111111111111",
 					unreachableCommitCount: 2,
 				});
@@ -356,6 +359,7 @@ describe("BranchesIpc", () => {
 							repositoryId: "repo-1",
 							remote: "origin",
 							branch: "feat/remote",
+							expectedRemoteBranch: "feat/remote",
 							expectedTipHash: "1111111111111111111111111111111111111111",
 							expectedUnreachableCommitCount: 2,
 						},
@@ -398,6 +402,7 @@ describe("BranchesIpc", () => {
 					failingService.deleteRemoteBranch(
 						"repo-1",
 						"origin",
+						"feat/remote",
 						"feat/remote",
 						"1111111111111111111111111111111111111111",
 						2,

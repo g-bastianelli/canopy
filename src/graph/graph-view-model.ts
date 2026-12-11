@@ -235,6 +235,7 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 	ConfirmedDeleteRemoteBranch: {
 		remote: Schema.String,
 		branch: Schema.String,
+		expectedRemoteBranch: Schema.String,
 		expectedTipHash: Schema.String,
 		expectedUnreachableCommitCount: Schema.Finite,
 	},

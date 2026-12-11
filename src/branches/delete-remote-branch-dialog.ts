@@ -57,6 +57,7 @@ export const DeleteRemoteBranchDialogEvents = UiSchema.TaggedEnum({
 	Confirmed: {
 		remote: Schema.String,
 		branch: Schema.String,
+		expectedRemoteBranch: Schema.String,
 		expectedTipHash: Schema.String,
 		expectedUnreachableCommitCount: Schema.Finite,
 	},
@@ -125,6 +126,7 @@ export const DeleteRemoteBranchDialogNoDeps = Html.component({
 				DeleteRemoteBranchDialogEvents.Confirmed({
 					remote: $.model.plan.remote,
 					branch: $.model.plan.branch,
+					expectedRemoteBranch: $.model.plan.remoteBranch,
 					expectedTipHash: $.model.plan.tipHash,
 					expectedUnreachableCommitCount: $.model.plan.unreachableCommitCount,
 				}),
@@ -132,8 +134,10 @@ export const DeleteRemoteBranchDialogNoDeps = Html.component({
 		},
 		ClickedCancel: ($) => $.emit(DeleteRemoteBranchDialogEvents.Closed()),
 	},
-	view: (h, model) =>
-		renderDeleteRemoteBranchDialogView(
+	view: (h, model) => {
+		const prBranch =
+			model.plan?.kind === "confirm" ? model.plan.remoteBranch : h.props.branch;
+		return renderDeleteRemoteBranchDialogView(
 			h,
 			{
 				remote: h.props.remote,
@@ -144,7 +148,7 @@ export const DeleteRemoteBranchDialogNoDeps = Html.component({
 					h.reads.pullRequests,
 					h.props.repositoryId,
 					h.props.remote,
-					h.props.branch,
+					prBranch,
 				),
 				error: model.error,
 				busy: readOperationGate(h.reads.operations, h.props.repositoryId).busy,
@@ -154,7 +158,8 @@ export const DeleteRemoteBranchDialogNoDeps = Html.component({
 				onConfirm: DeleteRemoteBranchDialogMessage.ClickedConfirmDelete(),
 				onCancel: DeleteRemoteBranchDialogMessage.ClickedCancel(),
 			},
-		),
+		);
+	},
 });
 
 export const DeleteRemoteBranchDialog = DeleteRemoteBranchDialogNoDeps.pipe(

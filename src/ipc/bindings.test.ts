@@ -363,7 +363,7 @@ function formatDeleteResult(result: DeleteLocalBranchResult): string {
 function formatRemoteDeletePlan(plan: RemoteBranchDeletePlan): string {
 	switch (plan.kind) {
 		case "confirm": {
-			return `confirm:${plan.remote}/${plan.branch}:${plan.tipHash}:${plan.unreachableCommitCount}`;
+			return `confirm:${plan.remote}/${plan.branch}:${plan.remoteBranch}:${plan.tipHash}:${plan.unreachableCommitCount}`;
 		}
 		case "refusedDefaultBranch": {
 			return `default:${plan.remote}/${plan.branch}`;
@@ -380,7 +380,7 @@ function formatRemoteDeleteResult(result: DeleteRemoteBranchResult): string {
 			return `deleted:${result.remote}/${result.branch}`;
 		}
 		case "confirmationChanged": {
-			return `changed:${result.remote}/${result.branch}:${result.tipHash}:${result.unreachableCommitCount}`;
+			return `changed:${result.remote}/${result.branch}:${result.remoteBranch}:${result.tipHash}:${result.unreachableCommitCount}`;
 		}
 		case "refusedDefaultBranch": {
 			return `default:${result.remote}/${result.branch}`;
@@ -1314,6 +1314,7 @@ describe("generated IPC bindings", () => {
 			kind: "confirm",
 			remote: "origin",
 			branch: "feat/remote",
+			remoteBranch: "feat/remote",
 			tipHash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 			unreachableCommitCount: 2,
 		};
@@ -1331,6 +1332,7 @@ describe("generated IPC bindings", () => {
 			kind: "confirmationChanged",
 			remote: "origin",
 			branch: "feat/remote",
+			remoteBranch: "feat/remote",
 			tipHash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 			unreachableCommitCount: 3,
 		};
@@ -1341,14 +1343,14 @@ describe("generated IPC bindings", () => {
 		};
 
 		expect(formatRemoteDeletePlan(confirmPlan)).toBe(
-			"confirm:origin/feat/remote:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:2",
+			"confirm:origin/feat/remote:feat/remote:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:2",
 		);
 		expect(formatRemoteDeletePlan(refusedPlan)).toBe("default:origin/main");
 		expect(formatRemoteDeleteResult(deletedResult)).toBe(
 			"deleted:origin/feat/remote",
 		);
 		expect(formatRemoteDeleteResult(changedResult)).toBe(
-			"changed:origin/feat/remote:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:3",
+			"changed:origin/feat/remote:feat/remote:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:3",
 		);
 		expect(formatRemoteDeleteResult(refusedResult)).toBe("default:origin/main");
 	});

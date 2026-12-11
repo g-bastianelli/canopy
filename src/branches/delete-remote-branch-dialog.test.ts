@@ -47,6 +47,7 @@ describe("DeleteRemoteBranchDialog", () => {
 								kind: "confirm",
 								remote: "origin",
 								branch: "feat/remote",
+								remoteBranch: "feat/remote",
 								tipHash: "1111111111111111111111111111111111111111",
 								unreachableCommitCount: 3,
 							},
@@ -73,6 +74,7 @@ describe("DeleteRemoteBranchDialog", () => {
 						DeleteRemoteBranchDialogEvents.Confirmed({
 							remote: "origin",
 							branch: "feat/remote",
+							expectedRemoteBranch: "feat/remote",
 							expectedTipHash: "1111111111111111111111111111111111111111",
 							expectedUnreachableCommitCount: 3,
 						}),
@@ -134,6 +136,7 @@ describe("DeleteRemoteBranchDialog", () => {
 							kind: "confirm",
 							remote: "origin",
 							branch: "feat/open",
+							remoteBranch: "feat/open",
 							tipHash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 							unreachableCommitCount: 1,
 						},
@@ -162,6 +165,7 @@ describe("DeleteRemoteBranchDialog", () => {
 							kind: "confirm",
 							remote: "origin",
 							branch: "feat/draft",
+							remoteBranch: "feat/draft",
 							tipHash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 							unreachableCommitCount: 0,
 						},
@@ -188,6 +192,7 @@ describe("DeleteRemoteBranchDialog", () => {
 							kind: "confirm",
 							remote: "origin",
 							branch: "feat/merged",
+							remoteBranch: "feat/merged",
 							tipHash: "cccccccccccccccccccccccccccccccccccccccc",
 							unreachableCommitCount: 0,
 						},
@@ -210,6 +215,7 @@ describe("DeleteRemoteBranchDialog", () => {
 							kind: "confirm",
 							remote: "upstream",
 							branch: "feat/open",
+							remoteBranch: "feat/open",
 							tipHash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 							unreachableCommitCount: 0,
 						},
@@ -221,6 +227,50 @@ describe("DeleteRemoteBranchDialog", () => {
 					.shared(PullRequestStateKey, prState)
 					.expect(Locator.attr("data-pr-close-warning", "true"))
 					.toBeAbsent();
+
+				// Custom fetch refspec alias (`origin/stable` -> remote branch `feat/open`) confirms `feat/open` and detects its PR.
+				const mappedAliasScene = yield* HtmlScene.make(
+					DeleteRemoteBranchDialogNoDeps,
+					{
+						repositoryId: "repo-1",
+						remote: "origin",
+						branch: "stable",
+						initialPlan: {
+							kind: "confirm",
+							remote: "origin",
+							branch: "stable",
+							remoteBranch: "feat/open",
+							tipHash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+							unreachableCommitCount: 0,
+						},
+						confirmationChanged: false,
+					},
+				);
+				mappedAliasScene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, prState)
+					.expect(
+						HtmlLocator.role("dialog", { name: "Delete origin/feat/open?" }),
+					)
+					.toExist()
+					.expect(Locator.className("branch-dialog-copy"))
+					.toHaveText(
+						"This deletes branch feat/open on remote origin (tracked locally as origin/stable) for everyone. Local branches are not changed.",
+					)
+					.expect(Locator.attr("data-pr-close-warning", "true"))
+					.toHaveText(/open pull request #42/u)
+					.click(
+						HtmlLocator.role("button", { name: "Delete origin/feat/open" }),
+					)
+					.emitted(
+						DeleteRemoteBranchDialogEvents.Confirmed({
+							remote: "origin",
+							branch: "stable",
+							expectedRemoteBranch: "feat/open",
+							expectedTipHash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+							expectedUnreachableCommitCount: 0,
+						}),
+					);
 			}),
 	);
 
@@ -268,6 +318,7 @@ describe("DeleteRemoteBranchDialog", () => {
 						kind: "confirm",
 						remote: "origin",
 						branch: "feat/a",
+						remoteBranch: "feat/a",
 						tipHash: "4444444444444444444444444444444444444444",
 						unreachableCommitCount: 0,
 					},
@@ -287,6 +338,7 @@ describe("DeleteRemoteBranchDialog", () => {
 						DeleteRemoteBranchDialogEvents.Confirmed({
 							remote: "origin",
 							branch: "feat/a",
+							expectedRemoteBranch: "feat/a",
 							expectedTipHash: "4444444444444444444444444444444444444444",
 							expectedUnreachableCommitCount: 0,
 						}),

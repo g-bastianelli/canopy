@@ -20,6 +20,7 @@ pub enum RemoteBranchDeletePlan {
     Confirm {
         remote: String,
         branch: String,
+        remote_branch: String,
         tip_hash: String,
         unreachable_commit_count: u32,
     },
@@ -37,11 +38,19 @@ pub enum DeleteRemoteBranchResult {
     ConfirmationChanged {
         remote: String,
         branch: String,
+        remote_branch: String,
         tip_hash: String,
         unreachable_commit_count: u32,
     },
     #[serde(rename_all = "camelCase")]
     RefusedDefaultBranch { remote: String, branch: String },
+}
+
+/// Verified parameters required to execute `delete_remote_branch` after confirmation.
+pub(crate) struct RemoteBranchDeleteExpectation {
+    pub(crate) remote_branch: String,
+    pub(crate) tip_hash: String,
+    pub(crate) unreachable_commit_count: u32,
 }
 
 fn ensure_valid_remote_and_branch(remote: &str, branch: &str) -> Result<(), CommandError> {
@@ -63,66 +72,53 @@ fn split_single_glob(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
     Some((prefix, rest))
 }
 
-fn match_refspec_source_for_tracking_ref(spec: &[u8], tracking_ref: &[u8]) -> Option<Vec<u8>> {
-    let without_force = spec.strip_prefix(b"+").unwrap_or(spec);
-    if without_force.starts_with(b"^") {
-        return None;
+fn matches_refspec_pattern(pattern: &[u8], candidate: &[u8]) -> bool {
+    if !pattern.contains(&b'*') {
+        return pattern == candidate;
     }
-    let colon_pos = without_force.iter().position(|&byte| byte == b':')?;
-    let src = &without_force[..colon_pos];
-    let dst = &without_force[colon_pos + 1..];
-    if src.is_empty() || dst.is_empty() {
-        return None;
-    }
+    let Some((prefix, suffix)) = split_single_glob(pattern) else {
+        return false;
+    };
+    candidate
+        .strip_prefix(prefix)
+        .and_then(|rest| rest.strip_suffix(suffix))
+        .is_some()
+}
 
-    if !dst.contains(&b'*') && !src.contains(&b'*') {
-        return (dst == tracking_ref).then(|| src.to_vec());
+fn translate_refspec(from_pat: &[u8], to_pat: &[u8], candidate: &[u8]) -> Option<Vec<u8>> {
+    if !from_pat.contains(&b'*') && !to_pat.contains(&b'*') {
+        return (from_pat == candidate).then(|| to_pat.to_vec());
     }
-
-    let (dst_prefix, dst_suffix) = split_single_glob(dst)?;
-    let (src_prefix, src_suffix) = split_single_glob(src)?;
-    let rest = tracking_ref.strip_prefix(dst_prefix)?;
-    let captured = rest.strip_suffix(dst_suffix)?;
-    if captured.is_empty() {
-        return None;
-    }
-
-    let mut resolved = Vec::with_capacity(src_prefix.len() + captured.len() + src_suffix.len());
-    resolved.extend_from_slice(src_prefix);
+    let (from_prefix, from_suffix) = split_single_glob(from_pat)?;
+    let (to_prefix, to_suffix) = split_single_glob(to_pat)?;
+    let captured = candidate
+        .strip_prefix(from_prefix)?
+        .strip_suffix(from_suffix)?;
+    let mut resolved = Vec::with_capacity(to_prefix.len() + captured.len() + to_suffix.len());
+    resolved.extend_from_slice(to_prefix);
     resolved.extend_from_slice(captured);
-    resolved.extend_from_slice(src_suffix);
+    resolved.extend_from_slice(to_suffix);
     Some(resolved)
 }
 
-fn resolve_remote_source_branch_ref(
-    runner: &ProcessRunner,
-    repo_path: &Path,
+struct ParsedFetchRefspecs<'a> {
+    positives: Vec<(&'a [u8], &'a [u8])>,
+    negatives: Vec<&'a [u8]>,
+}
+
+fn parse_remote_fetch_refspecs<'a>(
+    config_stdout: &'a [u8],
     remote: &str,
-    branch: &str,
-) -> Result<String, CommandError> {
-    let config_output =
-        runner.run_git_config_probe(repo_path, None, ["config", "--list", "--null"])?;
-    if !config_output.success {
-        return Err(CommandError::from_git_failure(
-            config_output.command,
-            config_output.exit_code,
-            &config_output.stdout,
-            &config_output.stderr,
-            FailureClass::Other,
-        ));
-    }
-
-    validate_remote_fetch_config(&config_output.stdout, remote.as_bytes())?;
-
+) -> ParsedFetchRefspecs<'a> {
     let mut fetch_key = Vec::with_capacity(b"remote..fetch".len() + remote.len());
     fetch_key.extend_from_slice(b"remote.");
     fetch_key.extend_from_slice(remote.as_bytes());
     fetch_key.extend_from_slice(b".fetch");
 
-    let tracking_ref = format!("refs/remotes/{remote}/{branch}");
-    let mut matched_sources: Vec<Vec<u8>> = Vec::new();
+    let mut positives = Vec::new();
+    let mut negatives = Vec::new();
 
-    for entry in config_output.stdout.split(|&byte| byte == 0) {
+    for entry in config_stdout.split(|&byte| byte == 0) {
         if entry.is_empty() {
             continue;
         }
@@ -139,8 +135,104 @@ fn resolve_remote_source_branch_ref(
         if val_bytes.is_empty() {
             continue;
         }
-        if let Some(source) =
-            match_refspec_source_for_tracking_ref(val_bytes, tracking_ref.as_bytes())
+        let without_force = val_bytes.strip_prefix(b"+").unwrap_or(val_bytes);
+        if let Some(neg_pattern) = without_force.strip_prefix(b"^") {
+            if !neg_pattern.is_empty() {
+                negatives.push(neg_pattern);
+            }
+            continue;
+        }
+        if let Some(colon_pos) = without_force.iter().position(|&byte| byte == b':') {
+            let src = &without_force[..colon_pos];
+            let dst = &without_force[colon_pos + 1..];
+            if !src.is_empty() && !dst.is_empty() {
+                positives.push((src, dst));
+            }
+        }
+    }
+
+    ParsedFetchRefspecs {
+        positives,
+        negatives,
+    }
+}
+
+fn is_excluded_by_negative_refspecs(negatives: &[&[u8]], ref_bytes: &[u8]) -> bool {
+    negatives
+        .iter()
+        .any(|pattern| matches_refspec_pattern(pattern, ref_bytes))
+}
+
+fn ensure_direct_tracking_ref(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    tracking_ref: &str,
+) -> Result<(), CommandError> {
+    let symref = runner.run_git_output(
+        repo_path,
+        GitRunMode::Read,
+        ["symbolic-ref", "--quiet", tracking_ref],
+    )?;
+    if symref.success {
+        return Err(CommandError::internal(format!(
+            "Refused remote deletion because `{tracking_ref}` is a symbolic ref."
+        )));
+    }
+    if symref.exit_code == Some(1) {
+        return Ok(());
+    }
+    Err(CommandError::from_git_failure(
+        symref.command,
+        symref.exit_code,
+        &symref.stdout,
+        &symref.stderr,
+        FailureClass::Other,
+    ))
+}
+
+enum ResolvedRemoteTarget {
+    Branch {
+        source_ref: String,
+        remote_branch: String,
+    },
+    RefusedDefaultBranch,
+}
+
+fn resolve_remote_target(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    remote: &str,
+    branch: &str,
+    default_tracking_branch: Option<&str>,
+) -> Result<ResolvedRemoteTarget, CommandError> {
+    let config_output =
+        runner.run_git_config_probe(repo_path, None, ["config", "--list", "--null"])?;
+    if !config_output.success {
+        return Err(CommandError::from_git_failure(
+            config_output.command,
+            config_output.exit_code,
+            &config_output.stdout,
+            &config_output.stderr,
+            FailureClass::Other,
+        ));
+    }
+
+    validate_remote_fetch_config(&config_output.stdout, remote.as_bytes())?;
+
+    let tracking_ref = format!("refs/remotes/{remote}/{branch}");
+    ensure_direct_tracking_ref(runner, repo_path, &tracking_ref)?;
+
+    let refspecs = parse_remote_fetch_refspecs(&config_output.stdout, remote);
+    if is_excluded_by_negative_refspecs(&refspecs.negatives, tracking_ref.as_bytes()) {
+        return Err(CommandError::internal(format!(
+            "Refused remote deletion because `{tracking_ref}` is excluded by a negative fetch refspec."
+        )));
+    }
+
+    let mut matched_sources: Vec<Vec<u8>> = Vec::new();
+    for &(src, dst) in &refspecs.positives {
+        if let Some(source) = translate_refspec(dst, src, tracking_ref.as_bytes())
+            && !is_excluded_by_negative_refspecs(&refspecs.negatives, &source)
             && !matched_sources.contains(&source)
         {
             matched_sources.push(source);
@@ -163,16 +255,56 @@ fn resolve_remote_source_branch_ref(
             "Refused remote deletion because `{tracking_ref}` maps to a non-UTF-8 remote ref."
         ))
     })?;
-    if source_ref
+    let Some(remote_branch) = source_ref
         .strip_prefix("refs/heads/")
-        .is_none_or(str::is_empty)
-    {
+        .filter(|name| !name.is_empty())
+    else {
         return Err(CommandError::internal(format!(
             "Refused remote deletion because `{tracking_ref}` maps to `{source_ref}`, which is not a branch under `refs/heads/`."
         )));
+    };
+
+    // Collect every tracking destination mapped from `source_ref` so we detect
+    // default-branch aliases, symbolic destinations, and multi-destination ambiguity.
+    let mut mapped_destinations: Vec<Vec<u8>> = Vec::new();
+    for &(src, dst) in &refspecs.positives {
+        if let Some(destination) = translate_refspec(src, dst, source_bytes)
+            && !is_excluded_by_negative_refspecs(&refspecs.negatives, &destination)
+            && !mapped_destinations.contains(&destination)
+        {
+            mapped_destinations.push(destination);
+        }
     }
 
-    Ok(source_ref.to_owned())
+    if let Some(default_branch) = default_tracking_branch {
+        let default_tracking_ref = format!("refs/remotes/{remote}/{default_branch}");
+        if mapped_destinations
+            .iter()
+            .any(|dst| dst.as_slice() == default_tracking_ref.as_bytes())
+        {
+            return Ok(ResolvedRemoteTarget::RefusedDefaultBranch);
+        }
+    }
+
+    if mapped_destinations.len() > 1 {
+        return Err(CommandError::internal(format!(
+            "Refused remote deletion because multiple tracking refs map to `{source_ref}` on `{remote}`."
+        )));
+    }
+
+    for dst in &mapped_destinations {
+        let dst_str = std::str::from_utf8(dst).map_err(|_| {
+            CommandError::internal(format!(
+                "Refused remote deletion because `{source_ref}` maps to a non-UTF-8 tracking ref."
+            ))
+        })?;
+        ensure_direct_tracking_ref(runner, repo_path, dst_str)?;
+    }
+
+    Ok(ResolvedRemoteTarget::Branch {
+        source_ref: source_ref.to_owned(),
+        remote_branch: remote_branch.to_owned(),
+    })
 }
 
 /// Resolves the default branch for `remote` from `refs/remotes/<remote>/HEAD`
@@ -289,9 +421,8 @@ fn inspect_remote_branch_delete_with_source(
     let full_ref = format!("refs/remotes/{remote}/{branch}");
 
     for _ in 0..3 {
-        if let Some(default_branch) = read_remote_default_branch(runner, repo_path, remote)?
-            && default_branch == branch
-        {
+        let default_branch = read_remote_default_branch(runner, repo_path, remote)?;
+        if default_branch.as_deref() == Some(branch) {
             return Ok((
                 RemoteBranchDeletePlan::RefusedDefaultBranch {
                     remote: remote.to_owned(),
@@ -301,7 +432,28 @@ fn inspect_remote_branch_delete_with_source(
             ));
         }
 
-        let source_ref = resolve_remote_source_branch_ref(runner, repo_path, remote, branch)?;
+        let (source_ref, remote_branch) = match resolve_remote_target(
+            runner,
+            repo_path,
+            remote,
+            branch,
+            default_branch.as_deref(),
+        )? {
+            ResolvedRemoteTarget::RefusedDefaultBranch => {
+                return Ok((
+                    RemoteBranchDeletePlan::RefusedDefaultBranch {
+                        remote: remote.to_owned(),
+                        branch: branch.to_owned(),
+                    },
+                    None,
+                ));
+            }
+            ResolvedRemoteTarget::Branch {
+                source_ref,
+                remote_branch,
+            } => (source_ref, remote_branch),
+        };
+
         let tip_hash = read_remote_branch_tip_hash(runner, repo_path, remote, branch)?;
         let unreachable_commit_count =
             count_commits_only_reachable_from_ref(runner, repo_path, &full_ref)?;
@@ -311,6 +463,7 @@ fn inspect_remote_branch_delete_with_source(
                 RemoteBranchDeletePlan::Confirm {
                     remote: remote.to_owned(),
                     branch: branch.to_owned(),
+                    remote_branch,
                     tip_hash,
                     unreachable_commit_count,
                 },
@@ -338,37 +491,45 @@ pub(crate) fn inspect_remote_branch_delete(
 }
 
 /// Deletes `branch` on `remote` using
-/// `git push --delete --no-follow-tags --force-with-lease=<src>:<expected_tip> -- <remote> <src>`
-/// after verifying default-branch refusal, fetch-refspec safety, and tip/count
-/// stability (AC-105, AC-106, AC-093).
+/// `git push --delete --no-follow-tags --no-recurse-submodules --force-with-lease=<src>:<expected_tip> -- <remote> <src>`
+/// after verifying default-branch refusal, fetch-refspec safety, and confirmed
+/// remote branch/tip/count stability (AC-105, AC-106, AC-093).
 pub(crate) fn delete_remote_branch(
     runner: &ProcessRunner,
     repo_path: &Path,
     remote: &str,
     branch: &str,
-    expected_tip_hash: &str,
-    expected_unreachable_commit_count: u32,
+    expected: &RemoteBranchDeleteExpectation,
 ) -> Result<DeleteRemoteBranchResult, CommandError> {
     let (plan, source_ref) =
         inspect_remote_branch_delete_with_source(runner, repo_path, remote, branch)?;
-    let (remote, branch, tip_hash, unreachable_commit_count) = match plan {
+    let (remote, branch, remote_branch, tip_hash, unreachable_commit_count) = match plan {
         RemoteBranchDeletePlan::RefusedDefaultBranch { remote, branch } => {
             return Ok(DeleteRemoteBranchResult::RefusedDefaultBranch { remote, branch });
         }
         RemoteBranchDeletePlan::Confirm {
             remote,
             branch,
+            remote_branch,
             tip_hash,
             unreachable_commit_count,
-        } => (remote, branch, tip_hash, unreachable_commit_count),
+        } => (
+            remote,
+            branch,
+            remote_branch,
+            tip_hash,
+            unreachable_commit_count,
+        ),
     };
 
-    if tip_hash != expected_tip_hash
-        || unreachable_commit_count != expected_unreachable_commit_count
+    if remote_branch != expected.remote_branch
+        || tip_hash != expected.tip_hash
+        || unreachable_commit_count != expected.unreachable_commit_count
     {
         return Ok(DeleteRemoteBranchResult::ConfirmationChanged {
             remote,
             branch,
+            remote_branch,
             tip_hash,
             unreachable_commit_count,
         });
@@ -387,6 +548,7 @@ pub(crate) fn delete_remote_branch(
             "push",
             "--delete",
             "--no-follow-tags",
+            "--no-recurse-submodules",
             &lease_arg,
             "--",
             &remote,
@@ -519,6 +681,18 @@ mod tests {
             .collect()
     }
 
+    fn expect(
+        remote_branch: &str,
+        tip_hash: &str,
+        unreachable_commit_count: u32,
+    ) -> RemoteBranchDeleteExpectation {
+        RemoteBranchDeleteExpectation {
+            remote_branch: remote_branch.to_owned(),
+            tip_hash: tip_hash.to_owned(),
+            unreachable_commit_count,
+        }
+    }
+
     #[test]
     fn deletes_remote_branch_removes_tracking_ref_and_keeps_local_branch_intact() {
         let runner = real_git_runner();
@@ -546,8 +720,13 @@ mod tests {
         );
         git_run(&runner, &local_dir, ["switch", "main"]);
 
-        // Enable push.followTags and add an annotated tag on main; deletion must NOT push it.
+        // Enable push.followTags and push.recurseSubmodules=only; deletion must still run cleanly without pushing tags.
         git_run(&runner, &local_dir, ["config", "push.followTags", "true"]);
+        git_run(
+            &runner,
+            &local_dir,
+            ["config", "push.recurseSubmodules", "only"],
+        );
         git_run(
             &runner,
             &local_dir,
@@ -572,14 +751,20 @@ mod tests {
             RemoteBranchDeletePlan::Confirm {
                 remote: "origin".to_owned(),
                 branch: "feat/shared".to_owned(),
+                remote_branch: "feat/shared".to_owned(),
                 tip_hash: shared_tip.clone(),
                 unreachable_commit_count: 0,
             }
         );
 
-        let result =
-            delete_remote_branch(&runner, &local_dir, "origin", "feat/shared", &shared_tip, 0)
-                .expect("delete remote branch");
+        let result = delete_remote_branch(
+            &runner,
+            &local_dir,
+            "origin",
+            "feat/shared",
+            &expect("feat/shared", &shared_tip, 0),
+        )
+        .expect("delete remote branch");
         assert_eq!(
             result,
             DeleteRemoteBranchResult::Deleted {
@@ -647,13 +832,20 @@ mod tests {
             RemoteBranchDeletePlan::Confirm {
                 remote: "origin".to_owned(),
                 branch: "release-1".to_owned(),
+                remote_branch: "release-1".to_owned(),
                 tip_hash: tip.clone(),
                 unreachable_commit_count: 2,
             }
         );
 
-        let result = delete_remote_branch(&runner, &local_dir, "origin", "release-1", &tip, 2)
-            .expect("delete remote branch");
+        let result = delete_remote_branch(
+            &runner,
+            &local_dir,
+            "origin",
+            "release-1",
+            &expect("release-1", &tip, 2),
+        )
+        .expect("delete remote branch");
         assert_eq!(
             result,
             DeleteRemoteBranchResult::Deleted {
@@ -711,8 +903,14 @@ mod tests {
             }
         );
 
-        let delete_res = delete_remote_branch(&runner, &cloned_dir, "origin", "main", &main_tip, 0)
-            .expect("refuse default branch delete");
+        let delete_res = delete_remote_branch(
+            &runner,
+            &cloned_dir,
+            "origin",
+            "main",
+            &expect("main", &main_tip, 0),
+        )
+        .expect("refuse default branch delete");
         assert_eq!(
             delete_res,
             DeleteRemoteBranchResult::RefusedDefaultBranch {
@@ -745,6 +943,7 @@ mod tests {
             RemoteBranchDeletePlan::Confirm {
                 remote: "origin".to_owned(),
                 branch: "main".to_owned(),
+                remote_branch: "main".to_owned(),
                 tip_hash: main_tip,
                 unreachable_commit_count: 1,
             }
@@ -773,26 +972,35 @@ mod tests {
 
         clone_from_bare(&runner, &bare_dir, &local_dir);
 
-        // Server moves ahead while local_dir has NOT fetched: force-with-lease must reject!
         let new_tip = commit_file(&runner, &seed_dir, "m.txt", "2\n", "second");
         git_run(&runner, &seed_dir, ["push", "origin", "feat/moving"]);
 
-        let lease_err =
-            delete_remote_branch(&runner, &local_dir, "origin", "feat/moving", &old_tip, 1)
-                .expect_err("unfetched server advance must be rejected by --force-with-lease");
+        let lease_err = delete_remote_branch(
+            &runner,
+            &local_dir,
+            "origin",
+            "feat/moving",
+            &expect("feat/moving", &old_tip, 1),
+        )
+        .expect_err("unfetched server advance must be rejected by --force-with-lease");
         assert_eq!(lease_err.failure_class, FailureClass::Other);
         assert!(list_remote_heads(&runner, &bare_dir).contains(&"feat/moving".to_owned()));
 
-        // Once fetched, stale confirmation reports ConfirmationChanged cleanly.
         git_run(&runner, &local_dir, ["fetch", "origin"]);
-        let result =
-            delete_remote_branch(&runner, &local_dir, "origin", "feat/moving", &old_tip, 1)
-                .expect("stale confirmation check");
+        let result = delete_remote_branch(
+            &runner,
+            &local_dir,
+            "origin",
+            "feat/moving",
+            &expect("feat/moving", &old_tip, 1),
+        )
+        .expect("stale confirmation check");
         assert_eq!(
             result,
             DeleteRemoteBranchResult::ConfirmationChanged {
                 remote: "origin".to_owned(),
                 branch: "feat/moving".to_owned(),
+                remote_branch: "feat/moving".to_owned(),
                 tip_hash: new_tip,
                 unreachable_commit_count: 2,
             }
@@ -800,25 +1008,31 @@ mod tests {
         assert!(list_remote_heads(&runner, &bare_dir).contains(&"feat/moving".to_owned()));
     }
 
-    #[test]
-    fn resolves_custom_fetch_refspec_and_refuses_unsafe_local_ref_destination() {
-        let runner = real_git_runner();
-        let temp = TempDir::new().expect("temp dir");
+    fn setup_bare_seed_with_main(
+        runner: &ProcessRunner,
+        temp: &TempDir,
+    ) -> (PathBuf, PathBuf, String, String) {
         let bare_dir = temp.path().join("remote.git");
         let seed_dir = temp.path().join("seed");
-        let local_dir = temp.path().join("local");
-
-        init_bare_remote(&runner, &bare_dir);
-        init_work_repo(&runner, &seed_dir);
-        let main_tip = commit_file(&runner, &seed_dir, "base.txt", "1\n", "base");
+        init_bare_remote(runner, &bare_dir);
+        init_work_repo(runner, &seed_dir);
+        let main_tip = commit_file(runner, &seed_dir, "base.txt", "1\n", "base");
         let bare_arg = bare_dir.to_string_lossy().into_owned();
-        git_run(&runner, &seed_dir, ["remote", "add", "origin", &bare_arg]);
-        git_run(&runner, &seed_dir, ["push", "-u", "origin", "main"]);
+        git_run(runner, &seed_dir, ["remote", "add", "origin", &bare_arg]);
+        git_run(runner, &seed_dir, ["push", "-u", "origin", "main"]);
+        (bare_dir, seed_dir, bare_arg, main_tip)
+    }
+
+    #[test]
+    fn handles_empty_wildcard_custom_refspec_and_confirms_remote_branch() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let (bare_dir, seed_dir, bare_arg, main_tip) = setup_bare_seed_with_main(&runner, &temp);
+        let local_dir = temp.path().join("local");
 
         git_run(&runner, &seed_dir, ["switch", "-c", "release"]);
         let release_tip = commit_file(&runner, &seed_dir, "rel.txt", "1\n", "release commit");
         git_run(&runner, &seed_dir, ["push", "origin", "release"]);
-        // Also create `stable` on remote pointing to the same commit so wrong-branch targeting is testable.
         git_run(
             &runner,
             &seed_dir,
@@ -831,22 +1045,59 @@ mod tests {
 
         init_work_repo(&runner, &local_dir);
         git_run(&runner, &local_dir, ["remote", "add", "origin", &bare_arg]);
+        // Partial wildcard with empty match (`release* -> stable*`) maps `origin/stable` -> `refs/heads/release`.
         git_run(
             &runner,
             &local_dir,
             [
                 "config",
                 "remote.origin.fetch",
-                "+refs/heads/release:refs/remotes/origin/stable",
+                "+refs/heads/release*:refs/remotes/origin/stable*",
             ],
         );
         git_run(&runner, &local_dir, ["fetch", "origin"]);
         git_run(&runner, &local_dir, ["branch", "local-work", &main_tip]);
 
-        // Deleting tracking ref `origin/stable` must target `refs/heads/release`, NOT `refs/heads/stable`.
-        let deleted =
-            delete_remote_branch(&runner, &local_dir, "origin", "stable", &release_tip, 1)
-                .expect("custom refspec deletes mapped source branch");
+        let custom_plan = inspect_remote_branch_delete(&runner, &local_dir, "origin", "stable")
+            .expect("inspect custom refspec");
+        assert_eq!(
+            custom_plan,
+            RemoteBranchDeletePlan::Confirm {
+                remote: "origin".to_owned(),
+                branch: "stable".to_owned(),
+                remote_branch: "release".to_owned(),
+                tip_hash: release_tip.clone(),
+                unreachable_commit_count: 1,
+            }
+        );
+
+        let changed = delete_remote_branch(
+            &runner,
+            &local_dir,
+            "origin",
+            "stable",
+            &expect("stable", &release_tip, 1),
+        )
+        .expect("mismatch remote_branch returns ConfirmationChanged");
+        assert_eq!(
+            changed,
+            DeleteRemoteBranchResult::ConfirmationChanged {
+                remote: "origin".to_owned(),
+                branch: "stable".to_owned(),
+                remote_branch: "release".to_owned(),
+                tip_hash: release_tip.clone(),
+                unreachable_commit_count: 1,
+            }
+        );
+
+        let deleted = delete_remote_branch(
+            &runner,
+            &local_dir,
+            "origin",
+            "stable",
+            &expect("release", &release_tip, 1),
+        )
+        .expect("custom refspec deletes mapped source branch");
         assert_eq!(
             deleted,
             DeleteRemoteBranchResult::Deleted {
@@ -857,6 +1108,189 @@ mod tests {
         let remaining_heads = list_remote_heads(&runner, &bare_dir);
         assert!(!remaining_heads.contains(&"release".to_owned()));
         assert!(remaining_heads.contains(&"stable".to_owned()));
+    }
+
+    #[test]
+    fn handles_negative_fetch_refspec_exclusion() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let (bare_dir, seed_dir, bare_arg, main_tip) = setup_bare_seed_with_main(&runner, &temp);
+        let local_dir = temp.path().join("local");
+
+        git_run(&runner, &seed_dir, ["switch", "-c", "release"]);
+        let release_tip = commit_file(&runner, &seed_dir, "rel.txt", "1\n", "release commit");
+        git_run(
+            &runner,
+            &seed_dir,
+            [
+                "push",
+                "origin",
+                &format!("{release_tip}:refs/heads/stable"),
+            ],
+        );
+        git_run(&runner, &seed_dir, ["switch", "-c", "feature"]);
+        let feature_tip = commit_file(&runner, &seed_dir, "feat.txt", "1\n", "feature commit");
+        git_run(&runner, &seed_dir, ["push", "origin", "feature"]);
+
+        // Negative refspec (`^refs/heads/stable`) excludes `stable` from `stable*`, so explicit
+        // `refs/heads/feature:refs/remotes/origin/stable` resolves `origin/stable` uniquely to `feature`.
+        init_work_repo(&runner, &local_dir);
+        git_run(&runner, &local_dir, ["remote", "add", "origin", &bare_arg]);
+        git_run(&runner, &local_dir, ["fetch", "origin", "main"]);
+        git_run(&runner, &local_dir, ["branch", "local-work", &main_tip]);
+        git_run(
+            &runner,
+            &local_dir,
+            [
+                "config",
+                "remote.origin.fetch",
+                "+refs/heads/stable*:refs/remotes/origin/stable*",
+            ],
+        );
+        git_run(
+            &runner,
+            &local_dir,
+            [
+                "config",
+                "--add",
+                "remote.origin.fetch",
+                "^refs/heads/stable",
+            ],
+        );
+        git_run(
+            &runner,
+            &local_dir,
+            [
+                "config",
+                "--add",
+                "remote.origin.fetch",
+                "+refs/heads/feature:refs/remotes/origin/stable",
+            ],
+        );
+        git_run(&runner, &local_dir, ["fetch", "origin"]);
+        let neg_plan = inspect_remote_branch_delete(&runner, &local_dir, "origin", "stable")
+            .expect("negative refspec excludes stable and resolves feature");
+        assert_eq!(
+            neg_plan,
+            RemoteBranchDeletePlan::Confirm {
+                remote: "origin".to_owned(),
+                branch: "stable".to_owned(),
+                remote_branch: "feature".to_owned(),
+                tip_hash: feature_tip,
+                unreachable_commit_count: 2,
+            }
+        );
+        assert!(list_remote_heads(&runner, &bare_dir).contains(&"feature".to_owned()));
+    }
+
+    #[test]
+    fn refuses_symbolic_tracking_refs_and_default_branch_aliases() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let (bare_dir, _seed_dir, _bare_arg, main_tip) = setup_bare_seed_with_main(&runner, &temp);
+        let local_dir = temp.path().join("local");
+
+        clone_from_bare(&runner, &bare_dir, &local_dir);
+        git_run(&runner, &local_dir, ["branch", "local-work", &main_tip]);
+
+        // Symbolic tracking ref pointing to a local branch must be refused without touching local branch.
+        git_run(
+            &runner,
+            &local_dir,
+            [
+                "symbolic-ref",
+                "refs/remotes/origin/sym-alias",
+                "refs/heads/local-work",
+            ],
+        );
+        let sym_err = inspect_remote_branch_delete(&runner, &local_dir, "origin", "sym-alias")
+            .expect_err("symbolic tracking ref must be refused");
+        assert!(sym_err.message.contains("symbolic ref"));
+
+        // Multiple tracking aliases for `refs/heads/main` (one being origin/HEAD's target) must refuse alias as default branch.
+        git_run(
+            &runner,
+            &local_dir,
+            [
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        git_run(
+            &runner,
+            &local_dir,
+            [
+                "config",
+                "remote.origin.fetch",
+                "+refs/heads/main:refs/remotes/origin/main",
+            ],
+        );
+        git_run(
+            &runner,
+            &local_dir,
+            [
+                "config",
+                "--add",
+                "remote.origin.fetch",
+                "+refs/heads/main:refs/remotes/origin/main-alias",
+            ],
+        );
+        git_run(
+            &runner,
+            &local_dir,
+            ["update-ref", "refs/remotes/origin/main-alias", &main_tip],
+        );
+        let alias_default_plan =
+            inspect_remote_branch_delete(&runner, &local_dir, "origin", "main-alias")
+                .expect("alias pointing to default source refuses as default branch");
+        assert_eq!(
+            alias_default_plan,
+            RemoteBranchDeletePlan::RefusedDefaultBranch {
+                remote: "origin".to_owned(),
+                branch: "main-alias".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn refuses_multi_tracking_aliases_and_unsafe_local_destinations() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let (bare_dir, _seed_dir, _bare_arg, main_tip) = setup_bare_seed_with_main(&runner, &temp);
+        let local_dir = temp.path().join("local");
+
+        clone_from_bare(&runner, &bare_dir, &local_dir);
+        git_run(&runner, &local_dir, ["branch", "local-work", &main_tip]);
+
+        // Multiple tracking refs for a non-default source branch must be refused.
+        git_run(
+            &runner,
+            &local_dir,
+            [
+                "config",
+                "remote.origin.fetch",
+                "+refs/heads/topic:refs/remotes/origin/topic-a",
+            ],
+        );
+        git_run(
+            &runner,
+            &local_dir,
+            [
+                "config",
+                "--add",
+                "remote.origin.fetch",
+                "+refs/heads/topic:refs/remotes/origin/topic-b",
+            ],
+        );
+        git_run(
+            &runner,
+            &local_dir,
+            ["update-ref", "refs/remotes/origin/topic-a", &main_tip],
+        );
+        let multi_err = inspect_remote_branch_delete(&runner, &local_dir, "origin", "topic-a")
+            .expect_err("multiple tracking refs for same source must be refused");
+        assert!(multi_err.message.contains("multiple tracking refs"));
 
         // Unsafe fetch refspec targeting `refs/heads/local-work` must be refused before any push.
         git_run(
@@ -869,12 +1303,7 @@ mod tests {
                 "+refs/heads/stable:refs/heads/local-work",
             ],
         );
-        git_run(
-            &runner,
-            &local_dir,
-            ["update-ref", "refs/remotes/origin/stable", &release_tip],
-        );
-        let unsafe_err = inspect_remote_branch_delete(&runner, &local_dir, "origin", "stable")
+        let unsafe_err = inspect_remote_branch_delete(&runner, &local_dir, "origin", "topic-a")
             .expect_err("unsafe fetch refspec targeting local refs must be refused");
         assert!(unsafe_err.message.contains("outside `refs/remotes/`"));
         let (refs, _) = read_refs(&runner, &local_dir).expect("read refs");
@@ -905,13 +1334,10 @@ mod tests {
 
         clone_from_bare(&runner, &bare_dir, &local_dir);
 
-        // Add another branch on bare_dir that local_dir has NOT fetched yet, to prove
-        // a failed remote delete does NOT run a fetch.
         git_run(&runner, &seed_dir, ["switch", "-c", "feat/unfetched"]);
         commit_file(&runner, &seed_dir, "u.txt", "1\n", "unfetched");
         git_run(&runner, &seed_dir, ["push", "origin", "feat/unfetched"]);
 
-        // Install and pin a pre-receive hook on the bare remote refusing deletions.
         let hooks_dir = bare_dir.join("hooks");
         fs::create_dir_all(&hooks_dir).expect("create hooks dir");
         git_run(
@@ -931,8 +1357,14 @@ mod tests {
         perms.set_mode(0o755);
         fs::set_permissions(&hook_path, perms).expect("chmod hook");
 
-        let err = delete_remote_branch(&runner, &local_dir, "origin", "feat/protected", &tip, 1)
-            .expect_err("hook refusal must return CommandError");
+        let err = delete_remote_branch(
+            &runner,
+            &local_dir,
+            "origin",
+            "feat/protected",
+            &expect("feat/protected", &tip, 1),
+        )
+        .expect_err("hook refusal must return CommandError");
         assert_eq!(err.failure_class, FailureClass::Other);
         assert!(
             err.output.contains("deletion refused by remote policy"),
@@ -941,7 +1373,7 @@ mod tests {
         );
         let cmd = err.command.as_deref().expect("command string");
         assert!(
-            cmd.contains("git push --delete --no-follow-tags")
+            cmd.contains("git push --delete --no-follow-tags --no-recurse-submodules")
                 && cmd.contains("origin refs/heads/feat/protected"),
             "unexpected command string: {cmd}"
         );

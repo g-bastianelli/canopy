@@ -89,6 +89,7 @@ export class DeleteRemoteBranch extends Command.Service<DeleteRemoteBranch>()(
 			repositoryId: Schema.String,
 			remote: Schema.String,
 			branch: Schema.String,
+			expectedRemoteBranch: Schema.String,
 			expectedTipHash: Schema.String,
 			expectedUnreachableCommitCount: Schema.Finite,
 		},
@@ -102,6 +103,7 @@ export class DeleteRemoteBranch extends Command.Service<DeleteRemoteBranch>()(
 				readonly repositoryId: string;
 				readonly remote: string;
 				readonly branch: string;
+				readonly expectedRemoteBranch: string;
 				readonly expectedTipHash: string;
 				readonly expectedUnreachableCommitCount: number;
 			}) =>
@@ -110,6 +112,7 @@ export class DeleteRemoteBranch extends Command.Service<DeleteRemoteBranch>()(
 						args.repositoryId,
 						args.remote,
 						args.branch,
+						args.expectedRemoteBranch,
 						args.expectedTipHash,
 						args.expectedUnreachableCommitCount,
 					)

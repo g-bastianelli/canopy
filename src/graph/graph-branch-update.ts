@@ -118,6 +118,7 @@ export const branchUpdateHandlers = {
 		args: {
 			readonly remote: string;
 			readonly branch: string;
+			readonly expectedRemoteBranch: string;
 			readonly expectedTipHash: string;
 			readonly expectedUnreachableCommitCount: number;
 		},

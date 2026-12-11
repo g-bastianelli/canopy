@@ -61,6 +61,7 @@ export interface BranchesService {
 		repositoryId: RepositoryId,
 		remote: string,
 		branch: string,
+		expectedRemoteBranch: string,
 		expectedTipHash: string,
 		expectedUnreachableCommitCount: number,
 	) => Effect.Effect<DeleteRemoteBranchResult, CommandError>;
@@ -170,6 +171,7 @@ export function makeBranchesService(
 			repositoryId,
 			remote,
 			branch,
+			expectedRemoteBranch,
 			expectedTipHash,
 			expectedUnreachableCommitCount,
 		) =>
@@ -181,6 +183,7 @@ export function makeBranchesService(
 					repositoryId,
 					remote,
 					branch,
+					expectedRemoteBranch,
 					expectedTipHash,
 					expectedUnreachableCommitCount,
 				},
