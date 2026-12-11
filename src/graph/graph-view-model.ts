@@ -51,6 +51,7 @@ export const GraphViewModel = Schema.Struct({
 	branchDialog: Schema.NullOr(BranchDialogState),
 	branchDialogRevision: Schema.Finite,
 	branchError: Schema.NullOr(BranchErrorSchema),
+	workingCopyDialogOpen: Schema.Boolean,
 });
 export type GraphViewModel = typeof GraphViewModel.Type;
 
@@ -146,6 +147,7 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 	FailedDeleteBranch: { error: CommandErrorSchema },
 	RequestedOpenWorktreeFromDialog: { worktree: WorktreeActivation },
 	DismissedBranchError: {},
+	WorkingCopyDialogOpenChanged: { open: Schema.Boolean },
 	ChangedOperationState: {},
 });
 export type GraphViewMessage = typeof GraphViewMessage.Type;
@@ -183,5 +185,6 @@ export function createInitialGraphModel(
 		branchDialog: null,
 		branchDialogRevision: 0,
 		branchError: null,
+		workingCopyDialogOpen: false,
 	};
 }

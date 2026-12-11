@@ -47,6 +47,8 @@ export function renderGraphDetailPane(
 				SelectedEntry: ({ entryKey }) =>
 					GraphViewMessage.SelectedWorkingCopyEntry({ entryKey }),
 				RequestedClose: () => GraphViewMessage.ClearedSelection(),
+				DialogOpenChanged: ({ open }) =>
+					GraphViewMessage.WorkingCopyDialogOpenChanged({ open }),
 			},
 		});
 	}

@@ -69,6 +69,30 @@ export function workingCopyEntryKey(entry: WorkingCopyEntry): string {
 	return `${entry.side}:${entry.pathBytes.join(",")}`;
 }
 
+export function isDiscardableUnstagedEntry(entry: WorkingCopyEntry): boolean {
+	if (
+		entry.side !== "unstaged" ||
+		entry.conflicted ||
+		entry.changeType === "conflicted"
+	) {
+		return false;
+	}
+	if (
+		entry.changeType === "renamed" ||
+		entry.changeType === "copied" ||
+		entry.oldPathBytes !== null
+	) {
+		return false;
+	}
+	if (
+		entry.changeType === "untracked" &&
+		(entry.pathBytes.at(-1) === 47 || entry.path.endsWith("/"))
+	) {
+		return false;
+	}
+	return true;
+}
+
 export function partitionWorkingCopyEntries(
 	entries: ReadonlyArray<WorkingCopyEntry>,
 ): {

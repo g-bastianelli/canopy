@@ -68,6 +68,10 @@ export function applySnapshotLoaded(
 			model.selectedWorkingCopyEntryKey,
 			workingCopy,
 		),
+		workingCopyDialogOpen:
+			selectedRowId === WORKING_COPY_ROW_ID
+				? model.workingCopyDialogOpen
+				: false,
 		openOverflowRowId: overflowStillExists ? model.openOverflowRowId : null,
 		hoverOverflowRowId: hoverOverflowStillExists
 			? model.hoverOverflowRowId
@@ -140,6 +144,10 @@ export function applyReloadedGraph(
 			model.selectedWorkingCopyEntryKey,
 			effectiveWorkingCopy,
 		),
+		workingCopyDialogOpen:
+			nextSelectedRowId === WORKING_COPY_ROW_ID
+				? model.workingCopyDialogOpen
+				: false,
 		openOverflowRowId:
 			model.openOverflowRowId !== null &&
 			data.rows.some((row) => row.id === model.openOverflowRowId)
@@ -232,6 +240,8 @@ export function selectRowPatch(model: GraphViewModel, rowId: string) {
 		selectedCommitHash: resolveCommitHashForRowId(model.data?.rows, rowId),
 		selectedWorkingCopyEntryKey:
 			rowId === WORKING_COPY_ROW_ID ? model.selectedWorkingCopyEntryKey : null,
+		workingCopyDialogOpen:
+			rowId === WORKING_COPY_ROW_ID ? model.workingCopyDialogOpen : false,
 		openOverflowRowId: null,
 		hoverOverflowRowId: null,
 		suppressedHoverOverflowRowId: null,

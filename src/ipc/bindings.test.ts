@@ -8,6 +8,9 @@ import type {
 	CreateBranchResult,
 	DeleteLocalBranchResult,
 	DiffLineKind,
+	DiscardEntryKind,
+	DiscardTarget,
+	DiscardUnstagedResult,
 	FailureClass,
 	FileChangeStatus,
 	FileDiff,
@@ -305,6 +308,20 @@ function formatRepositoryOperation(op: RepositoryOperation): string {
 		}
 		default: {
 			return assertNever(op);
+		}
+	}
+}
+
+function formatDiscardEntryKind(kind: DiscardEntryKind): string {
+	switch (kind) {
+		case "tracked": {
+			return "tracked";
+		}
+		case "untracked": {
+			return "untracked";
+		}
+		default: {
+			return assertNever(kind);
 		}
 	}
 }
@@ -608,5 +625,27 @@ describe("generated IPC bindings", () => {
 		expect(
 			Schema.decodeUnknownSync(WorkingCopyStatusSchema)(rawStatus),
 		).toEqual(status);
+	});
+
+	it("exposes DiscardTarget and DiscardUnstagedResult contract types", () => {
+		const target: DiscardTarget = {
+			pathBytes: Array.from(new TextEncoder().encode("src/app.ts")),
+			kind: "tracked",
+		};
+		const untrackedTarget: DiscardTarget = {
+			pathBytes: Array.from(new TextEncoder().encode("notes.txt")),
+			kind: "untracked",
+		};
+		const result: DiscardUnstagedResult = {
+			restoredTrackedCount: 1,
+			deletedUntrackedCount: 1,
+			skippedConflictedCount: 0,
+		};
+
+		expect(formatDiscardEntryKind(target.kind)).toBe("tracked");
+		expect(formatDiscardEntryKind(untrackedTarget.kind)).toBe("untracked");
+		expect(result.restoredTrackedCount).toBe(1);
+		expect(result.deletedUntrackedCount).toBe(1);
+		expect(result.skippedConflictedCount).toBe(0);
 	});
 });

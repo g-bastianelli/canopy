@@ -84,6 +84,12 @@ export type RepositoryOperation = "none" | "merge" | "rebase" | "cherryPick";
 
 export type WorkingCopyStatus = { entries: Array<WorkingCopyEntry>, changedFileCount: number, operation: RepositoryOperation, };
 
+export type DiscardEntryKind = "tracked" | "untracked";
+
+export type DiscardTarget = { pathBytes: Array<number>, kind: DiscardEntryKind, };
+
+export type DiscardUnstagedResult = { restoredTrackedCount: number, deletedUntrackedCount: number, skippedConflictedCount: number, };
+
 export type ParadevWorkspace = { id: string, worktreePath: string, branch: string | null, url: string | null, };
 
 export type OpenWorktreeResult = { "kind": "openedInParadev", workspace: ParadevWorkspace, } | { "kind": "openedInCanopyTab", snapshot: TabsSnapshot, paradevError: CommandError | null, } | { "kind": "missing", name: string, path: string, reason: string | null, };

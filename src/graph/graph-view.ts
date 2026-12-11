@@ -167,6 +167,7 @@ export const GraphViewNoDeps = Html.component({
 				selectedRowId: null,
 				selectedCommitHash: null,
 				selectedWorkingCopyEntryKey: null,
+				workingCopyDialogOpen: false,
 			}),
 		SelectedWorkingCopyEntry: ($, { entryKey }) =>
 			$.evolve({ selectedWorkingCopyEntryKey: entryKey }),
@@ -306,6 +307,8 @@ export const GraphViewNoDeps = Html.component({
 				}),
 			),
 		DismissedBranchError: ($) => $.evolve({ branchError: null }),
+		WorkingCopyDialogOpenChanged: ($, { open }) =>
+			$.evolve({ workingCopyDialogOpen: open }),
 		ChangedOperationState: ($) => {
 			const plan = reloadOnCompletedOperation(
 				$.props.repositoryId,
