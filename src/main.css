@@ -1054,6 +1054,12 @@ body {
 	gap: var(--space-1);
 	min-width: 0;
 	max-width: 100%;
+	overflow: hidden;
+}
+
+.ref-branch-group > .ref-pill {
+	flex: 1 1 56px;
+	min-width: 48px;
 }
 
 .ref-branch-group:has(~ .ref-pill-worktree) .ref-pill {
@@ -1066,11 +1072,14 @@ body {
 
 .pr-badge {
 	display: inline-flex;
-	flex: none;
+	flex: 0 1 auto;
 	align-items: center;
 	gap: 4px;
 	box-sizing: border-box;
+	min-width: 0;
+	max-width: 100%;
 	height: 20px;
+	overflow: hidden;
 	padding: 0 6px;
 	border: 1px solid transparent;
 	border-radius: var(--radius-sm);
@@ -1147,11 +1156,14 @@ body {
 
 .pr-cleanup-button {
 	display: inline-flex;
-	flex: none;
+	flex: 0 1 auto;
 	align-items: center;
 	gap: 4px;
 	box-sizing: border-box;
+	min-width: 0;
+	max-width: 100%;
 	height: 20px;
+	overflow: hidden;
 	padding: 0 6px;
 	border: 1px solid color-mix(in srgb, var(--color-merged) 55%, transparent);
 	border-radius: var(--radius-sm);

@@ -744,6 +744,13 @@ fn classify_gh_failure(
     }
 }
 
+fn is_unsupported_no_lazy_fetch_error(exit_code: Option<i32>, stderr: &[u8]) -> bool {
+    exit_code == Some(129)
+        || String::from_utf8_lossy(stderr)
+            .to_ascii_lowercase()
+            .contains("unknown option")
+}
+
 fn check_local_commit_objects(
     runner: &ProcessRunner,
     repo_path: &Path,
@@ -760,7 +767,7 @@ fn check_local_commit_objects(
         stdin_buf.push('\n');
     }
 
-    let Ok(output) = runner.run_git_with_stdin(
+    let Ok(output) = runner.run_git_output_with_stdin(
         repo_path,
         GitRunMode::Read,
         ["--no-lazy-fetch", "cat-file", "--batch-check=%(objecttype)"],
@@ -768,6 +775,26 @@ fn check_local_commit_objects(
     ) else {
         return HashSet::new();
     };
+
+    let output = if !output.success
+        && is_unsupported_no_lazy_fetch_error(output.exit_code, &output.stderr)
+    {
+        let Ok(fallback) = runner.run_git_output_with_stdin(
+            repo_path,
+            GitRunMode::Read,
+            ["cat-file", "--batch-check=%(objecttype)"],
+            stdin_buf.as_bytes(),
+        ) else {
+            return HashSet::new();
+        };
+        fallback
+    } else {
+        output
+    };
+
+    if !output.success {
+        return HashSet::new();
+    }
 
     let mut present = HashSet::new();
     for (oid, line) in valid_oids
@@ -799,19 +826,32 @@ fn is_tip_head_or_ancestor(
     if let Some(&cached) = cache.get(&key) {
         return cached;
     }
-    let contained = runner
-        .run_git_output(
-            repo_path,
-            GitRunMode::Read,
-            [
-                "--no-lazy-fetch",
-                "merge-base",
-                "--is-ancestor",
-                tip,
-                head_ref_oid,
-            ],
-        )
-        .is_ok_and(|output| output.success);
+    let contained = match runner.run_git_output(
+        repo_path,
+        GitRunMode::Read,
+        [
+            "--no-lazy-fetch",
+            "merge-base",
+            "--is-ancestor",
+            tip,
+            head_ref_oid,
+        ],
+    ) {
+        Ok(output)
+            if !output.success
+                && is_unsupported_no_lazy_fetch_error(output.exit_code, &output.stderr) =>
+        {
+            runner
+                .run_git_output(
+                    repo_path,
+                    GitRunMode::Read,
+                    ["merge-base", "--is-ancestor", tip, head_ref_oid],
+                )
+                .is_ok_and(|fallback| fallback.success)
+        }
+        Ok(output) => output.success,
+        Err(_) => false,
+    };
     cache.insert(key, contained);
     contained
 }
@@ -973,7 +1013,7 @@ fn paginate_cursors(
     states: &str,
     mut cursors: Vec<(String, String)>,
     found: &mut BTreeMap<String, PullRequestSummary>,
-) -> Result<(), PullRequestLookupResult> {
+) -> Result<Vec<String>, PullRequestLookupResult> {
     const MAX_PAGINATION_ROUNDS: usize = 50;
     let mut rounds = 0;
     while !cursors.is_empty() && rounds < MAX_PAGINATION_ROUNDS {
@@ -1010,7 +1050,7 @@ fn paginate_cursors(
         }
         cursors = next_cursors;
     }
-    Ok(())
+    Ok(cursors.into_iter().map(|(branch, _)| branch).collect())
 }
 
 /// Runs GitHub pull request lookup for `repo_path` via `gh api graphql` in
@@ -1071,7 +1111,7 @@ pub(crate) fn lookup_pull_requests(
         closed_cursors.extend(page.closed_cursors);
     }
 
-    if let Err(unavailable) = paginate_cursors(
+    let incomplete_open: HashSet<String> = match paginate_cursors(
         runner,
         repo_path,
         &remote,
@@ -1079,12 +1119,20 @@ pub(crate) fn lookup_pull_requests(
         open_cursors,
         &mut active,
     ) {
-        return Ok(unavailable);
+        Ok(truncated) => truncated.into_iter().collect(),
+        Err(unavailable) => return Ok(unavailable),
+    };
+    for branch in &incomplete_open {
+        history.remove(branch);
     }
 
     let remaining_closed: Vec<(String, String)> = closed_cursors
         .into_iter()
-        .filter(|(branch, _)| !active.contains_key(branch) && !history.contains_key(branch))
+        .filter(|(branch, _)| {
+            !incomplete_open.contains(branch)
+                && !active.contains_key(branch)
+                && !history.contains_key(branch)
+        })
         .collect();
     if let Err(unavailable) = paginate_cursors(
         runner,

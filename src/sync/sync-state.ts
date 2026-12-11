@@ -186,50 +186,72 @@ function removeRepositoryEntry(
 	return next;
 }
 
+const SyncStateModel = Schema.Struct({
+	byRepository: Schema.Record(Schema.String, RepositorySyncEntrySchema),
+	closedRepositoryIds: Schema.Array(Schema.String),
+});
+
 export const SyncStateProvider = Html.component({
 	name: "SyncState",
-	model: SyncStateValue,
+	model: SyncStateModel,
 	message: SyncStateMessage,
 	shares: {
 		key: SyncStateKey,
-		value: ({ model }) => model,
+		value: ({ model }) => ({ byRepository: model.byRepository }),
 		schema: SyncStateValue,
 	},
 	restore: false,
 }).make({
-	init: () => EMPTY_SYNC_STATE,
+	init: () => ({
+		byRepository: EMPTY_SYNC_STATE.byRepository,
+		closedRepositoryIds: [],
+	}),
 	update: {
 		ReceivedSyncEvent: ($, { event }) =>
 			SyncEvent.match(event, {
-				AutoFetchStatus: ({ repositoryId, status, revision }) => ({
-					byRepository: applyStatusEvent(
-						$.model.byRepository,
-						repositoryId,
-						status,
-						revision,
-					),
-				}),
-				SyncTriggered: ({ repositoryId, trigger, revision }) => ({
-					byRepository: applyTriggerEvent(
-						$.model.byRepository,
-						repositoryId,
-						trigger,
-						revision,
-					),
-				}),
-				PullTargetUpdated: ({ repositoryId, target, revision }) => ({
-					byRepository: applyPullTargetEvent(
-						$.model.byRepository,
-						repositoryId,
-						target,
-						revision,
-					),
-				}),
+				AutoFetchStatus: ({ repositoryId, status, revision }) =>
+					$.model.closedRepositoryIds.includes(repositoryId)
+						? $.model
+						: $.evolve({
+								byRepository: applyStatusEvent(
+									$.model.byRepository,
+									repositoryId,
+									status,
+									revision,
+								),
+							}),
+				SyncTriggered: ({ repositoryId, trigger, revision }) =>
+					$.model.closedRepositoryIds.includes(repositoryId)
+						? $.model
+						: $.evolve({
+								byRepository: applyTriggerEvent(
+									$.model.byRepository,
+									repositoryId,
+									trigger,
+									revision,
+								),
+							}),
+				PullTargetUpdated: ({ repositoryId, target, revision }) =>
+					$.model.closedRepositoryIds.includes(repositoryId)
+						? $.model
+						: $.evolve({
+								byRepository: applyPullTargetEvent(
+									$.model.byRepository,
+									repositoryId,
+									target,
+									revision,
+								),
+							}),
 				RepositoryClosed: ({ repositoryId }) => ({
 					byRepository: removeRepositoryEntry(
 						$.model.byRepository,
 						repositoryId,
 					),
+					closedRepositoryIds: $.model.closedRepositoryIds.includes(
+						repositoryId,
+					)
+						? $.model.closedRepositoryIds
+						: [...$.model.closedRepositoryIds, repositoryId],
 				}),
 			}),
 	},
