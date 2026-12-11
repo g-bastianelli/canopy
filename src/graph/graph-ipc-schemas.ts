@@ -84,7 +84,8 @@ function isRemoteBranchRef(value: unknown): value is RemoteBranchRef {
 		typeof value["remote"] === "string" &&
 		typeof value["branch"] === "string" &&
 		typeof value["target"] === "string" &&
-		typeof value["isDefault"] === "boolean"
+		typeof value["isDefault"] === "boolean" &&
+		typeof value["isLossyName"] === "boolean"
 	);
 }
 

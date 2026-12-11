@@ -757,6 +757,10 @@ body {
 	cursor: pointer;
 }
 
+.ref-pill-remote-static {
+	cursor: default;
+}
+
 .ref-pill-tag {
 	padding: 0 7px;
 	border-color: var(--color-border);

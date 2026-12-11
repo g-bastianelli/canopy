@@ -156,10 +156,17 @@ export function renderGraphOverlays(
 							branchName,
 							isLossyName,
 						}),
-					onCheckoutRemoteBranch: (remote, branch) =>
+					onCheckoutRemoteBranch: (
+						remote,
+						branch,
+						isLossyName,
+						hasLocalBranch,
+					) =>
 						GraphViewMessage.RequestedCheckoutRemoteBranch({
 							remote,
 							branch,
+							isLossyName,
+							hasLocalBranch,
 						}),
 					onCreateBranch: (commitHash, commitSubject) =>
 						GraphViewMessage.RequestedCreateBranch({

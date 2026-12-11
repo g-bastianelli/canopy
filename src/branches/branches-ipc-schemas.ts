@@ -119,7 +119,8 @@ function isCheckoutBranchResult(value: unknown): value is CheckoutBranchResult {
 	return (
 		isRecord(value) &&
 		typeof value["branch"] === "string" &&
-		isStringOrNull(value["createdTracking"])
+		isStringOrNull(value["createdTracking"]) &&
+		(value["hookError"] === null || isCommandError(value["hookError"]))
 	);
 }
 
@@ -130,7 +131,8 @@ function isStashAndSwitchResult(value: unknown): value is StashAndSwitchResult {
 	if (value["kind"] === "switched") {
 		return (
 			isStringOrNull(value["createdTracking"]) &&
-			(value["stash"] === null || isStashEntry(value["stash"]))
+			(value["stash"] === null || isStashEntry(value["stash"])) &&
+			(value["hookError"] === null || isCommandError(value["hookError"]))
 		);
 	}
 	return (

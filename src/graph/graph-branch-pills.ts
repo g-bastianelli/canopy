@@ -161,13 +161,20 @@ export function renderRemoteBranchPillWithMenu(
 	} | null,
 	isOpener = false,
 ): View.Content<GraphViewMessage> {
+	const { remote, branch, isLossyName } = label.remoteBranch;
+	const canCheckout = !label.hasLocalBranch && !isLossyName;
 	const rawBase = h.span
 		.key(label.key)
-		.class("ref-pill", "ref-pill-remote")
+		.class(
+			"ref-pill",
+			"ref-pill-remote",
+			...(!canCheckout ? ["ref-pill-remote-static"] : []),
+		)
 		.attrs({
 			title,
 			"data-ref-kind": "remote",
 			"data-remote-branch": label.name,
+			...(!canCheckout ? { "data-checkout-disabled": "true" } : {}),
 			...(commitContext !== null
 				? { tabindex: "0", "aria-haspopup": "menu" as const }
 				: {}),
@@ -177,21 +184,29 @@ export function renderRemoteBranchPillWithMenu(
 	if (commitContext === null) {
 		return base;
 	}
-	const { remote, branch } = label.remoteBranch;
 	const keyboardOpen = GraphViewMessage.OpenedRemoteBranchMenu({
 		remote,
 		branch,
 		displayName: label.name,
+		hasLocalBranch: label.hasLocalBranch,
+		isLossyName,
 		commitHash: commitContext.commitHash,
 		commitSubject: commitContext.commitSubject,
 		x: 24,
 		y: 24,
 	});
-	return base
-		.on(
-			"dblclick",
-			GraphViewMessage.RequestedCheckoutRemoteBranch({ remote, branch }),
-		)
+	const withDblClick = canCheckout
+		? base.on(
+				"dblclick",
+				GraphViewMessage.RequestedCheckoutRemoteBranch({
+					remote,
+					branch,
+					isLossyName,
+					hasLocalBranch: label.hasLocalBranch,
+				}),
+			)
+		: base;
+	return withDblClick
 		.on(
 			"contextmenu",
 			({ x, y }) =>
@@ -199,6 +214,8 @@ export function renderRemoteBranchPillWithMenu(
 					remote,
 					branch,
 					displayName: label.name,
+					hasLocalBranch: label.hasLocalBranch,
+					isLossyName,
 					commitHash: commitContext.commitHash,
 					commitSubject: commitContext.commitSubject,
 					x,

@@ -221,23 +221,30 @@ export function renderBranchContextMenu<Msg>(
 			remote,
 			branch,
 			displayName,
+			hasLocalBranch,
+			isLossyName,
 			commitHash,
 			commitSubject,
 		}) => {
-			const isLossyName =
-				remote.includes("\uFFFD") || branch.includes("\uFFFD");
-			const checkoutDisabled = gate.busy || isLossyName;
+			const checkoutDisabled = gate.busy || isLossyName || hasLocalBranch;
 			const checkoutTitle = isLossyName
 				? "This remote branch name contains non-UTF-8 bytes and cannot be checked out safely by display name"
-				: disabledTitle;
+				: hasLocalBranch
+					? `Local branch '${branch}' already exists`
+					: disabledTitle;
 			const enabledOrder: ReadonlyArray<BranchContextMenuFocusTarget> =
-				isLossyName ? ["create"] : ["checkout", "create"];
+				isLossyName || hasLocalBranch ? ["create"] : ["checkout", "create"];
 			return [
 				renderCheckoutItem(h, {
 					label: displayName,
 					disabled: checkoutDisabled,
 					title: checkoutTitle,
-					onClick: handlers.onCheckoutRemoteBranch(remote, branch, displayName),
+					onClick: handlers.onCheckoutRemoteBranch(
+						remote,
+						branch,
+						isLossyName,
+						hasLocalBranch,
+					),
 					enabledOrder,
 					onNavigate: handlers.onNavigate,
 				}),

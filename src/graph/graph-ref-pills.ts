@@ -215,19 +215,22 @@ export function renderRefsCell(
 							isOverflowOpener
 								? baseMoreButton.ref(branchContextMenuOverflowOpenerRef)
 								: baseMoreButton,
-							h.div.class("ref-overflow-popover").children(
-								h.div
-									.class("ref-overflow-list")
-									.attrs({ role: "group", "aria-label": "Additional refs" })
-									.children(
-										overflow.map((item) =>
-											renderRefPill(h, item, options.commitContext),
+							h.div
+								.class("ref-overflow-popover")
+								.on("click", () => undefined)
+								.children(
+									h.div
+										.class("ref-overflow-list")
+										.attrs({ role: "group", "aria-label": "Additional refs" })
+										.children(
+											overflow.map((item) =>
+												renderRefPill(h, item, options.commitContext),
+											),
+											overflowWorktrees.map((item) =>
+												renderWorktreeLabelPill(h, item),
+											),
 										),
-										overflowWorktrees.map((item) =>
-											renderWorktreeLabelPill(h, item),
-										),
-									),
-							),
+								),
 						)
 				: View.text(""),
 		);

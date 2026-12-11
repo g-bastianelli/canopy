@@ -158,6 +158,8 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 		remote: Schema.String,
 		branch: Schema.String,
 		displayName: Schema.String,
+		hasLocalBranch: Schema.Boolean,
+		isLossyName: Schema.Boolean,
 		commitHash: Schema.String,
 		commitSubject: Schema.String,
 		x: Schema.Finite,
@@ -172,6 +174,8 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 	RequestedCheckoutRemoteBranch: {
 		remote: Schema.String,
 		branch: Schema.String,
+		isLossyName: Schema.Boolean,
+		hasLocalBranch: Schema.Boolean,
 	},
 	SucceededCheckoutBranch: {
 		target: CheckoutTargetSchema,

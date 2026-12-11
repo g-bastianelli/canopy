@@ -1026,6 +1026,7 @@ describe("generated IPC bindings", () => {
 		const checkoutResult: CheckoutBranchResult = {
 			branch: "feat/b",
 			createdTracking: "origin/feat/b",
+			hookError: null,
 		};
 		const blockedFailure: FailureClass = {
 			kind: "CheckoutBlockedByLocalChanges",
@@ -1042,6 +1043,7 @@ describe("generated IPC bindings", () => {
 			branch: "feat/b",
 			createdTracking: "origin/feat/b",
 			stash,
+			hookError: null,
 		};
 		const failedAfterStash: StashAndSwitchResult = {
 			kind: "switchFailedAfterStash",

@@ -1,4 +1,5 @@
 import type {
+	CheckoutBranchResult,
 	CheckoutTarget,
 	CommandError,
 	StashAndSwitchResult,
@@ -14,6 +15,8 @@ export const checkoutUpdateHandlers = {
 			readonly remote: string;
 			readonly branch: string;
 			readonly displayName: string;
+			readonly hasLocalBranch: boolean;
+			readonly isLossyName: boolean;
 			readonly commitHash: string;
 			readonly commitSubject: string;
 			readonly x: number;
@@ -36,23 +39,49 @@ export const checkoutUpdateHandlers = {
 			$.reads.operations,
 			args,
 		);
-		const next = $.evolve({ contextMenu: null, branchError: null });
-		return cmd !== null ? next.run(cmd) : next;
+		if (cmd === null) {
+			return $.evolve({ contextMenu: null });
+		}
+		return $.evolve({
+			contextMenu: null,
+			branchError: null,
+			openOverflowRowId: null,
+			hoverOverflowRowId: null,
+			suppressedHoverOverflowRowId: null,
+		}).run(cmd);
 	},
 	RequestedCheckoutRemoteBranch: (
 		$: GraphViewUpdateCtx,
-		args: { readonly remote: string; readonly branch: string },
+		args: {
+			readonly remote: string;
+			readonly branch: string;
+			readonly isLossyName: boolean;
+			readonly hasLocalBranch: boolean;
+		},
 	) => {
 		const cmd = checkoutActions.planCheckoutRemoteBranch(
 			$.props.repositoryId,
 			$.reads.operations,
 			args,
 		);
-		const next = $.evolve({ contextMenu: null, branchError: null });
-		return cmd !== null ? next.run(cmd) : next;
+		if (cmd === null) {
+			return $.evolve({ contextMenu: null });
+		}
+		return $.evolve({
+			contextMenu: null,
+			branchError: null,
+			openOverflowRowId: null,
+			hoverOverflowRowId: null,
+			suppressedHoverOverflowRowId: null,
+		}).run(cmd);
 	},
-	SucceededCheckoutBranch: ($: GraphViewUpdateCtx) =>
-		applyGraphPlan($, checkoutActions.applyCheckoutSuccess($.model)),
+	SucceededCheckoutBranch: (
+		$: GraphViewUpdateCtx,
+		args: {
+			readonly target: CheckoutTarget;
+			readonly result: CheckoutBranchResult;
+		},
+	) => applyGraphPlan($, checkoutActions.applyCheckoutSuccess($.model, args)),
 	FailedCheckoutBranch: (
 		$: GraphViewUpdateCtx,
 		args: { readonly target: CheckoutTarget; readonly error: CommandError },

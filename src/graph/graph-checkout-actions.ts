@@ -5,6 +5,7 @@ import {
 } from "../branches";
 import { type OperationStateValue, readOperationGate } from "../components";
 import type {
+	CheckoutBranchResult,
 	CheckoutTarget,
 	CommandError,
 	StashAndSwitchResult,
@@ -30,6 +31,8 @@ export function openRemoteBranchMenuTransition(
 		readonly remote: string;
 		readonly branch: string;
 		readonly displayName: string;
+		readonly hasLocalBranch: boolean;
+		readonly isLossyName: boolean;
 		readonly commitHash: string;
 		readonly commitSubject: string;
 		readonly x: number;
@@ -40,6 +43,8 @@ export function openRemoteBranchMenuTransition(
 		remote: args.remote,
 		branch: args.branch,
 		displayName: args.displayName,
+		hasLocalBranch: args.hasLocalBranch,
+		isLossyName: args.isLossyName,
 		commitHash: args.commitHash,
 		commitSubject: args.commitSubject,
 	});
@@ -77,12 +82,17 @@ export function planCheckoutLocalBranch(
 export function planCheckoutRemoteBranch(
 	repositoryId: string,
 	operations: OperationStateValue,
-	args: { readonly remote: string; readonly branch: string },
+	args: {
+		readonly remote: string;
+		readonly branch: string;
+		readonly isLossyName: boolean;
+		readonly hasLocalBranch: boolean;
+	},
 ) {
 	if (
 		readOperationGate(operations, repositoryId).busy ||
-		args.remote.includes("\uFFFD") ||
-		args.branch.includes("\uFFFD")
+		args.isLossyName ||
+		args.hasLocalBranch
 	) {
 		return null;
 	}
@@ -103,8 +113,28 @@ export function planConfirmedStashAndSwitch(
 	return StashAndSwitch.make({ repositoryId, target });
 }
 
-export function applyCheckoutSuccess(model: GraphViewModel) {
-	return transitionRequestedReload(model);
+export function applyCheckoutSuccess(
+	model: GraphViewModel,
+	args: {
+		readonly target: CheckoutTarget;
+		readonly result: CheckoutBranchResult;
+	},
+) {
+	const next = transitionRequestedReload(model);
+	if (args.result.hookError === null) {
+		return next;
+	}
+	return {
+		model: {
+			...next.model,
+			branchError: {
+				action: `Checkout ${formatCheckoutTargetLabel(args.target)}`,
+				error: args.result.hookError,
+				note: null,
+			},
+		},
+		action: next.action,
+	};
 }
 
 export function applyCheckoutFailure(
@@ -148,7 +178,25 @@ export function applyStashAndSwitchResult(
 ) {
 	switch (args.result.kind) {
 		case "switched": {
-			return transitionRequestedReload(model);
+			const next = transitionRequestedReload(model);
+			if (args.result.hookError === null) {
+				return next;
+			}
+			const stashNote =
+				args.result.stash !== null
+					? `Switched to ${args.result.branch}, and your previous changes are saved in stash "${args.result.stash.message}" (${args.result.stash.hash.slice(0, 7)}).`
+					: `Switched to ${args.result.branch}.`;
+			return {
+				model: {
+					...next.model,
+					branchError: {
+						action: `Stash and switch to ${formatCheckoutTargetLabel(args.target)}`,
+						error: args.result.hookError,
+						note: stashNote,
+					},
+				},
+				action: next.action,
+			};
 		}
 		case "switchFailedAfterStash": {
 			const next = transitionRequestedReload(model);

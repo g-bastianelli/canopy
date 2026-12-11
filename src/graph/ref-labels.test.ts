@@ -46,6 +46,7 @@ describe("buildRefLabelsByCommit", () => {
 					branch: "main",
 					target: "c1",
 					isDefault: true,
+					isLossyName: false,
 				},
 				{
 					name: "upstream/main",
@@ -54,6 +55,7 @@ describe("buildRefLabelsByCommit", () => {
 					branch: "main",
 					target: "c1",
 					isDefault: false,
+					isLossyName: false,
 				},
 				{
 					name: "origin/renovate",
@@ -62,6 +64,7 @@ describe("buildRefLabelsByCommit", () => {
 					branch: "renovate",
 					target: "c3",
 					isDefault: false,
+					isLossyName: false,
 				},
 			],
 			tags: [
@@ -102,6 +105,44 @@ describe("buildRefLabelsByCommit", () => {
 		expect(c3Labels.map((label) => [label.kind, label.name])).toEqual([
 			["remoteBranch", "origin/renovate"],
 		]);
+		expect(
+			c3Labels[0]?.kind === "remoteBranch" && c3Labels[0].hasLocalBranch,
+		).toBe(false);
+
+		const aheadRemoteRefs: RepositoryRefs = {
+			head: {
+				kind: "branch",
+				name: "topic",
+				refName: "refs/heads/topic",
+				commit: "c2",
+				isLossyName: false,
+			},
+			localBranches: [
+				{
+					name: "topic",
+					refName: "refs/heads/topic",
+					target: "c2",
+					upstream: null,
+					isLossyName: false,
+				},
+			],
+			remoteBranches: [
+				{
+					name: "origin/topic",
+					refName: "refs/remotes/origin/topic",
+					remote: "origin",
+					branch: "topic",
+					target: "c1",
+					isDefault: false,
+					isLossyName: false,
+				},
+			],
+			tags: [],
+		};
+		const c1Ahead = buildRefLabelsByCommit(aheadRemoteRefs).get("c1") ?? [];
+		expect(
+			c1Ahead[0]?.kind === "remoteBranch" && c1Ahead[0].hasLocalBranch,
+		).toBe(true);
 	});
 
 	it("keeps detached HEAD distinct while grouping co-located local and remote branches", () => {
@@ -129,6 +170,7 @@ describe("buildRefLabelsByCommit", () => {
 					branch: "release-v1",
 					target: "c1",
 					isDefault: false,
+					isLossyName: false,
 				},
 			],
 			tags: [],
@@ -208,6 +250,7 @@ describe("buildRefLabelsByCommit", () => {
 			branch: "stable",
 			target: "c1",
 			isDefault: false,
+			isLossyName: false,
 		};
 		const localBranches = [
 			{

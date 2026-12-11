@@ -35,6 +35,7 @@ export type GraphRefLabel =
 			readonly key: string;
 			readonly name: string;
 			readonly remoteBranch: RemoteBranchRef;
+			readonly hasLocalBranch: boolean;
 	  }
 	| {
 			readonly kind: "tag";
@@ -155,6 +156,7 @@ function buildLabelsForCommit(
 	commit: string,
 	refs: RepositoryRefs,
 	bucket: CommitRefBucket,
+	localBranchNames: ReadonlySet<string>,
 ): ReadonlyArray<GraphRefLabel> {
 	const labels: Array<GraphRefLabel> = [];
 	const candidates = collectBranchCandidates(commit, refs, bucket.locals);
@@ -203,6 +205,7 @@ function buildLabelsForCommit(
 			key: `remote:${remote.refName}`,
 			name: remote.name,
 			remoteBranch: remote,
+			hasLocalBranch: localBranchNames.has(remote.branch),
 		});
 	}
 
@@ -226,6 +229,12 @@ export function buildRefLabelsByCommit(
 	refs: RepositoryRefs,
 ): ReadonlyMap<string, ReadonlyArray<GraphRefLabel>> {
 	const buckets = new Map<string, CommitRefBucket>();
+	const localBranchNames = new Set(
+		refs.localBranches.map((branch) => branch.name),
+	);
+	if (refs.head.kind === "branch") {
+		localBranchNames.add(refs.head.name);
+	}
 
 	for (const branch of refs.localBranches) {
 		getOrCreateBucket(buckets, branch.target).locals.push(branch);
@@ -242,7 +251,7 @@ export function buildRefLabelsByCommit(
 
 	const result = new Map<string, ReadonlyArray<GraphRefLabel>>();
 	for (const [commit, bucket] of buckets) {
-		const labels = buildLabelsForCommit(commit, refs, bucket);
+		const labels = buildLabelsForCommit(commit, refs, bucket, localBranchNames);
 		if (labels.length > 0) {
 			result.set(commit, labels);
 		}

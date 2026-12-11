@@ -72,6 +72,7 @@ impl CheckoutTarget {
 pub struct CheckoutBranchResult {
     pub branch: String,
     pub created_tracking: Option<String>,
+    pub hook_error: Option<CommandError>,
 }
 
 /// Outcome of "Stash and switch" (AC-033, AC-096).
@@ -83,6 +84,7 @@ pub enum StashAndSwitchResult {
         branch: String,
         created_tracking: Option<String>,
         stash: Option<StashEntry>,
+        hook_error: Option<CommandError>,
     },
     #[serde(rename_all = "camelCase")]
     SwitchFailedAfterStash {
@@ -203,6 +205,95 @@ fn diff_hits_any_path(
     false
 }
 
+fn path_bytes_eq(a: &[u8], b: &[u8], ignore_case: bool) -> bool {
+    if !ignore_case {
+        return a == b;
+    }
+    match (std::str::from_utf8(a), std::str::from_utf8(b)) {
+        (Ok(a_str), Ok(b_str)) => a_str.to_lowercase() == b_str.to_lowercase(),
+        _ => a.eq_ignore_ascii_case(b),
+    }
+}
+
+fn has_path_prefix(path: &[u8], prefix: &[u8], ignore_case: bool) -> bool {
+    let prefix_len = prefix.len();
+    if path.len() <= prefix_len || path[prefix_len] != b'/' {
+        return false;
+    }
+    path_bytes_eq(&path[..prefix_len], prefix, ignore_case)
+}
+
+fn is_repo_ignore_case(runner: &ProcessRunner, repo_path: &Path) -> bool {
+    runner
+        .run_git_output(
+            repo_path,
+            GitRunMode::Read,
+            ["config", "--bool", "--get", "core.ignorecase"],
+        )
+        .is_ok_and(|out| out.success && String::from_utf8_lossy(&out.stdout).trim() == "true")
+}
+
+fn diff_hits_any_path_ignore_case(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    head_commit: Option<&str>,
+    target_commit: &str,
+    changed_paths: &[Vec<u8>],
+) -> bool {
+    let args: Vec<OsString> = if let Some(head) = head_commit {
+        vec![
+            "diff".into(),
+            "--name-only".into(),
+            "-z".into(),
+            head.into(),
+            target_commit.into(),
+        ]
+    } else {
+        vec![
+            "ls-tree".into(),
+            "-r".into(),
+            "--name-only".into(),
+            "-z".into(),
+            target_commit.into(),
+        ]
+    };
+
+    let Ok(output) = runner.run_git_output(repo_path, GitRunMode::Read, &args) else {
+        return false;
+    };
+    if !output.success || output.stdout.is_empty() {
+        return false;
+    }
+
+    output
+        .stdout
+        .split(|&b| b == b'\0')
+        .map(trim_trailing_slashes)
+        .filter(|target_path| !target_path.is_empty())
+        .any(|target_path| {
+            changed_paths.iter().any(|changed| {
+                path_bytes_eq(target_path, changed, true)
+                    || has_path_prefix(target_path, changed, true)
+                    || has_path_prefix(changed, target_path, true)
+            })
+        })
+}
+
+fn read_current_head_raw_ref(runner: &ProcessRunner, repo_path: &Path) -> Option<Vec<u8>> {
+    let output = runner
+        .run_git_output(
+            repo_path,
+            GitRunMode::Read,
+            ["symbolic-ref", "--quiet", "HEAD"],
+        )
+        .ok()?;
+    if !output.success {
+        return None;
+    }
+    let trimmed = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
+    Some(trimmed.to_vec())
+}
+
 fn is_checked_out_in_other_worktree(
     runner: &ProcessRunner,
     repo_path: &Path,
@@ -290,6 +381,19 @@ fn classify_switch_failure(
         return FailureClass::Other;
     }
 
+    if is_repo_ignore_case(runner, repo_path) {
+        if diff_hits_any_path_ignore_case(
+            runner,
+            repo_path,
+            head_commit.as_deref(),
+            &target_commit,
+            &changed_paths,
+        ) {
+            return FailureClass::CheckoutBlockedByLocalChanges;
+        }
+        return FailureClass::Other;
+    }
+
     if diff_hits_any_path(
         runner,
         repo_path,
@@ -327,18 +431,28 @@ pub(crate) fn checkout_branch(
 ) -> Result<CheckoutBranchResult, CommandError> {
     target.validate()?;
 
+    let previous_head = read_current_head_raw_ref(runner, repo_path);
+    let expected_head_ref = format!("refs/heads/{}", target.local_branch_name()).into_bytes();
+
     let output = match target {
         CheckoutTarget::Local { branch } => runner.run_git_output(
             repo_path,
             GitRunMode::Mutation,
-            ["switch", "--no-guess", branch],
+            ["switch", "--no-guess", "--no-overwrite-ignore", branch],
         )?,
         CheckoutTarget::Remote { remote, branch } => {
             let remote_ref = format!("refs/remotes/{remote}/{branch}");
             runner.run_git_output(
                 repo_path,
                 GitRunMode::Mutation,
-                ["switch", "--track=direct", "-c", branch, &remote_ref],
+                [
+                    "switch",
+                    "--no-overwrite-ignore",
+                    "--track=direct",
+                    "-c",
+                    branch,
+                    &remote_ref,
+                ],
             )?
         }
     };
@@ -347,6 +461,25 @@ pub(crate) fn checkout_branch(
         return Ok(CheckoutBranchResult {
             branch: target.local_branch_name().to_owned(),
             created_tracking: target.created_tracking(),
+            hook_error: None,
+        });
+    }
+
+    // A non-zero post-checkout hook fails *after* HEAD and the working tree have moved.
+    let current_head = read_current_head_raw_ref(runner, repo_path);
+    if previous_head.as_deref() != Some(expected_head_ref.as_slice())
+        && current_head.as_deref() == Some(expected_head_ref.as_slice())
+    {
+        return Ok(CheckoutBranchResult {
+            branch: target.local_branch_name().to_owned(),
+            created_tracking: target.created_tracking(),
+            hook_error: Some(CommandError::from_git_failure(
+                output.command,
+                output.exit_code,
+                &output.stdout,
+                &output.stderr,
+                FailureClass::Other,
+            )),
         });
     }
 
@@ -380,6 +513,7 @@ pub(crate) fn stash_and_switch(
             branch: switched.branch,
             created_tracking: switched.created_tracking,
             stash: created_stash,
+            hook_error: switched.hook_error,
         }),
         Err(error) => {
             if let Some(stash) = created_stash {
@@ -490,6 +624,7 @@ mod tests {
             CheckoutBranchResult {
                 branch: "feature".to_owned(),
                 created_tracking: None,
+                hook_error: None,
             }
         );
         assert_eq!(current_branch(&runner, &repo), "feature");
@@ -674,6 +809,7 @@ mod tests {
             CheckoutBranchResult {
                 branch: "feat/remote-topic".to_owned(),
                 created_tracking: Some("origin/feat/remote-topic".to_owned()),
+                hook_error: None,
             }
         );
         assert_eq!(current_branch(&runner, &work_repo), "feat/remote-topic");
@@ -742,6 +878,7 @@ mod tests {
                 ref branch,
                 created_tracking: Some(ref tracking),
                 stash: Some(_),
+                hook_error: None,
             } if branch == "feat/remote-topic" && tracking == "origin/feat/remote-topic"
         ));
         assert_eq!(current_branch(&runner, &work_repo), "feat/remote-topic");
@@ -830,5 +967,106 @@ mod tests {
         ));
         assert!(lock_path.exists());
         fs::remove_file(&lock_path).expect("remove index.lock");
+    }
+
+    #[test]
+    fn integration_protects_ignored_files_and_classifies_case_insensitive_collisions() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo = temp.path().join("repo");
+        init_repo(&runner, &repo);
+        commit_file(&runner, &repo, ".gitignore", ".env\n", "gitignore");
+
+        git_run(&runner, &repo, ["switch", "-c", "target"]);
+        fs::write(repo.join(".env"), "TRACKED=1\n").expect("write tracked env");
+        git_run(&runner, &repo, ["add", "-f", ".env"]);
+        git_run(&runner, &repo, ["commit", "-m", "track env"]);
+        commit_file(&runner, &repo, "readme", "target readme\n", "add readme");
+        git_run(&runner, &repo, ["switch", "main"]);
+
+        // 1. `--no-overwrite-ignore` preserves ignored `.env` instead of silently replacing it.
+        fs::write(repo.join(".env"), "SECRET=keep\n").expect("write ignored env");
+        let ignore_err = checkout_branch(
+            &runner,
+            &repo,
+            &CheckoutTarget::Local {
+                branch: "target".to_owned(),
+            },
+        )
+        .expect_err("ignored file collision must refuse switch");
+        assert_eq!(ignore_err.failure_class, FailureClass::Other);
+        assert_eq!(current_branch(&runner, &repo), "main");
+        assert_eq!(
+            fs::read_to_string(repo.join(".env")).expect("read .env"),
+            "SECRET=keep\n"
+        );
+        fs::remove_file(repo.join(".env")).expect("remove .env");
+
+        // 2. When `core.ignorecase` is true, `README` vs `readme` is classified as blocked.
+        git_run(&runner, &repo, ["config", "core.ignorecase", "true"]);
+        fs::write(repo.join("README"), "local readme\n").expect("write README");
+        let case_err = checkout_branch(
+            &runner,
+            &repo,
+            &CheckoutTarget::Local {
+                branch: "target".to_owned(),
+            },
+        )
+        .expect_err("case-folded collision blocks switch");
+        assert_eq!(
+            case_err.failure_class,
+            FailureClass::CheckoutBlockedByLocalChanges
+        );
+        assert_eq!(current_branch(&runner, &repo), "main");
+    }
+
+    #[test]
+    fn integration_distinguishes_post_checkout_hook_failure_from_failed_switch() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo = temp.path().join("repo");
+        init_repo(&runner, &repo);
+        commit_file(&runner, &repo, "file.txt", "base\n", "base");
+
+        git_run(&runner, &repo, ["switch", "-c", "target"]);
+        commit_file(&runner, &repo, "file.txt", "target\n", "target change");
+        git_run(&runner, &repo, ["switch", "main"]);
+
+        // Install a failing post-checkout hook (git exits 1 *after* switching HEAD).
+        let hooks_dir = repo.join(".git/hooks");
+        fs::create_dir_all(&hooks_dir).expect("create hooks dir");
+        git_run(
+            &runner,
+            &repo,
+            ["config", "core.hooksPath", &hooks_dir.to_string_lossy()],
+        );
+        let hook_path = hooks_dir.join("post-checkout");
+        fs::write(&hook_path, "#!/bin/sh\necho 'hook boom' >&2\nexit 1\n").expect("write hook");
+        let mut perms = fs::metadata(&hook_path).expect("stat hook").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&hook_path, perms).expect("chmod hook");
+
+        fs::write(repo.join("file.txt"), "dirty local\n").expect("dirty local");
+        let outcome = stash_and_switch(
+            &runner,
+            &repo,
+            &CheckoutTarget::Local {
+                branch: "target".to_owned(),
+            },
+        )
+        .expect("switch completed despite hook failure");
+
+        assert!(matches!(
+            &outcome,
+            StashAndSwitchResult::Switched {
+                branch,
+                created_tracking: None,
+                stash: Some(_),
+                hook_error: Some(err),
+            } if branch == "target" && err.output.contains("hook boom")
+        ));
+        assert_eq!(current_branch(&runner, &repo), "target");
     }
 }

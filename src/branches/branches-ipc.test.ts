@@ -204,6 +204,7 @@ describe("BranchesIpc", () => {
 								return {
 									branch: "feat/topic",
 									createdTracking: "origin/feat/topic",
+									hookError: null,
 								} satisfies CheckoutBranchResult;
 							}
 							case "stash_and_switch": {
@@ -235,6 +236,7 @@ describe("BranchesIpc", () => {
 				expect(checkoutOutcome).toEqual({
 					branch: "feat/topic",
 					createdTracking: "origin/feat/topic",
+					hookError: null,
 				});
 				expect(stashSwitchOutcome).toEqual({
 					kind: "switchFailedAfterStash",

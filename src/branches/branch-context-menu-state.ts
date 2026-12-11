@@ -35,6 +35,8 @@ export const BranchContextMenuTarget = UiSchema.TaggedEnum({
 		remote: Schema.String,
 		branch: Schema.String,
 		displayName: Schema.String,
+		hasLocalBranch: Schema.Boolean,
+		isLossyName: Schema.Boolean,
 		commitHash: Schema.String,
 		commitSubject: Schema.String,
 	},
@@ -58,7 +60,8 @@ export interface BranchContextMenuHandlers<Msg> {
 	readonly onCheckoutRemoteBranch: (
 		remote: string,
 		branch: string,
-		displayName: string,
+		isLossyName: boolean,
+		hasLocalBranch: boolean,
 	) => Msg;
 	readonly onCreateBranch: (commitHash: string, commitSubject: string) => Msg;
 	readonly onDeleteLocalBranch: (
@@ -87,8 +90,8 @@ export function focusBranchContextMenuCommand(
 				? branchContextMenuDeleteItemRef
 				: branchContextMenuCheckoutItemRef;
 		},
-		RemoteBranch: ({ remote, branch }) =>
-			remote.includes("\uFFFD") || branch.includes("\uFFFD")
+		RemoteBranch: ({ isLossyName, hasLocalBranch }) =>
+			isLossyName || hasLocalBranch
 				? branchContextMenuCreateItemRef
 				: branchContextMenuCheckoutItemRef,
 	});
