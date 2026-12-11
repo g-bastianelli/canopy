@@ -53,6 +53,7 @@ struct RepositoryHandle {
     session: RepositorySession,
     canonical_path: PathBuf,
     operation_lock: Arc<AsyncMutex<()>>,
+    fetch_lock: Arc<AsyncMutex<()>>,
     auto_fetch_coordinator: Arc<AutoFetchCoordinator>,
 }
 
@@ -72,7 +73,8 @@ pub(super) struct RegistryState {
     by_id: HashMap<RepositoryId, Arc<RepositoryHandle>>,
     by_path: HashMap<PathBuf, RepositoryId>,
     locks_by_path: HashMap<PathBuf, Weak<AsyncMutex<()>>>,
-    auto_fetch_coordinators_by_path: HashMap<PathBuf, Weak<AutoFetchCoordinator>>,
+    fetch_locks_by_common_dir: HashMap<PathBuf, Weak<AsyncMutex<()>>>,
+    auto_fetch_coordinators_by_common_dir: HashMap<PathBuf, Weak<AutoFetchCoordinator>>,
     active_operations: HashMap<PathBuf, ActiveOperation>,
     event_sink: Option<Arc<dyn RepositoryEventSink>>,
     watchers: HashMap<RepositoryId, RepositoryWatcher>,
@@ -221,6 +223,19 @@ impl RepositoryRegistry {
         runner: &Arc<ProcessRunner>,
         repository_id: &RepositoryId,
     ) {
+        enum EnsureEmit {
+            Started {
+                sink: Arc<dyn RepositoryEventSink>,
+                status: AutoFetchStatusEvent,
+                sync: SyncTriggeredEvent,
+            },
+            Failed {
+                sink: Arc<dyn RepositoryEventSink>,
+                status: AutoFetchStatusEvent,
+                sync: SyncTriggeredEvent,
+            },
+        }
+
         let emitted = {
             let mut guard = lock_state(&self.state);
             if guard.auto_fetchers.contains_key(repository_id) {
@@ -236,49 +251,96 @@ impl RepositoryRegistry {
                 .auto_fetch_interval_override
                 .unwrap_or(DEFAULT_AUTO_FETCH_INTERVAL);
 
-            let Ok(worker) = AutoFetchWorker::start(
+            match AutoFetchWorker::start(
                 repository_id,
                 handle.canonical_path.clone(),
                 Arc::clone(runner),
                 Arc::clone(&handle.auto_fetch_coordinator),
-                Arc::clone(&self.state),
+                Arc::downgrade(&self.state),
                 Arc::clone(&sink),
                 interval,
-            ) else {
-                return;
-            };
-
-            guard.auto_fetchers.insert(repository_id.clone(), worker);
-            let status_event = guard.record_auto_fetch_status(repository_id, AutoFetchState::Idle);
-            let sync_event = guard.record_sync_trigger(repository_id, SyncTrigger::TabOpen);
-            Some((sink, status_event, sync_event))
+            ) {
+                Ok(worker) => {
+                    guard.auto_fetchers.insert(repository_id.clone(), worker);
+                    let status =
+                        guard.record_auto_fetch_status(repository_id, AutoFetchState::Idle);
+                    let sync = guard.record_sync_trigger(repository_id, SyncTrigger::TabOpen);
+                    Some(EnsureEmit::Started { sink, status, sync })
+                }
+                Err(error) => {
+                    let command_error =
+                        CommandError::internal(format!("Failed to start automatic fetch: {error}"));
+                    let status = guard.record_auto_fetch_status(
+                        repository_id,
+                        AutoFetchState::Failed {
+                            error: command_error,
+                        },
+                    );
+                    let sync = guard.record_sync_trigger(repository_id, SyncTrigger::TabOpen);
+                    Some(EnsureEmit::Failed { sink, status, sync })
+                }
+            }
         };
 
-        if let Some((sink, status_event, sync_event)) = emitted {
-            sink.emit_auto_fetch_status(&status_event);
-            sink.emit_sync_triggered(&sync_event);
+        match emitted {
+            Some(
+                EnsureEmit::Started { sink, status, sync }
+                | EnsureEmit::Failed { sink, status, sync },
+            ) => {
+                sink.emit_auto_fetch_status(&status);
+                sink.emit_sync_triggered(&sync);
+            }
+            None => {}
         }
     }
 
-    /// Resolves `path` to its canonical git working-copy root without holding
-    /// the registry lock, then registers or reuses its session.
+    /// Stops all active watchers and automatic-fetch workers without removing
+    /// persisted tabs (called during registry teardown and app exit).
+    pub(crate) fn shutdown(&self) {
+        let (watchers, auto_fetchers) = {
+            let mut guard = lock_state(&self.state);
+            let watchers: Vec<_> = guard.watchers.drain().map(|(_, watcher)| watcher).collect();
+            let auto_fetchers: Vec<_> = guard
+                .auto_fetchers
+                .drain()
+                .map(|(_, worker)| worker)
+                .collect();
+            (watchers, auto_fetchers)
+        };
+        drop(auto_fetchers);
+        drop(watchers);
+    }
+
+    /// Resolves `path` to its canonical git working-copy root and shared
+    /// common git directory without holding the registry lock, then registers
+    /// or reuses its session.
     pub(crate) async fn open(
         &self,
         runner: &Arc<ProcessRunner>,
         path: PathBuf,
     ) -> Result<RepositorySession, CommandError> {
         let runner_clone = Arc::clone(runner);
-        let canonical_path = spawn_blocking(move || runner_clone.resolve_working_copy_root(&path))
-            .await
-            .map_err(|error| CommandError::internal(format!("Task join error: {error}")))??;
+        let (canonical_path, common_git_dir) =
+            spawn_blocking(move || runner_clone.resolve_working_copy_paths(&path))
+                .await
+                .map_err(|error| CommandError::internal(format!("Task join error: {error}")))??;
 
-        let session = self.register_canonical_path(canonical_path);
+        let session = self.register_repository_paths(canonical_path, common_git_dir);
         self.ensure_watching(runner, &session.id).await;
         self.ensure_auto_fetch(runner, &session.id);
         Ok(session)
     }
 
+    #[cfg(test)]
     pub(crate) fn register_canonical_path(&self, canonical_path: PathBuf) -> RepositorySession {
+        self.register_repository_paths(canonical_path.clone(), canonical_path)
+    }
+
+    pub(crate) fn register_repository_paths(
+        &self,
+        canonical_path: PathBuf,
+        common_git_dir: PathBuf,
+    ) -> RepositorySession {
         let mut guard = lock_state(&self.state);
         if let Some(existing_id) = guard.by_path.get(&canonical_path).cloned()
             && let Some(handle) = guard.by_id.get(&existing_id)
@@ -297,7 +359,10 @@ impl RepositoryRegistry {
             .locks_by_path
             .retain(|_, weak| weak.strong_count() > 0);
         guard
-            .auto_fetch_coordinators_by_path
+            .fetch_locks_by_common_dir
+            .retain(|_, weak| weak.strong_count() > 0);
+        guard
+            .auto_fetch_coordinators_by_common_dir
             .retain(|_, weak| weak.strong_count() > 0);
         // Reuse any active lock still held for this canonical path so closing and
         // reopening a session while a mutation is in flight never breaks serialization.
@@ -310,20 +375,31 @@ impl RepositoryRegistry {
             .locks_by_path
             .insert(canonical_path.clone(), Arc::downgrade(&operation_lock));
 
+        // Linked worktrees share remote-tracking refs in `common_git_dir`, so
+        // serialize fetch coordination and manual/auto fetches by common dir.
+        let fetch_lock = guard
+            .fetch_locks_by_common_dir
+            .get(&common_git_dir)
+            .and_then(Weak::upgrade)
+            .unwrap_or_else(|| Arc::new(AsyncMutex::new(())));
+        guard
+            .fetch_locks_by_common_dir
+            .insert(common_git_dir.clone(), Arc::downgrade(&fetch_lock));
+
         let auto_fetch_coordinator = guard
-            .auto_fetch_coordinators_by_path
-            .get(&canonical_path)
+            .auto_fetch_coordinators_by_common_dir
+            .get(&common_git_dir)
             .and_then(Weak::upgrade)
             .unwrap_or_else(|| Arc::new(AutoFetchCoordinator::new()));
-        guard.auto_fetch_coordinators_by_path.insert(
-            canonical_path.clone(),
-            Arc::downgrade(&auto_fetch_coordinator),
-        );
+        guard
+            .auto_fetch_coordinators_by_common_dir
+            .insert(common_git_dir, Arc::downgrade(&auto_fetch_coordinator));
 
         let handle = Arc::new(RepositoryHandle {
             session: session.clone(),
             canonical_path: canonical_path.clone(),
             operation_lock,
+            fetch_lock,
             auto_fetch_coordinator,
         });
 
@@ -350,7 +426,10 @@ impl RepositoryRegistry {
                 .locks_by_path
                 .retain(|_, weak| weak.strong_count() > 0);
             guard
-                .auto_fetch_coordinators_by_path
+                .fetch_locks_by_common_dir
+                .retain(|_, weak| weak.strong_count() > 0);
+            guard
+                .auto_fetch_coordinators_by_common_dir
                 .retain(|_, weak| weak.strong_count() > 0);
             (handle, watcher, auto_fetcher)
         };
@@ -472,6 +551,11 @@ impl RepositoryRegistry {
             .await
             .map_err(|error| CommandError::internal(format!("Task join error: {error}")))?;
         let owned_guard = Arc::clone(&handle.operation_lock).lock_owned().await;
+        let fetch_guard = if is_manual_fetch {
+            Some(Arc::clone(&handle.fetch_lock).lock_owned().await)
+        } else {
+            None
+        };
         let events = Arc::clone(events);
         let repo_id = handle.session.id.clone();
         let repo_path = handle.canonical_path.clone();
@@ -481,6 +565,7 @@ impl RepositoryRegistry {
         // cannot release the lock early or skip `operation-finished`.
         spawn(async move {
             let operation_guard = owned_guard;
+            let shared_fetch_guard = fetch_guard;
             let start_revision = begin_operation(&registry_state, &repo_path, &operation_name);
             events.emit_operation_started(&OperationStartedEvent {
                 repository_id: repo_id.clone(),
@@ -508,6 +593,7 @@ impl RepositoryRegistry {
                 &*events,
             );
 
+            drop(shared_fetch_guard);
             drop(operation_guard);
             drop(mutation_guard);
             result
@@ -544,6 +630,12 @@ impl RepositoryRegistry {
             .get(repository_id)
             .cloned()
             .ok_or_else(|| CommandError::repository_not_found(repository_id.as_str()))
+    }
+}
+
+impl Drop for RepositoryRegistry {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 

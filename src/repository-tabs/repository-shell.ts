@@ -251,7 +251,10 @@ export const RepositoryShellNoDeps = Html.component({
 			}),
 		ClickedDismissWorktreeNotice: ($) => $.evolve({ worktreeNotice: null }),
 		ClickedFetch: ($, { repositoryId }) => {
-			if (readOperationGate($.reads.operations, repositoryId).busy) {
+			if (
+				readOperationGate($.reads.operations, repositoryId).busy ||
+				$.model.pendingFetchRepositoryIds.includes(repositoryId)
+			) {
 				return $.model;
 			}
 			return $.evolve({
@@ -259,6 +262,10 @@ export const RepositoryShellNoDeps = Html.component({
 					$.model.fetchErrorsByRepository,
 					repositoryId,
 				),
+				pendingFetchRepositoryIds: [
+					...$.model.pendingFetchRepositoryIds,
+					repositoryId,
+				],
 			}).run(
 				FetchAllRemotes.make({ repositoryId }).pipe(
 					Command.match({
@@ -276,6 +283,9 @@ export const RepositoryShellNoDeps = Html.component({
 					$.model.fetchErrorsByRepository,
 					repositoryId,
 				),
+				pendingFetchRepositoryIds: $.model.pendingFetchRepositoryIds.filter(
+					(id) => id !== repositoryId,
+				),
 				expandedAutoFetchErrorRepositoryId:
 					$.model.expandedAutoFetchErrorRepositoryId === repositoryId
 						? null
@@ -287,6 +297,9 @@ export const RepositoryShellNoDeps = Html.component({
 					$.model.fetchErrorsByRepository,
 					repositoryId,
 					error,
+				),
+				pendingFetchRepositoryIds: $.model.pendingFetchRepositoryIds.filter(
+					(id) => id !== repositoryId,
 				),
 			}),
 		ClickedDismissFetchError: ($, { repositoryId }) =>

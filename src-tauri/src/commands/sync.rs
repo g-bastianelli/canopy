@@ -748,4 +748,101 @@ sleep 30
             );
         });
     }
+
+    #[test]
+    fn linked_worktrees_share_fetch_coordination_and_shutdown_stops_workers() {
+        tauri::async_runtime::block_on(async {
+            let runner = real_git_runner();
+            let temp = TempDir::new().expect("temp dir");
+            let (_bare, _seed, local_main) = setup_cloned_repo_with_bare_remote(&runner, &temp);
+            let linked_wt = temp.path().join("linked-wt");
+            runner
+                .run_git(
+                    &local_main,
+                    GitRunMode::Mutation,
+                    [
+                        "worktree",
+                        "add",
+                        &linked_wt.to_string_lossy(),
+                        "-b",
+                        "wt-branch",
+                    ],
+                )
+                .expect("create linked worktree");
+
+            let upload_started = temp.path().join("wt-upload-started");
+            let upload_killed = temp.path().join("wt-upload-killed");
+            let upload_wrapper = temp.path().join("wt-upload-pack.sh");
+            let wrapper_script = format!(
+                "#!/bin/sh
+touch '{started}'
+trap 'touch \"{killed}\"; exit 143' TERM
+sleep 30
+",
+                started = upload_started.display(),
+                killed = upload_killed.display()
+            );
+            write_executable(&upload_wrapper, &wrapper_script);
+            runner
+                .run_git(
+                    &local_main,
+                    GitRunMode::Mutation,
+                    [
+                        "config",
+                        "remote.origin.uploadpack",
+                        &upload_wrapper.to_string_lossy(),
+                    ],
+                )
+                .expect("configure blocking uploadpack");
+
+            let test_sink = Arc::new(SyncTestEventSink::default());
+            let sink: Arc<dyn RepositoryEventSink> = test_sink.clone();
+            let registries = Arc::new(RepositoryRegistry::with_event_sink_and_interval(
+                Arc::clone(&sink),
+                Duration::from_millis(60),
+            ));
+            let main_session = registries
+                .open(&runner, local_main.clone())
+                .await
+                .expect("open main worktree");
+            let wt_session = registries
+                .open(&runner, linked_wt.clone())
+                .await
+                .expect("open linked worktree");
+            assert_ne!(main_session.id, wt_session.id);
+
+            wait_for_condition(
+                Duration::from_secs(5),
+                "auto-fetch starts on one worktree before mutation in the other",
+                || upload_started.exists(),
+            );
+
+            // Restore fast upload-pack before a user mutation runs from the sibling worktree.
+            runner
+                .run_git(
+                    &local_main,
+                    GitRunMode::Mutation,
+                    ["config", "--unset", "remote.origin.uploadpack"],
+                )
+                .expect("unset blocking uploadpack");
+
+            let result = fetch_all_inner(&runner, &registries, &wt_session.id, &sink)
+                .await
+                .expect("manual fetch from linked worktree preempts sibling auto-fetch");
+            assert_eq!(result.command, "git fetch --all --prune");
+            assert!(
+                upload_killed.exists(),
+                "sibling auto-fetch must be cancelled via shared common_git_dir coordination"
+            );
+
+            drop(registries);
+            let count_after_drop = test_sink.len();
+            std::thread::sleep(Duration::from_millis(160));
+            assert_eq!(
+                test_sink.len(),
+                count_after_drop,
+                "dropping RepositoryRegistry must stop workers without waiting for close()"
+            );
+        });
+    }
 }

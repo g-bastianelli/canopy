@@ -10,6 +10,25 @@ import {
 
 export const openRepositoryButtonRef = Html.ref("OpenRepository", "button");
 
+export function plusIcon<Msg>(h: Html.H<Msg>) {
+	return h.svg
+		.attrs({
+			viewBox: "0 0 16 16",
+			width: "14",
+			height: "14",
+			fill: "none",
+			"aria-hidden": "true",
+		})
+		.children(
+			h.path.attrs({
+				d: "M8 3v10M3 8h10",
+				stroke: "currentColor",
+				"stroke-width": "1.6",
+				"stroke-linecap": "round",
+			}),
+		);
+}
+
 export function tabPanelId(tabId: string): string {
 	return `tab-panel-${tabId}`;
 }

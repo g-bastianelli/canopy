@@ -339,9 +339,10 @@ impl TabManager {
         path: PathBuf,
     ) -> Result<TabsSnapshot, CommandError> {
         let runner_clone = Arc::clone(runner);
-        let canonical_path = spawn_blocking(move || runner_clone.resolve_working_copy_root(&path))
-            .await
-            .map_err(|error| CommandError::internal(format!("Task join error: {error}")))??;
+        let (canonical_path, common_git_dir) =
+            spawn_blocking(move || runner_clone.resolve_working_copy_paths(&path))
+                .await
+                .map_err(|error| CommandError::internal(format!("Task join error: {error}")))??;
 
         if !lock_state(&self.state).restored {
             let _op_guard = self.op_lock.lock().await;
@@ -385,7 +386,8 @@ impl TabManager {
 
             persist_snapshot(&persist_lock, persistence_path, candidate_persisted).await?;
 
-            let session = repositories.register_canonical_path(canonical_path.clone());
+            let session =
+                repositories.register_repository_paths(canonical_path.clone(), common_git_dir);
             let session_id = session.id.clone();
             let snapshot = {
                 let mut guard = lock_state(&state);
@@ -817,6 +819,7 @@ enum RestoredProbe {
     Open {
         raw_path: String,
         canonical_path: PathBuf,
+        common_git_dir: PathBuf,
     },
     NotFound {
         raw_path: String,
@@ -843,6 +846,7 @@ fn apply_restored_probes(
             RestoredProbe::Open {
                 raw_path,
                 canonical_path,
+                common_git_dir,
             } => {
                 if !seen_canonical.insert(canonical_path.clone()) {
                     if active_raw == Some(raw_path.as_str())
@@ -859,7 +863,8 @@ fn apply_restored_probes(
                     continue;
                 }
 
-                let session = repositories.register_canonical_path(canonical_path.clone());
+                let session =
+                    repositories.register_repository_paths(canonical_path.clone(), common_git_dir);
                 let id = guard.next_tab_id();
                 if active_raw == Some(raw_path.as_str())
                     || active_raw.is_some_and(|active| Path::new(active) == canonical_path)
@@ -909,8 +914,9 @@ fn probe_restored_tab(runner: &ProcessRunner, raw_path: String) -> RestoredProbe
             raw_path,
         };
     };
-    let resolved_root = match runner.resolve_working_copy_root(&canonical_probe) {
-        Ok(root) => root,
+    let (resolved_root, common_git_dir) = match runner.resolve_working_copy_paths(&canonical_probe)
+    {
+        Ok(paths) => paths,
         Err(error) => {
             return RestoredProbe::NotFound {
                 name,
@@ -931,6 +937,7 @@ fn probe_restored_tab(runner: &ProcessRunner, raw_path: String) -> RestoredProbe
     RestoredProbe::Open {
         raw_path,
         canonical_path: resolved_root,
+        common_git_dir,
     }
 }
 

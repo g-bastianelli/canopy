@@ -2102,7 +2102,8 @@ describe("RepositoryShell Scene", () => {
 							"repo-1": {
 								autoFetch: { state: "running" },
 								lastTrigger: "tabOpen",
-								revision: 2,
+								statusRevision: 2,
+								triggerRevision: 1,
 							},
 						},
 					})
@@ -2110,8 +2111,12 @@ describe("RepositoryShell Scene", () => {
 					.toBeDisabled(false)
 					.click(fetchBtn)
 					.expectExact(FetchAllRemotes)
+					.expect(HtmlLocator.role("button", { name: "Fetching\u2026" }))
+					.toBeDisabled()
 					.resolve(FetchAllRemotes, { command: "git fetch --all --prune" })
-					.expectNone();
+					.expectNone()
+					.expect(fetchBtn)
+					.toBeDisabled(false);
 
 				// Running a user commit disables Fetch (AC-071).
 				scene
@@ -2166,6 +2171,8 @@ describe("RepositoryShell Scene", () => {
 					.toHaveText(/Run in terminal: git fetch --all --prune/u)
 					.click(HtmlLocator.role("button", { name: "Retry" }))
 					.expectExact(FetchAllRemotes)
+					.expect(HtmlLocator.role("button", { name: "Fetching\u2026" }))
+					.toBeDisabled()
 					.resolve(FetchAllRemotes, { command: "git fetch --all --prune" })
 					.expectNone()
 					.expect(HtmlLocator.role("alert"))
@@ -2192,7 +2199,8 @@ describe("RepositoryShell Scene", () => {
 							"repo-1": {
 								autoFetch: { state: "failed", error: autoError },
 								lastTrigger: "autoFetch",
-								revision: 3,
+								statusRevision: 3,
+								triggerRevision: 2,
 							},
 						},
 					})

@@ -40,13 +40,19 @@ export function renderSyncToolbar<Msg>(
 	h: Html.H<Msg>,
 	options: {
 		readonly gate: OperationGate;
+		readonly pending?: boolean;
 		readonly onFetch: Msg;
 	},
 ): View.Content<Msg> {
-	const isManualFetch = options.gate.busy && options.gate.operation === "fetch";
+	const isPending = options.pending ?? false;
+	const isDisabled = options.gate.busy || isPending;
+	const isManualFetch =
+		isPending || (options.gate.busy && options.gate.operation === "fetch");
 	const title = options.gate.busy
 		? `Unavailable while ${options.gate.operation ?? "a git operation"} is running`
-		: "Fetch all remotes and prune deleted remote-tracking branches";
+		: isPending
+			? "Unavailable while fetch is starting"
+			: "Fetch all remotes and prune deleted remote-tracking branches";
 
 	return h.div
 		.class("sync-toolbar")
@@ -55,7 +61,7 @@ export function renderSyncToolbar<Msg>(
 			h.button
 				.attr("type", "button")
 				.class("shell-button", "shell-button-secondary", "sync-fetch-button")
-				.disabled(options.gate.busy)
+				.disabled(isDisabled)
 				.attrs({
 					"data-sync-action": "fetch",
 					title,

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -136,7 +136,7 @@ impl AutoFetchWorker {
         repo_path: PathBuf,
         runner: Arc<ProcessRunner>,
         coordinator: Arc<AutoFetchCoordinator>,
-        registry_state: Arc<Mutex<RegistryState>>,
+        registry_state: Weak<Mutex<RegistryState>>,
         event_sink: Arc<dyn RepositoryEventSink>,
         interval: Duration,
     ) -> Result<Self, std::io::Error> {
@@ -210,7 +210,7 @@ struct WorkerContext {
     repo_path: PathBuf,
     runner: Arc<ProcessRunner>,
     coordinator: Arc<AutoFetchCoordinator>,
-    registry_state: Arc<Mutex<RegistryState>>,
+    registry_state: Weak<Mutex<RegistryState>>,
     event_sink: Arc<dyn RepositoryEventSink>,
     stopped: Arc<AtomicBool>,
     emit_lock: Arc<Mutex<()>>,
@@ -220,7 +220,7 @@ struct WorkerContext {
 
 impl WorkerContext {
     fn is_stopped(&self) -> bool {
-        self.stopped.load(Ordering::SeqCst)
+        self.stopped.load(Ordering::SeqCst) || self.registry_state.strong_count() == 0
     }
 
     fn publish_status(&self, status: AutoFetchState) {
@@ -231,9 +231,11 @@ impl WorkerContext {
         if self.is_stopped() {
             return;
         }
+        let Some(registry_state) = self.registry_state.upgrade() else {
+            return;
+        };
         let event = {
-            let mut guard = self
-                .registry_state
+            let mut guard = registry_state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if !guard.has_repository(&self.repository_id) {
@@ -252,9 +254,11 @@ impl WorkerContext {
         if self.is_stopped() {
             return;
         }
+        let Some(registry_state) = self.registry_state.upgrade() else {
+            return;
+        };
         let (status_event, sync_event) = {
-            let mut guard = self
-                .registry_state
+            let mut guard = registry_state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if !guard.has_repository(&self.repository_id) {
@@ -281,9 +285,11 @@ impl WorkerContext {
         if self.is_stopped() {
             return;
         }
+        let Some(registry_state) = self.registry_state.upgrade() else {
+            return;
+        };
         let (status_event, sync_event) = {
-            let mut guard = self
-                .registry_state
+            let mut guard = registry_state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if !guard.has_repository(&self.repository_id) {
@@ -367,25 +373,28 @@ fn run_auto_fetch_loop(ctx: &WorkerContext) {
 
         ctx.publish_status(AutoFetchState::Running);
         let outcome = fetch::run_cancellable_fetch(&ctx.runner, &ctx.repo_path, &cancel_token);
+        last_fetch_at = Instant::now();
+
+        let stopped = ctx.is_stopped();
+        if !stopped {
+            match outcome {
+                CancellableGitOutcome::Cancelled => {
+                    // Preempted by a user mutating action (AC-080): emit no failure
+                    // and schedule the next fetch for the next interval.
+                    ctx.publish_status(AutoFetchState::Idle);
+                }
+                CancellableGitOutcome::Completed(Ok(_)) => {
+                    ctx.publish_success();
+                }
+                CancellableGitOutcome::Completed(Err(error)) => {
+                    ctx.publish_failure(error);
+                }
+            }
+        }
         drop(in_flight_guard);
 
-        last_fetch_at = Instant::now();
-        if ctx.is_stopped() {
+        if stopped {
             break;
-        }
-
-        match outcome {
-            CancellableGitOutcome::Cancelled => {
-                // Preempted by a user mutating action (AC-080): emit no failure
-                // and schedule the next fetch for the next interval.
-                ctx.publish_status(AutoFetchState::Idle);
-            }
-            CancellableGitOutcome::Completed(Ok(_)) => {
-                ctx.publish_success();
-            }
-            CancellableGitOutcome::Completed(Err(error)) => {
-                ctx.publish_failure(error);
-            }
         }
     }
 }

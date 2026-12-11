@@ -9,13 +9,14 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
 
 use crate::git::error::{CommandError, FailureClass, format_command_line};
 use crate::shell_env::{ExecutableKind, ShellEnv};
 
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const CANCEL_KILL_GRACE: Duration = Duration::from_millis(500);
+const POST_SIGKILL_WAIT_CAP: Duration = Duration::from_millis(500);
 const POST_EXIT_DRAIN_CAP: Duration = Duration::from_millis(50);
 const MAX_CHUNKS_PER_POLL: usize = 8;
 
@@ -46,21 +47,17 @@ impl ProcessCancelToken {
     }
 
     /// Marks the token cancelled, wakes any polling waiter, and immediately
-    /// sends `SIGTERM` to the active child process group (if any).
+    /// sends `SIGTERM` to the active child process group (if any) while the
+    /// state lock prevents concurrent reaping.
     pub(crate) fn cancel(&self) {
-        let active_pgid = {
-            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.cancelled = true;
-            let pgid = guard.active_pgid;
-            self.cv.notify_all();
-            pgid
-        };
-
-        if let Some(raw_pgid) = active_pgid
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.cancelled = true;
+        if let Some(raw_pgid) = guard.active_pgid
             && let Some(pid) = Pid::from_raw(raw_pgid)
         {
             let _ = kill_process_group(pid, Signal::TERM);
         }
+        self.cv.notify_all();
     }
 }
 
@@ -124,7 +121,22 @@ impl ProcessRunner {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        let output = self.run_git_output(cwd, mode, args)?;
+        self.run_git_with_env(cwd, mode, args, &[])
+    }
+
+    /// Runs `git` with additional environment overrides in `cwd`.
+    pub(crate) fn run_git_with_env<I, S>(
+        &self,
+        cwd: &Path,
+        mode: GitRunMode,
+        args: I,
+        extra_env: &[(&str, &str)],
+    ) -> Result<ProcessOutput, CommandError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let output = self.run_git_output_with_env(cwd, mode, args, extra_env)?;
         if output.success {
             return Ok(output);
         }
@@ -147,11 +159,29 @@ impl ProcessRunner {
     /// Runs `git` with an argument array in `cwd` using a dedicated process
     /// group so `cancel` can terminate it immediately via `SIGTERM` (and
     /// escalate to `SIGKILL` if it does not exit within 500ms).
+    #[cfg(test)]
     pub(crate) fn run_git_cancellable<I, S>(
         &self,
         cwd: &Path,
         mode: GitRunMode,
         args: I,
+        cancel: &Arc<ProcessCancelToken>,
+    ) -> CancellableGitOutcome
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.run_git_cancellable_with_env(cwd, mode, args, &[], cancel)
+    }
+
+    /// Runs `git` with additional environment overrides in a dedicated
+    /// cancellable process group.
+    pub(crate) fn run_git_cancellable_with_env<I, S>(
+        &self,
+        cwd: &Path,
+        mode: GitRunMode,
+        args: I,
+        extra_env: &[(&str, &str)],
         cancel: &Arc<ProcessCancelToken>,
     ) -> CancellableGitOutcome
     where
@@ -169,6 +199,9 @@ impl ProcessRunner {
         };
 
         let mut command = self.build_git_command(executable, cwd, mode, &args_vec);
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
         command.process_group(0);
 
         let output = match spawn_git_output_cancellable(&mut command, display_command, cancel) {
@@ -247,9 +280,26 @@ impl ProcessRunner {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
+        self.run_git_output_with_env(cwd, mode, args, &[])
+    }
+
+    fn run_git_output_with_env<I, S>(
+        &self,
+        cwd: &Path,
+        mode: GitRunMode,
+        args: I,
+        extra_env: &[(&str, &str)],
+    ) -> Result<ProcessOutput, CommandError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
         let args_vec = collect_args(args);
         let (executable, display_command) = self.prepare_git_invocation(&args_vec)?;
         let mut command = self.build_git_command(executable, cwd, mode, &args_vec);
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
         spawn_git_output(&mut command, display_command)
     }
 
@@ -389,6 +439,55 @@ impl ProcessRunner {
         })
     }
 
+    /// Resolves `path` to both its canonical working-copy root and its canonical
+    /// shared Git common directory (`--git-common-dir`).
+    pub(crate) fn resolve_working_copy_paths(
+        &self,
+        path: &Path,
+    ) -> Result<(PathBuf, PathBuf), CommandError> {
+        let canonical_root = self.resolve_working_copy_root(path)?;
+        let common_output = self.run_git_output(
+            &canonical_root,
+            GitRunMode::Read,
+            ["rev-parse", "--git-common-dir"],
+        )?;
+        if !common_output.success {
+            let mut error = CommandError::from_git_failure(
+                common_output.command,
+                common_output.exit_code,
+                &common_output.stdout,
+                &common_output.stderr,
+                FailureClass::Other,
+            );
+            error.message = format!(
+                "Could not resolve common git directory for `{}`: {}",
+                canonical_root.display(),
+                error.message
+            );
+            return Err(error);
+        }
+        let common_trimmed = strip_single_trailing_lf(&common_output.stdout);
+        if common_trimmed.is_empty() {
+            return Err(CommandError::internal(format!(
+                "Git did not return a common directory for `{}`.",
+                canonical_root.display()
+            )));
+        }
+        let raw_common = Path::new(OsStr::from_bytes(common_trimmed));
+        let resolved_common = if raw_common.is_absolute() {
+            raw_common.to_path_buf()
+        } else {
+            canonical_root.join(raw_common)
+        };
+        let canonical_common = fs::canonicalize(&resolved_common).map_err(|error| {
+            CommandError::internal(format!(
+                "Failed to canonicalize `{}`: {error}",
+                resolved_common.display()
+            ))
+        })?;
+        Ok((canonical_root, canonical_common))
+    }
+
     /// Checks whether `git rev-parse --git-path index.lock` exists on disk.
     /// Never modifies or deletes the lock file.
     pub(crate) fn detect_index_lock(&self, cwd: &Path) -> Option<PathBuf> {
@@ -522,6 +621,9 @@ impl ProcessRunner {
             .env_remove("GIT_ICASE_PATHSPECS")
             .env("PATH", self.shell_env.path())
             .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_ASKPASS", "")
+            .env("SSH_ASKPASS", "")
+            .env("SSH_ASKPASS_REQUIRE", "never")
             .env("GIT_EDITOR", ":")
             .env("GIT_SEQUENCE_EDITOR", ":");
 
@@ -686,6 +788,37 @@ fn drain_pipe_nonblocking<R: Read>(reader: &mut Option<R>, buffer: &mut Vec<u8>)
     }
 }
 
+fn wait_for_process_group_exit(
+    raw_pgid: Option<i32>,
+    cancelled_at: &mut Option<Instant>,
+    sigkill_sent: &mut bool,
+) {
+    let Some(pgid) = raw_pgid.and_then(Pid::from_raw) else {
+        return;
+    };
+    let started_cancel = *cancelled_at.get_or_insert_with(Instant::now);
+    let mut sigkill_at = if *sigkill_sent {
+        Some(Instant::now())
+    } else {
+        None
+    };
+
+    loop {
+        if test_kill_process_group(pgid).is_err() {
+            return;
+        }
+        if !*sigkill_sent && started_cancel.elapsed() >= CANCEL_KILL_GRACE {
+            let _ = kill_process_group(pgid, Signal::KILL);
+            *sigkill_sent = true;
+            sigkill_at = Some(Instant::now());
+        }
+        if sigkill_at.is_some_and(|at| at.elapsed() >= POST_SIGKILL_WAIT_CAP) {
+            return;
+        }
+        std::thread::sleep(CANCEL_POLL_INTERVAL);
+    }
+}
+
 fn spawn_git_output_cancellable(
     command: &mut Command,
     display_command: String,
@@ -708,7 +841,6 @@ fn spawn_git_output_cancellable(
     let mut cancelled_at = {
         let mut guard = cancel.state.lock().unwrap_or_else(PoisonError::into_inner);
         if guard.cancelled {
-            drop(guard);
             if let Some(pgid) = raw_pgid.and_then(Pid::from_raw) {
                 let _ = kill_process_group(pgid, Signal::TERM);
             }
@@ -739,6 +871,7 @@ fn spawn_git_output_cancellable(
         match wait_result {
             Ok(Some(status)) => {
                 if cancelled_now {
+                    wait_for_process_group_exit(raw_pgid, &mut cancelled_at, &mut sigkill_sent);
                     return Ok(None);
                 }
                 break status;
@@ -763,6 +896,7 @@ fn spawn_git_output_cancellable(
             }
             Err(error) => {
                 if cancelled_now {
+                    wait_for_process_group_exit(raw_pgid, &mut cancelled_at, &mut sigkill_sent);
                     return Ok(None);
                 }
                 return Err(CommandError::spawn_failed(display_command, &error));
@@ -1607,6 +1741,66 @@ trap '' TERM
             cancel_start.elapsed() < Duration::from_secs(3),
             "SIGKILL escalation took too long: {:?}",
             cancel_start.elapsed()
+        );
+    }
+
+    #[test]
+    fn run_git_cancellable_waits_for_and_sigkills_stubborn_descendant_after_leader_exits() {
+        let temp = TempDir::new().expect("temp dir");
+        let started_marker = temp.path().join("descendant-started");
+        let pid_file = temp.path().join("descendant-pid");
+        let script = format!(
+            "#!/bin/sh
+trap 'exit 143' TERM
+/bin/sh -c 'trap \"\" TERM; /usr/bin/touch \"{started}\"; exec /bin/sleep 30' &
+echo $! > \"{pid_file}\"
+wait
+",
+            started = started_marker.display(),
+            pid_file = pid_file.display()
+        );
+        let fake_git = write_script(temp.path(), "git", &script);
+        let env = ShellEnv::with_executables(
+            temp.path().as_os_str().to_os_string(),
+            PathSource::LoginShell,
+            ResolvedExecutables {
+                git: Some(fake_git),
+                gh: None,
+                paradev: None,
+            },
+        );
+        let runner = Arc::new(ProcessRunner::new(Arc::new(env)));
+        let cancel = Arc::new(ProcessCancelToken::new());
+
+        let runner_clone = Arc::clone(&runner);
+        let cancel_clone = Arc::clone(&cancel);
+        let dir = temp.path().to_path_buf();
+        let handle = std::thread::spawn(move || {
+            runner_clone.run_git_cancellable(&dir, GitRunMode::Mutation, ["fetch"], &cancel_clone)
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !started_marker.exists() || !pid_file.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "descendant did not start in time"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let descendant_pid: i32 = fs::read_to_string(&pid_file)
+            .expect("read pid file")
+            .trim()
+            .parse()
+            .expect("parse descendant pid");
+        let pid = Pid::from_raw(descendant_pid).expect("valid pid");
+
+        cancel.cancel();
+        let outcome = handle.join().expect("join runner thread");
+        assert!(matches!(outcome, CancellableGitOutcome::Cancelled));
+        assert!(
+            test_kill_process_group(pid).is_err()
+                && rustix::process::test_kill_process(pid).is_err(),
+            "stubborn descendant PID {descendant_pid} must be terminated before returning Cancelled"
         );
     }
 }

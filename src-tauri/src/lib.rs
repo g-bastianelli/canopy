@@ -147,9 +147,9 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if matches!(event, tauri::RunEvent::Exit) {
-            tauri::async_runtime::block_on(
-                app_handle.state::<commands::BackendState>().tabs().flush(),
-            );
+            let backend = app_handle.state::<commands::BackendState>();
+            backend.repositories().shutdown();
+            tauri::async_runtime::block_on(backend.tabs().flush());
         }
     });
 }

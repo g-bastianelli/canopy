@@ -34,6 +34,7 @@ export const RepositoryShellModel = Schema.Struct({
 	pendingSelection: Schema.Boolean,
 	shellError: Schema.NullOr(ShellErrorSchema),
 	fetchErrorsByRepository: Schema.Record(Schema.String, CommandErrorSchema),
+	pendingFetchRepositoryIds: Schema.Array(Schema.String),
 	expandedAutoFetchErrorRepositoryId: Schema.NullOr(Schema.String),
 	worktreeNotice: Schema.NullOr(WorktreeNotice),
 	openingWorktreePath: Schema.NullOr(Schema.String),
@@ -114,6 +115,7 @@ export function createInitialShellModel(): RepositoryShellModel {
 		pendingSelection: false,
 		shellError: null,
 		fetchErrorsByRepository: {},
+		pendingFetchRepositoryIds: [],
 		expandedAutoFetchErrorRepositoryId: null,
 		worktreeNotice: null,
 		openingWorktreePath: null,
@@ -340,6 +342,9 @@ export function applyCloseTabUpdate(
 		fetchErrorsByRepository: pruneRepositoryFetchErrors(
 			model.fetchErrorsByRepository,
 			openRepositoryIds,
+		),
+		pendingFetchRepositoryIds: model.pendingFetchRepositoryIds.filter((id) =>
+			openRepositoryIds.has(id),
 		),
 		expandedAutoFetchErrorRepositoryId,
 	});

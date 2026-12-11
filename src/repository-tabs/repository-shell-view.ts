@@ -24,6 +24,7 @@ import {
 } from "./repository-shell-model";
 import {
 	openRepositoryButtonRef,
+	plusIcon,
 	renderShellWorkspace,
 	tabPanelId,
 } from "./repository-shell-workspace";
@@ -56,25 +57,6 @@ function formatRunningOperation(operation: string | null): string {
 	return operation === null || operation.trim().length === 0
 		? "Running git operation\u2026"
 		: `Running ${operation}\u2026`;
-}
-
-function plusIcon<Msg>(h: Html.H<Msg>) {
-	return h.svg
-		.attrs({
-			viewBox: "0 0 16 16",
-			width: "14",
-			height: "14",
-			fill: "none",
-			"aria-hidden": "true",
-		})
-		.children(
-			h.path.attrs({
-				d: "M8 3v10M3 8h10",
-				stroke: "currentColor",
-				"stroke-width": "1.6",
-				"stroke-linecap": "round",
-			}),
-		);
 }
 
 const tabNavShortcuts = HtmlKeyboard.shortcuts([
@@ -211,6 +193,7 @@ function renderTabBar(
 	sync: SyncStateValue,
 	activeTab: TabEntry | null,
 	activeGate: OperationGate,
+	isActiveFetchPending: boolean,
 ) {
 	return h.header.class("tab-bar").children(
 		h.div
@@ -244,6 +227,7 @@ function renderTabBar(
 		activeTab !== null && activeTab.status === "open"
 			? renderSyncToolbar(h, {
 					gate: activeGate,
+					pending: isActiveFetchPending,
 					onFetch: RepositoryShellMessage.ClickedFetch({
 						repositoryId: activeTab.repository.id,
 					}),
@@ -292,6 +276,10 @@ export function renderRepositoryShell(
 		activeTab !== null && activeTab.status === "open"
 			? (model.fetchErrorsByRepository[activeTab.repository.id] ?? null)
 			: null;
+	const isActiveFetchPending =
+		activeTab !== null &&
+		activeTab.status === "open" &&
+		model.pendingFetchRepositoryIds.includes(activeTab.repository.id);
 	const expandedAutoFetchError = findExpandedAutoFetchError(
 		model.tabs,
 		sync,
@@ -300,7 +288,15 @@ export function renderRepositoryShell(
 
 	return h.div.class("app-shell").children(
 		model.phase === "ready" && model.tabs.length > 0
-			? renderTabBar(h, model, operations, sync, activeTab, activeGate)
+			? renderTabBar(
+					h,
+					model,
+					operations,
+					sync,
+					activeTab,
+					activeGate,
+					isActiveFetchPending,
+				)
 			: View.text(""),
 		model.shellError !== null
 			? renderCommandErrorNotice(h, {
@@ -323,7 +319,7 @@ export function renderRepositoryShell(
 						onRetry: RepositoryShellMessage.ClickedFetch({
 							repositoryId: activeTab.repository.id,
 						}),
-						disabled: activeGate.busy,
+						disabled: activeGate.busy || isActiveFetchPending,
 					},
 				})
 			: View.text(""),

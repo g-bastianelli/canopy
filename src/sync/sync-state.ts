@@ -17,7 +17,8 @@ import {
 const RepositorySyncEntrySchema = Schema.Struct({
 	autoFetch: AutoFetchStateSchema,
 	lastTrigger: Schema.NullOr(SyncTriggerSchema),
-	revision: Schema.Finite,
+	statusRevision: Schema.Finite,
+	triggerRevision: Schema.Finite,
 });
 type RepositorySyncEntry = typeof RepositorySyncEntrySchema.Type;
 
@@ -33,7 +34,8 @@ export const EMPTY_SYNC_STATE: SyncStateValue = {
 const DEFAULT_REPOSITORY_SYNC_STATE: RepositorySyncEntry = {
 	autoFetch: { state: "idle" },
 	lastTrigger: null,
-	revision: 0,
+	statusRevision: 0,
+	triggerRevision: 0,
 };
 
 /**
@@ -106,28 +108,42 @@ const syncEventsStream = Stream.unwrap(
 	}),
 );
 
-function applySyncEvent(
+function applyStatusEvent(
 	byRepository: Readonly<Record<string, RepositorySyncEntry>>,
 	repositoryId: RepositoryId,
+	status: AutoFetchState,
 	revision: number,
-	patch: {
-		readonly autoFetch?: AutoFetchState;
-		readonly lastTrigger?: SyncTrigger;
-	},
 ): Record<string, RepositorySyncEntry> {
 	const existing = byRepository[repositoryId] ?? DEFAULT_REPOSITORY_SYNC_STATE;
-	if (revision <= existing.revision) {
+	if (revision <= existing.statusRevision) {
 		return { ...byRepository };
 	}
 	return {
 		...byRepository,
 		[repositoryId]: {
-			autoFetch: patch.autoFetch ?? existing.autoFetch,
-			lastTrigger:
-				patch.lastTrigger !== undefined
-					? patch.lastTrigger
-					: existing.lastTrigger,
-			revision,
+			...existing,
+			autoFetch: status,
+			statusRevision: revision,
+		},
+	};
+}
+
+function applyTriggerEvent(
+	byRepository: Readonly<Record<string, RepositorySyncEntry>>,
+	repositoryId: RepositoryId,
+	trigger: SyncTrigger,
+	revision: number,
+): Record<string, RepositorySyncEntry> {
+	const existing = byRepository[repositoryId] ?? DEFAULT_REPOSITORY_SYNC_STATE;
+	if (revision <= existing.triggerRevision) {
+		return { ...byRepository };
+	}
+	return {
+		...byRepository,
+		[repositoryId]: {
+			...existing,
+			lastTrigger: trigger,
+			triggerRevision: revision,
 		},
 	};
 }
@@ -148,19 +164,19 @@ export const SyncStateProvider = Html.component({
 		ReceivedSyncEvent: ($, { event }) =>
 			SyncEvent.match(event, {
 				AutoFetchStatus: ({ repositoryId, status, revision }) => ({
-					byRepository: applySyncEvent(
+					byRepository: applyStatusEvent(
 						$.model.byRepository,
 						repositoryId,
+						status,
 						revision,
-						{ autoFetch: status },
 					),
 				}),
 				SyncTriggered: ({ repositoryId, trigger, revision }) => ({
-					byRepository: applySyncEvent(
+					byRepository: applyTriggerEvent(
 						$.model.byRepository,
 						repositoryId,
+						trigger,
 						revision,
-						{ lastTrigger: trigger },
 					),
 				}),
 			}),

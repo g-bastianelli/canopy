@@ -30,7 +30,8 @@ describe("SyncStateProvider Story", () => {
 				expect(readRepositorySyncState(story.model, "repo-1")).toEqual({
 					autoFetch: { state: "idle" },
 					lastTrigger: null,
-					revision: 0,
+					statusRevision: 0,
+					triggerRevision: 0,
 				});
 
 				story.expectNone().subscription(
@@ -46,7 +47,8 @@ describe("SyncStateProvider Story", () => {
 				expect(readRepositorySyncState(story.model, "repo-1")).toEqual({
 					autoFetch: { state: "idle" },
 					lastTrigger: "tabOpen",
-					revision: 1,
+					statusRevision: 0,
+					triggerRevision: 1,
 				});
 
 				story.expectNone().subscription(
@@ -62,7 +64,8 @@ describe("SyncStateProvider Story", () => {
 				expect(readRepositorySyncState(story.model, "repo-1")).toEqual({
 					autoFetch: { state: "running" },
 					lastTrigger: "tabOpen",
-					revision: 2,
+					statusRevision: 2,
+					triggerRevision: 1,
 				});
 
 				story.expectNone().subscription(
@@ -78,7 +81,8 @@ describe("SyncStateProvider Story", () => {
 				expect(readRepositorySyncState(story.model, "repo-1")).toEqual({
 					autoFetch: { state: "failed", error: sampleError },
 					lastTrigger: "tabOpen",
-					revision: 3,
+					statusRevision: 3,
+					triggerRevision: 1,
 				});
 
 				// Stale hydrated event must not overwrite newer failure state.
@@ -112,6 +116,70 @@ describe("SyncStateProvider Story", () => {
 				expect(readRepositorySyncState(story.model, "repo-1").lastTrigger).toBe(
 					"manualFetch",
 				);
+			}),
+	);
+
+	it.effect(
+		"tracks status and trigger revisions independently across hydration orderings",
+		() =>
+			Effect.gen(function* () {
+				const story = yield* Story.make(SyncStateProvider, {});
+
+				// Newer status hydrated before older trigger must still preserve the trigger.
+				story.expectNone().subscription(
+					"sync",
+					SyncStateMessage.ReceivedSyncEvent({
+						event: SyncEvent.AutoFetchStatus({
+							repositoryId: "repo-1",
+							status: { state: "running" },
+							revision: 5,
+						}),
+					}),
+				);
+				story.expectNone().subscription(
+					"sync",
+					SyncStateMessage.ReceivedSyncEvent({
+						event: SyncEvent.SyncTriggered({
+							repositoryId: "repo-1",
+							trigger: "tabOpen",
+							revision: 2,
+						}),
+					}),
+				);
+				expect(readRepositorySyncState(story.model, "repo-1")).toEqual({
+					autoFetch: { state: "running" },
+					lastTrigger: "tabOpen",
+					statusRevision: 5,
+					triggerRevision: 2,
+				});
+
+				// Newer trigger arriving before hydrated status must not suppress the status failure.
+				story.expectNone().subscription(
+					"sync",
+					SyncStateMessage.ReceivedSyncEvent({
+						event: SyncEvent.SyncTriggered({
+							repositoryId: "repo-2",
+							trigger: "autoFetch",
+							revision: 9,
+						}),
+					}),
+				);
+				story.expectNone().subscription(
+					"sync",
+					SyncStateMessage.ReceivedSyncEvent({
+						event: SyncEvent.AutoFetchStatus({
+							repositoryId: "repo-2",
+							status: { state: "failed", error: sampleError },
+							revision: 8,
+						}),
+					}),
+				);
+				expect(readRepositorySyncState(story.model, "repo-2")).toEqual({
+					autoFetch: { state: "failed", error: sampleError },
+					lastTrigger: "autoFetch",
+					statusRevision: 8,
+					triggerRevision: 9,
+				});
 			}),
 	);
 
