@@ -39,8 +39,8 @@ import {
 } from "./graph-row-view";
 import { graphStashCommandLayers } from "./graph-stash-commands";
 import { stashUpdateHandlers } from "./graph-stash-update";
+import { createInitialGraphModel } from "./graph-initial-model";
 import {
-	createInitialGraphModel,
 	GraphViewEvents,
 	GraphViewMessage,
 	GraphViewModel,

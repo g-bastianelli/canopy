@@ -58,7 +58,8 @@ import {
 	ReloadGraphPages,
 	StashAndSwitch,
 } from "./graph-view";
-import { createInitialGraphModel, GraphViewMessage } from "./graph-view-model";
+import { createInitialGraphModel } from "./graph-initial-model";
+import { GraphViewMessage } from "./graph-view-model";
 import { ObserveViewportHeight } from "./graph-viewport-mount";
 
 function makeCommit(
