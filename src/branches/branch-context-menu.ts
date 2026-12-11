@@ -27,7 +27,6 @@ export function renderBranchContextMenu<Msg>(
 ): View.Content<Msg> {
 	const disabledTitle = busyTitle(gate);
 	const clampedLeft = `max(8px, min(${Math.round(menu.x)}px, calc(100vw - 288px)))`;
-	const clampedTop = `max(8px, min(${Math.round(menu.y)}px, calc(100vh - 200px)))`;
 
 	const menuItems = BranchContextMenuTarget.match(menu.target, {
 		Commit: ({ commitHash, commitSubject }) => [
@@ -202,6 +201,12 @@ export function renderBranchContextMenu<Msg>(
 			];
 		},
 	});
+
+	const estimatedHeight = Math.min(
+		Math.max(menuItems.length * 36 + 24, 150),
+		460,
+	);
+	const clampedTop = `max(8px, min(${Math.round(menu.y)}px, calc(100vh - ${estimatedHeight}px)))`;
 
 	return h.div.class("context-menu-layer").children(
 		h.div
