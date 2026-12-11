@@ -110,6 +110,12 @@ export const GraphViewModel = Schema.Struct({
 });
 export type GraphViewModel = typeof GraphViewModel.Type;
 
+const StashTargetFields = {
+	stashHash: Schema.String,
+	stashSelector: Schema.NullOr(Schema.String),
+	stashMessage: Schema.String,
+};
+
 export const GraphViewMessage = UiSchema.TaggedEnum({
 	RequestedReload: {},
 	ReceivedRepositoryChanged: { repositoryId: Schema.String },
@@ -282,16 +288,8 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 	RequestedCreateStash: {},
 	SucceededCreateStash: { result: CreateStashResultSchema },
 	FailedCreateStash: { error: CommandErrorSchema },
-	RequestedApplyStash: {
-		stashHash: Schema.String,
-		stashSelector: Schema.NullOr(Schema.String),
-		stashMessage: Schema.String,
-	},
-	RequestedPopStash: {
-		stashHash: Schema.String,
-		stashSelector: Schema.NullOr(Schema.String),
-		stashMessage: Schema.String,
-	},
+	RequestedApplyStash: StashTargetFields,
+	RequestedPopStash: StashTargetFields,
 	SucceededApplyStash: {
 		actionLabel: Schema.String,
 		result: ApplyStashResultSchema,
@@ -300,17 +298,9 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 		actionLabel: Schema.String,
 		error: CommandErrorSchema,
 	},
-	RequestedDropStash: {
-		stashHash: Schema.String,
-		stashSelector: Schema.NullOr(Schema.String),
-		stashMessage: Schema.String,
-	},
+	RequestedDropStash: StashTargetFields,
 	ClosedDropStashDialog: {},
-	ConfirmedDropStash: {
-		stashHash: Schema.String,
-		stashSelector: Schema.NullOr(Schema.String),
-		stashMessage: Schema.String,
-	},
+	ConfirmedDropStash: StashTargetFields,
 	SucceededDropStash: { result: DropStashResultSchema },
 	FailedDropStash: { error: CommandErrorSchema },
 	DismissedStashError: {},
@@ -357,10 +347,3 @@ export type GraphViewUpdateCtx = Component.Update<
 		readonly pullRequests: typeof PullRequestStateKey;
 	}
 >;
-
-export function worktreeActivatedEvent(
-	repositoryId: string,
-	worktree: WorktreeActivation,
-) {
-	return GraphViewEvents.WorktreeActivated({ repositoryId, worktree });
-}

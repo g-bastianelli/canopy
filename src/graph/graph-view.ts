@@ -54,7 +54,6 @@ import {
 	GraphViewEvents,
 	GraphViewMessage,
 	GraphViewModel,
-	worktreeActivatedEvent,
 } from "./graph-view-model";
 import { renderGraphView } from "./graph-view-render";
 import {
@@ -172,7 +171,10 @@ export const GraphViewNoDeps = Html.component({
 			),
 		ClickedWorktree: ($, { worktree }) =>
 			$.evolve(CLEAR_OVERFLOW_PATCH).emit(
-				worktreeActivatedEvent($.props.repositoryId, worktree),
+				GraphViewEvents.WorktreeActivated({
+					repositoryId: $.props.repositoryId,
+					worktree,
+				}),
 			),
 		ToggledOverflow: ($, { rowId }) =>
 			$.evolve(toggleOverflowPatch($.model, rowId)),

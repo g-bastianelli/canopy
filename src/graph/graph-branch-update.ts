@@ -8,10 +8,7 @@ import type { WorktreeActivation } from "../worktrees";
 import * as branchActions from "./graph-branch-actions";
 import * as branchDeleteActions from "./graph-branch-delete-actions";
 import { applyGraphPlan } from "./graph-commands";
-import {
-	type GraphViewUpdateCtx,
-	worktreeActivatedEvent,
-} from "./graph-view-model";
+import { GraphViewEvents, type GraphViewUpdateCtx } from "./graph-view-model";
 
 export const branchUpdateHandlers = {
 	RequestedCreateBranch: (
@@ -152,7 +149,10 @@ export const branchUpdateHandlers = {
 		{ worktree }: { readonly worktree: WorktreeActivation },
 	) =>
 		$.evolve({ branchDialog: null }).emit(
-			worktreeActivatedEvent($.props.repositoryId, worktree),
+			GraphViewEvents.WorktreeActivated({
+				repositoryId: $.props.repositoryId,
+				worktree,
+			}),
 		),
 	DismissedBranchError: ($: GraphViewUpdateCtx) =>
 		$.evolve({ branchError: null }),
