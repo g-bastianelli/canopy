@@ -8,9 +8,11 @@ use std::path::{Component, Path};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::git::error::CommandError;
+use crate::git::error::{CommandError, FailureClass};
 use crate::git::runner::{GitRunMode, ProcessRunner};
-use crate::git::status::{WorkingCopyChangeType, WorkingCopySide, read_working_copy_status};
+use crate::git::status::{
+    WorkingCopyChangeType, WorkingCopySide, WorkingCopyStatus, read_working_copy_status,
+};
 
 const MAX_ARG_CHUNK_BYTES: usize = 64 * 1024;
 
@@ -45,6 +47,12 @@ pub struct DiscardUnstagedResult {
     pub skipped_conflicted_count: u32,
 }
 
+struct PlannedDiscard {
+    tracked_to_restore: Vec<Vec<u8>>,
+    untracked_to_delete: Vec<Vec<u8>>,
+    skipped_conflicted_count: u32,
+}
+
 /// Discards unstaged changes for `targets` inside `repo_path`:
 /// - tracked files return to their index version (`git restore --worktree`),
 /// - untracked files are removed via `git clean -f -d` and empty parent
@@ -65,21 +73,90 @@ pub(crate) fn discard_unstaged_changes(
 
     let unique_targets = validate_and_dedup_targets(targets)?;
     let status = read_working_copy_status(runner, repo_path)?;
+    let planned = classify_discard_targets(&status, unique_targets)?;
 
+    // Check all safety guards before mutating anything on disk.
+    let untracked_set: BTreeSet<&[u8]> = planned
+        .untracked_to_delete
+        .iter()
+        .map(Vec::as_slice)
+        .collect();
+    ensure_no_untracked_directory_targets(repo_path, &planned.untracked_to_delete)?;
+    ensure_no_gitlink_targets(runner, repo_path, &planned.tracked_to_restore)?;
+    ensure_no_restore_path_collisions(repo_path, &planned.tracked_to_restore, &untracked_set)?;
+    if !planned.tracked_to_restore.is_empty()
+        && let Some(lock_path) = runner.detect_index_lock(repo_path)
+    {
+        return Err(CommandError::from_git_failure(
+            "git restore --worktree".to_owned(),
+            None,
+            b"",
+            b"",
+            FailureClass::IndexLocked {
+                lock_path: lock_path.to_string_lossy().into_owned(),
+            },
+        ));
+    }
+
+    // Clean confirmed untracked files before restoring tracked files (such as
+    // `.gitignore`) so restoring ignore rules cannot hide confirmed targets.
+    if !planned.untracked_to_delete.is_empty() {
+        run_git_path_chunks(
+            runner,
+            repo_path,
+            &["--literal-pathspecs", "clean", "-f", "-d", "--"],
+            &planned.untracked_to_delete,
+        )?;
+        for path_bytes in &planned.untracked_to_delete {
+            remove_empty_parent_dirs(repo_path, Path::new(OsStr::from_bytes(path_bytes)))?;
+        }
+    }
+
+    if !planned.tracked_to_restore.is_empty() {
+        run_git_path_chunks(
+            runner,
+            repo_path,
+            &[
+                "-c",
+                "submodule.recurse=false",
+                "--literal-pathspecs",
+                "restore",
+                "--worktree",
+                "--",
+            ],
+            &planned.tracked_to_restore,
+        )?;
+    }
+
+    Ok(DiscardUnstagedResult {
+        restored_tracked_count: u32::try_from(planned.tracked_to_restore.len()).unwrap_or(u32::MAX),
+        deleted_untracked_count: u32::try_from(planned.untracked_to_delete.len())
+            .unwrap_or(u32::MAX),
+        skipped_conflicted_count: planned.skipped_conflicted_count,
+    })
+}
+
+fn classify_discard_targets(
+    status: &WorkingCopyStatus,
+    unique_targets: Vec<DiscardTarget>,
+) -> Result<PlannedDiscard, CommandError> {
     let mut conflicted = BTreeSet::new();
     let mut tracked_unstaged = BTreeSet::new();
     let mut untracked = BTreeSet::new();
+    let mut unsupported_renames = BTreeSet::new();
     for entry in &status.entries {
         if entry.conflicted || entry.change_type == WorkingCopyChangeType::Conflicted {
             conflicted.insert(entry.path_bytes.clone());
         } else if entry.side == WorkingCopySide::Unstaged {
             if entry.change_type == WorkingCopyChangeType::Untracked {
                 untracked.insert(entry.path_bytes.clone());
-            } else if !matches!(
+            } else if matches!(
                 entry.change_type,
                 WorkingCopyChangeType::Renamed | WorkingCopyChangeType::Copied
-            ) && entry.old_path_bytes.is_none()
+            ) || entry.old_path_bytes.is_some()
             {
+                unsupported_renames.insert(entry.path_bytes.clone());
+            } else {
                 tracked_unstaged.insert(entry.path_bytes.clone());
             }
         }
@@ -93,6 +170,12 @@ pub(crate) fn discard_unstaged_changes(
         if conflicted.contains(&target.path_bytes) {
             skipped_conflicted_count = skipped_conflicted_count.saturating_add(1);
             continue;
+        }
+        if unsupported_renames.contains(&target.path_bytes) {
+            return Err(CommandError::internal(format!(
+                "Working copy state changed for `{}`: unstaged renames and copies cannot be discarded individually.",
+                String::from_utf8_lossy(&target.path_bytes)
+            )));
         }
         match target.kind {
             DiscardEntryKind::Tracked => {
@@ -118,44 +201,9 @@ pub(crate) fn discard_unstaged_changes(
         }
     }
 
-    // Check all safety guards before mutating anything on disk.
-    ensure_no_untracked_directory_targets(repo_path, &untracked_to_delete)?;
-    ensure_no_gitlink_targets(runner, repo_path, &tracked_to_restore)?;
-    ensure_no_restore_path_collisions(repo_path, &tracked_to_restore)?;
-
-    // Clean confirmed untracked files before restoring tracked files (such as
-    // `.gitignore`) so restoring ignore rules cannot hide confirmed targets.
-    if !untracked_to_delete.is_empty() {
-        run_git_path_chunks(
-            runner,
-            repo_path,
-            &["--literal-pathspecs", "clean", "-f", "-d", "--"],
-            &untracked_to_delete,
-        )?;
-        for path_bytes in &untracked_to_delete {
-            remove_empty_parent_dirs(repo_path, Path::new(OsStr::from_bytes(path_bytes)))?;
-        }
-    }
-
-    if !tracked_to_restore.is_empty() {
-        run_git_path_chunks(
-            runner,
-            repo_path,
-            &[
-                "-c",
-                "submodule.recurse=false",
-                "--literal-pathspecs",
-                "restore",
-                "--worktree",
-                "--",
-            ],
-            &tracked_to_restore,
-        )?;
-    }
-
-    Ok(DiscardUnstagedResult {
-        restored_tracked_count: u32::try_from(tracked_to_restore.len()).unwrap_or(u32::MAX),
-        deleted_untracked_count: u32::try_from(untracked_to_delete.len()).unwrap_or(u32::MAX),
+    Ok(PlannedDiscard {
+        tracked_to_restore,
+        untracked_to_delete,
         skipped_conflicted_count,
     })
 }
@@ -262,6 +310,7 @@ fn ensure_no_untracked_directory_targets(
 fn ensure_no_restore_path_collisions(
     repo_path: &Path,
     paths: &[Vec<u8>],
+    planned_untracked_deletions: &BTreeSet<&[u8]>,
 ) -> Result<(), CommandError> {
     for path_bytes in paths {
         let rel_path = Path::new(OsStr::from_bytes(path_bytes));
@@ -290,7 +339,11 @@ fn ensure_no_restore_path_collisions(
             }
             let full_dir = repo_path.join(rel_dir);
             match fs::symlink_metadata(&full_dir) {
-                Ok(meta) if !meta.file_type().is_dir() => {
+                Ok(meta)
+                    if !meta.file_type().is_dir()
+                        && !planned_untracked_deletions
+                            .contains(rel_dir.as_os_str().as_bytes()) =>
+                {
                     return Err(CommandError::internal(format!(
                         "Cannot restore `{}` because `{}` is not a directory.",
                         String::from_utf8_lossy(path_bytes),
@@ -903,5 +956,60 @@ mod tests {
         )
         .expect_err("gitlink must be rejected");
         assert!(sub_err.message.contains("Submodule"));
+    }
+
+    #[test]
+    fn preserves_untracked_when_index_locked_and_allows_blocking_untracked_ancestor_in_same_batch()
+    {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("repo");
+        init_repo(&runner, &repo_dir);
+
+        commit_file(&runner, &repo_dir, "dir/child.txt", "child\n", "add child");
+        fs::remove_dir_all(repo_dir.join("dir")).expect("remove dir");
+        fs::write(repo_dir.join("dir"), "blocking untracked\n").expect("write blocking file");
+
+        // Holding index.lock must preserve the untracked file in a mixed discard.
+        let lock_path = repo_dir.join(".git/index.lock");
+        fs::write(&lock_path, "locked").expect("create index.lock");
+        let lock_err = discard_unstaged_changes(
+            &runner,
+            &repo_dir,
+            &[
+                target("dir", DiscardEntryKind::Untracked),
+                target("dir/child.txt", DiscardEntryKind::Tracked),
+            ],
+        )
+        .expect_err("index.lock must block mixed discard before clean");
+        assert!(matches!(
+            lock_err.failure_class,
+            FailureClass::IndexLocked { .. }
+        ));
+        assert!(repo_dir.join("dir").is_file());
+        fs::remove_file(&lock_path).expect("remove index.lock");
+
+        // Once unlocked, selecting both the blocking untracked file and the tracked child succeeds.
+        let res = discard_unstaged_changes(
+            &runner,
+            &repo_dir,
+            &[
+                target("dir", DiscardEntryKind::Untracked),
+                target("dir/child.txt", DiscardEntryKind::Tracked),
+            ],
+        )
+        .expect("batch with blocking untracked ancestor succeeds");
+        assert_eq!(
+            res,
+            DiscardUnstagedResult {
+                restored_tracked_count: 1,
+                deleted_untracked_count: 1,
+                skipped_conflicted_count: 0,
+            }
+        );
+        assert_eq!(
+            fs::read_to_string(repo_dir.join("dir/child.txt")).expect("read restored child"),
+            "child\n"
+        );
     }
 }
