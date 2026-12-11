@@ -45,10 +45,13 @@ export function renderGraphDetailPane(
 				headCommitHash,
 				status: data.workingCopy,
 				selectedEntryKey: model.selectedWorkingCopyEntryKey,
+				statusRevision: model.workingCopyRevision,
 			},
 			onEmit: {
 				SelectedEntry: ({ entryKey }) =>
 					GraphViewMessage.SelectedWorkingCopyEntry({ entryKey }),
+				// Mutating commands already trigger reloadOnCompletedOperation via OperationStateKey.
+				MutatedWorkingCopy: () => undefined,
 				RequestedClose: () => GraphViewMessage.ClearedSelection(),
 				DialogOpenChanged: ({ open }) =>
 					GraphViewMessage.WorkingCopyDialogOpenChanged({ open }),

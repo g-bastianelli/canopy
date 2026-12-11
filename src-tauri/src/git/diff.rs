@@ -115,7 +115,7 @@ fn parse_range_spec(spec: &str) -> Result<(u32, u32), CommandError> {
     }
 }
 
-fn parse_hunk_header(line: &str) -> Option<Result<(u32, u32, u32, u32), CommandError>> {
+pub(crate) fn parse_hunk_header(line: &str) -> Option<Result<(u32, u32, u32, u32), CommandError>> {
     let rest = line.strip_prefix("@@ -")?;
     let (ranges_part, _context) = rest.split_once(" @@")?;
     let (old_spec, new_spec) = ranges_part.split_once(" +")?;
@@ -170,7 +170,7 @@ pub(crate) fn unquote_git_path(raw: &[u8]) -> Vec<u8> {
     trimmed.to_vec()
 }
 
-fn parse_diff_header_path(raw_value: &[u8], prefix: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn parse_diff_header_path(raw_value: &[u8], prefix: &[u8]) -> Option<Vec<u8>> {
     // Git appends a trailing `\t` on `---` / `+++` header lines for unquoted paths
     // containing spaces; real tabs inside filenames are C-quoted (`\t`).
     let without_cr = raw_value.strip_suffix(b"\r").unwrap_or(raw_value);
@@ -447,7 +447,7 @@ fn split_first_char(text: &str) -> Option<(char, &str)> {
     Some((first, chars.as_str()))
 }
 
-fn select_matching_stat(
+pub(crate) fn select_matching_stat(
     stats: Vec<RawFileStat>,
     path_bytes: &[u8],
     old_path_bytes: Option<&[u8]>,
@@ -501,7 +501,7 @@ fn collect_matching_hunks(
     (hunks, truncated)
 }
 
-fn make_pathspec(prefix: &[u8], path_bytes: &[u8], suffix: &[u8]) -> OsString {
+pub(crate) fn make_pathspec(prefix: &[u8], path_bytes: &[u8], suffix: &[u8]) -> OsString {
     let mut raw = Vec::with_capacity(prefix.len() + path_bytes.len() + suffix.len());
     raw.extend_from_slice(prefix);
     raw.extend_from_slice(path_bytes);
@@ -509,7 +509,7 @@ fn make_pathspec(prefix: &[u8], path_bytes: &[u8], suffix: &[u8]) -> OsString {
     OsString::from_vec(raw)
 }
 
-fn should_exclude_descendants(candidate: &[u8], other_endpoint: Option<&[u8]>) -> bool {
+pub(crate) fn should_exclude_descendants(candidate: &[u8], other_endpoint: Option<&[u8]>) -> bool {
     other_endpoint.is_none_or(|other| {
         !(other.starts_with(candidate) && other.get(candidate.len()) == Some(&b'/'))
     })

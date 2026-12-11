@@ -1,9 +1,14 @@
-import { View } from "effect/ui";
+import { type Mount, View } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { renderCloseIcon, renderCommandErrorNotice } from "../components";
+import {
+	type OperationGate,
+	renderCloseIcon,
+	renderCommandErrorNotice,
+} from "../components";
 import type { WorkingCopyEntry, WorkingCopyStatus } from "../ipc/bindings";
 import { CommitForm } from "./commit-form";
 import { renderDiscardConfirmDialog } from "./discard-dialog";
+import { renderWorkingCopyDiffSection } from "./working-copy-diff-view";
 import { renderWorkingCopyEntryRow } from "./working-copy-entry-row";
 import {
 	isDiscardableUnstagedEntry,
@@ -14,6 +19,7 @@ import {
 	type WorkingCopyPanelModel,
 	type WorkingCopySectionId,
 	WorkingCopyPanelMessage,
+	findWorkingCopyEntry,
 } from "./working-copy-panel-model";
 
 export const revealedUnstagedEntryRef = Html.ref(
@@ -101,6 +107,7 @@ function renderChangeSection(
 		readonly selectedForDiscard: ReadonlySet<string>;
 		readonly discardableCount: number;
 		readonly selectedDiscardableCount: number;
+		readonly gate: OperationGate;
 		readonly busy: boolean;
 	},
 ) {
@@ -158,6 +165,7 @@ function renderChangeSection(
 									options.selectedKey,
 									options.focusIndex === idx ? options.focusRef : null,
 									options.selectedForDiscard,
+									options.gate,
 									options.busy,
 								),
 							),
@@ -188,9 +196,21 @@ export function renderWorkingCopyPanel(
 	status: WorkingCopyStatus,
 	selectedEntryKey: string | null,
 	model: WorkingCopyPanelModel,
+	gate: OperationGate,
 	busy: boolean,
+	syncMount: Mount.Issued<
+		WorkingCopyPanelMessage,
+		never,
+		HTMLElement,
+		{
+			readonly selectedEntryKey: string | null;
+			readonly statusRevision: number;
+		}
+	>,
+	diffMount: Mount.Issued<WorkingCopyPanelMessage, never, HTMLElement, number>,
 ) {
 	const { unstaged, staged } = partitionWorkingCopyEntries(status.entries);
+	const selectedEntry = findWorkingCopyEntry(status.entries, selectedEntryKey);
 	const selectedForDiscard = new Set(model.selectedForDiscardKeys);
 	let discardableCount = 0;
 	let selectedDiscardableCount = 0;
@@ -205,12 +225,16 @@ export function renderWorkingCopyPanel(
 	}
 
 	return h.aside
-		.class("working-copy-panel")
+		.class(
+			"working-copy-panel",
+			...(selectedEntry !== null ? ["working-copy-panel-with-diff"] : []),
+		)
 		.attrs({
 			"aria-label": "Working copy changes",
 			"data-panel": "working-copy",
 			"data-operation": status.operation,
 		})
+		.onMount(syncMount)
 		.children(
 			renderPanelHeader(h, status.changedFileCount),
 			model.discardError !== null
@@ -222,36 +246,58 @@ export function renderWorkingCopyPanel(
 						}),
 					)
 				: View.text(""),
+			model.mutationError !== null
+				? h.div.class("working-copy-mutation-error").children(
+						renderCommandErrorNotice(h, {
+							action: model.mutationError.action,
+							error: model.mutationError.error,
+							onDismiss: WorkingCopyPanelMessage.DismissedMutationError(),
+						}),
+					)
+				: View.text(""),
 			h.div.class("working-copy-body").children(
-				renderChangeSection(h, {
-					title: "Unstaged files",
-					sectionId: "unstaged",
-					emptyMessage: "No unstaged changes.",
-					entries: unstaged,
-					visibleLimit: model.unstagedLimit,
-					selectedKey: selectedEntryKey,
-					focusIndex:
-						model.focusSection === "unstaged" ? model.focusIndex : null,
-					focusRef: revealedUnstagedEntryRef,
-					selectedForDiscard,
-					discardableCount,
-					selectedDiscardableCount,
+				h.div.class("working-copy-lists-pane").children(
+					renderChangeSection(h, {
+						title: "Unstaged files",
+						sectionId: "unstaged",
+						emptyMessage: "No unstaged changes.",
+						entries: unstaged,
+						visibleLimit: model.unstagedLimit,
+						selectedKey: selectedEntryKey,
+						focusIndex:
+							model.focusSection === "unstaged" ? model.focusIndex : null,
+						focusRef: revealedUnstagedEntryRef,
+						selectedForDiscard,
+						discardableCount,
+						selectedDiscardableCount,
+						gate,
+						busy,
+					}),
+					renderChangeSection(h, {
+						title: "Staged files",
+						sectionId: "staged",
+						emptyMessage: "No staged changes.",
+						entries: staged,
+						visibleLimit: model.stagedLimit,
+						selectedKey: selectedEntryKey,
+						focusIndex:
+							model.focusSection === "staged" ? model.focusIndex : null,
+						focusRef: revealedStagedEntryRef,
+						selectedForDiscard,
+						discardableCount: 0,
+						selectedDiscardableCount: 0,
+						gate,
+						busy,
+					}),
+				),
+				renderWorkingCopyDiffSection(
+					h,
+					selectedEntry,
+					model,
+					gate,
 					busy,
-				}),
-				renderChangeSection(h, {
-					title: "Staged files",
-					sectionId: "staged",
-					emptyMessage: "No staged changes.",
-					entries: staged,
-					visibleLimit: model.stagedLimit,
-					selectedKey: selectedEntryKey,
-					focusIndex: model.focusSection === "staged" ? model.focusIndex : null,
-					focusRef: revealedStagedEntryRef,
-					selectedForDiscard,
-					discardableCount: 0,
-					selectedDiscardableCount: 0,
-					busy,
-				}),
+					diffMount,
+				),
 			),
 			CommitForm(h, {
 				key: `${repositoryId}:commit-form`,

@@ -13,9 +13,11 @@ use crate::git::discard::{DiscardEntryKind, DiscardTarget, DiscardUnstagedResult
 use crate::git::error::{CommandError, FailureClass};
 use crate::git::graph::GraphSnapshot;
 use crate::git::history::{DEFAULT_HISTORY_PAGE_SIZE, GraphCommit, HistoryPage};
+use crate::git::patch::DiffLineRef;
 use crate::git::refs::{
     BranchUpstream, HeadState, LocalBranchRef, RemoteBranchRef, RepositoryRefs, TagRef,
 };
+use crate::git::staging::WorkingCopyFileDiff;
 use crate::git::status::{
     RepositoryOperation, WorkingCopyChangeType, WorkingCopyEntry, WorkingCopySide,
     WorkingCopyStatus,
@@ -96,9 +98,11 @@ pub fn render_typescript_bindings() -> String {
         DiffLine::decl(&cfg),
         DiffHunk::decl(&cfg),
         FileDiff::decl(&cfg),
+        DiffLineRef::decl(&cfg),
         WorkingCopySide::decl(&cfg),
         WorkingCopyChangeType::decl(&cfg),
         WorkingCopyEntry::decl(&cfg),
+        WorkingCopyFileDiff::decl(&cfg),
         RepositoryOperation::decl(&cfg),
         WorkingCopyStatus::decl(&cfg),
         DiscardEntryKind::decl(&cfg),
@@ -171,9 +175,11 @@ mod tests {
             "export type DiffLine =",
             "export type DiffHunk =",
             "export type FileDiff =",
+            "export type DiffLineRef =",
             "export type WorkingCopySide =",
             "export type WorkingCopyChangeType =",
             "export type WorkingCopyEntry =",
+            "export type WorkingCopyFileDiff =",
             "export type RepositoryOperation =",
             "export type WorkingCopyStatus =",
             "export type DiscardEntryKind =",

@@ -1,32 +1,24 @@
 import { Schema } from "effect";
 import { type Mount, View } from "effect/ui";
 import type { Html } from "effect/ui/html";
-import type {
-	DiffLine,
-	DiffLineKind,
-	FileChangeStatus,
-	FileDiff,
-} from "../ipc/bindings";
 import { renderDiffStatCounts, renderSplitFilePath } from "../components";
+import type { FileChangeStatus, FileDiff } from "../ipc/bindings";
+import {
+	DIFF_ROW_HEIGHT,
+	type DiffLineSelectionConfig,
+	type DiffRow,
+	diffLineKey,
+	renderDiffRow,
+} from "./diff-row-view";
 
-export const DIFF_ROW_HEIGHT = 20;
+export {
+	DIFF_ROW_HEIGHT,
+	type DiffLineSelectionConfig,
+	type DiffRow,
+	diffLineKey,
+};
 export const DEFAULT_DIFF_VIEWPORT_HEIGHT = 360;
 const DIFF_OVERSCAN_ROWS = 12;
-
-export type DiffRow =
-	| {
-			readonly kind: "hunkHeader";
-			readonly key: string;
-			readonly hunkIndex: number;
-			readonly header: string;
-	  }
-	| {
-			readonly kind: "line";
-			readonly key: string;
-			readonly hunkIndex: number;
-			readonly lineIndex: number;
-			readonly line: DiffLine;
-	  };
 
 function isDiffRow(value: unknown): value is DiffRow {
 	return (
@@ -42,10 +34,6 @@ export const DiffRowSchema = Schema.declare<DiffRow>(isDiffRow);
 
 function assertNeverStatus(value: never): never {
 	throw new Error(`Unexpected file change status: ${JSON.stringify(value)}`);
-}
-
-function assertNeverLineKind(value: never): never {
-	throw new Error(`Unexpected diff line kind: ${JSON.stringify(value)}`);
 }
 
 export function describeFileStatus(status: FileChangeStatus): {
@@ -138,46 +126,6 @@ export function computeDiffVisibleRange(
 	};
 }
 
-function lineSign(kind: DiffLineKind): string {
-	switch (kind) {
-		case "context": {
-			return " ";
-		}
-		case "addition": {
-			return "+";
-		}
-		case "deletion": {
-			return "-";
-		}
-		case "noNewline": {
-			return "\\";
-		}
-		default: {
-			return assertNeverLineKind(kind);
-		}
-	}
-}
-
-function lineRowClass(kind: DiffLineKind): string {
-	switch (kind) {
-		case "context": {
-			return "diff-line-context";
-		}
-		case "addition": {
-			return "diff-line-addition";
-		}
-		case "deletion": {
-			return "diff-line-deletion";
-		}
-		case "noNewline": {
-			return "diff-line-nonewline";
-		}
-		default: {
-			return assertNeverLineKind(kind);
-		}
-	}
-}
-
 export function computeDiffGutterWidth(rows: ReadonlyArray<DiffRow>): string {
 	let maxLine = 0;
 	for (const row of rows) {
@@ -196,53 +144,6 @@ export function computeDiffGutterWidth(rows: ReadonlyArray<DiffRow>): string {
 	}
 	const digits = String(maxLine).length;
 	return `${digits + 1.5}ch`;
-}
-
-function renderDiffRow<Msg>(
-	h: Html.H<Msg>,
-	row: DiffRow,
-	rowIndex: number,
-	gutterWidth: string,
-): View.Content<Msg> {
-	const topStyle = `${rowIndex * DIFF_ROW_HEIGHT}px`;
-	if (row.kind === "hunkHeader") {
-		return h.div
-			.key(row.key)
-			.class("diff-row", "diff-hunk-header")
-			.style({ top: topStyle })
-			.attrs({ "data-hunk-index": String(row.hunkIndex) })
-			.children(row.header);
-	}
-
-	const { line } = row;
-	const oldNumber = line.oldLine === null ? "" : String(line.oldLine);
-	const newNumber = line.newLine === null ? "" : String(line.newLine);
-	return h.div
-		.key(row.key)
-		.class("diff-row", lineRowClass(line.kind))
-		.style({ top: topStyle })
-		.attrs({
-			"data-diff-line-kind": line.kind,
-			"data-hunk-index": String(row.hunkIndex),
-			"data-line-index": String(row.lineIndex),
-		})
-		.children(
-			h.span
-				.class("diff-gutter", "diff-gutter-old")
-				.style({ width: gutterWidth })
-				.attrs({ "aria-hidden": "true" })
-				.children(oldNumber),
-			h.span
-				.class("diff-gutter", "diff-gutter-new")
-				.style({ width: gutterWidth })
-				.attrs({ "aria-hidden": "true" })
-				.children(newNumber),
-			h.span
-				.class("diff-line-sign")
-				.attrs({ "aria-hidden": "true" })
-				.children(lineSign(line.kind)),
-			h.span.class("diff-line-text").children(line.text),
-		);
 }
 
 function formatEmptyTextNotice(diff: FileDiff): string {
@@ -289,6 +190,10 @@ export function renderDiffView<Msg>(
 		readonly viewportHeight: number;
 		readonly onScroll: (top: number) => Msg;
 		readonly viewportMount: Mount.Issued<Msg, never, HTMLElement, number>;
+		readonly selection?: DiffLineSelectionConfig<Msg>;
+		readonly headerActions?: View.Content<Msg>;
+		readonly noticeBanner?: View.Content<Msg>;
+		readonly emptyNoticeOverride?: string;
 	},
 ): View.Content<Msg> {
 	const { diff, rows, scrollTop, viewportHeight } = options;
@@ -322,7 +227,9 @@ export function renderDiffView<Msg>(
 							.children(
 								...renderDiffStatCounts(h, diff.additions, diff.deletions),
 							),
+				options.headerActions ?? View.text(""),
 			),
+			options.noticeBanner ?? View.text(""),
 			diff.isTruncated
 				? h.div
 						.class("diff-truncated-notice")
@@ -333,12 +240,17 @@ export function renderDiffView<Msg>(
 				? h.div
 						.class("diff-empty-notice")
 						.attrs({ role: "status" })
-						.children("Binary file \u2014 diff not shown.")
+						.children(
+							options.emptyNoticeOverride ??
+								"Binary file \u2014 diff not shown.",
+						)
 				: rows.length === 0
 					? h.div
 							.class("diff-empty-notice")
 							.attrs({ role: "status" })
-							.children(formatEmptyTextNotice(diff))
+							.children(
+								options.emptyNoticeOverride ?? formatEmptyTextNotice(diff),
+							)
 					: h.div
 							.class("diff-viewport")
 							.attrs({
@@ -361,6 +273,7 @@ export function renderDiffView<Msg>(
 													row,
 													range.startIndex + index,
 													gutterWidth,
+													options.selection,
 												),
 											),
 									),

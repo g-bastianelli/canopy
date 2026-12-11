@@ -3,10 +3,12 @@ import { Effect } from "effect";
 import { HtmlCommand } from "effect/ui/html";
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Locator, Story } from "effect/ui/testing";
+import { ObserveDiffViewport } from "../commit-detail";
 import { OperationStateKey } from "../components";
 import type {
 	CommandError,
 	WorkingCopyEntry,
+	WorkingCopyFileDiff,
 	WorkingCopyStatus,
 } from "../ipc/bindings";
 import { CommitForm } from "./commit-form";
@@ -14,6 +16,12 @@ import { CommitFormEvents } from "./commit-form-model";
 import { workingCopyEntryKey } from "./working-copy-node";
 import {
 	DiscardUnstagedChanges,
+	LoadWorkingCopyFileDiff,
+	ObserveWorkingCopySync,
+	StageWorkingCopyFile,
+	StageWorkingCopyLines,
+	UnstageWorkingCopyFile,
+	UnstageWorkingCopyLines,
 	WorkingCopyPanelNoDeps,
 } from "./working-copy-panel";
 import {
@@ -21,6 +29,10 @@ import {
 	WorkingCopyPanelEvents,
 	WorkingCopyPanelMessage,
 } from "./working-copy-panel-model";
+
+function toBytes(value: string): Array<number> {
+	return Array.from(new TextEncoder().encode(value));
+}
 
 function makeEntry(
 	path: string,
@@ -31,11 +43,67 @@ function makeEntry(
 	return {
 		path,
 		oldPath: null,
-		pathBytes: Array.from(new TextEncoder().encode(path)),
+		pathBytes: toBytes(path),
 		oldPathBytes: null,
 		changeType,
 		side,
 		conflicted: changeType === "conflicted",
+		...overrides,
+	};
+}
+
+function makeTextDiff(
+	path: string,
+	side: WorkingCopyEntry["side"],
+	overrides: Partial<WorkingCopyFileDiff> = {},
+): WorkingCopyFileDiff {
+	return {
+		side,
+		diff: {
+			path,
+			oldPath: null,
+			status: "modified",
+			isBinary: false,
+			additions: 2,
+			deletions: 1,
+			oldMode: "100644",
+			newMode: "100644",
+			isTruncated: false,
+			hunks: [
+				{
+					header: "@@ -1,3 +1,4 @@",
+					oldStart: 1,
+					oldCount: 3,
+					newStart: 1,
+					newCount: 4,
+					lines: [
+						{ kind: "context", oldLine: 1, newLine: 1, text: "const a = 1;" },
+						{
+							kind: "deletion",
+							oldLine: 2,
+							newLine: null,
+							text: "const oldLine = 2;",
+						},
+						{
+							kind: "addition",
+							oldLine: null,
+							newLine: 2,
+							text: "const newOne = 2;",
+						},
+						{
+							kind: "addition",
+							oldLine: null,
+							newLine: 3,
+							text: "const newTwo = 3;",
+						},
+					],
+				},
+			],
+		},
+		isUntracked: false,
+		isConflicted: false,
+		canStageLines: true,
+		diffFingerprint: `fp-${side}-${path}`,
 		...overrides,
 	};
 }
@@ -71,6 +139,12 @@ describe("WorkingCopyPanel Scene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectMount(
+						ObserveWorkingCopySync({
+							selectedEntryKey: null,
+							statusRevision: 0,
+						}),
+					)
 					.expect(Locator.text("5 changed files"))
 					.toExist()
 					.expect(
@@ -105,7 +179,7 @@ describe("WorkingCopyPanel Scene", () => {
 	);
 
 	it.effect(
-		"emits SelectedEntry on click and reflects controlled selectedEntryKey",
+		"emits SelectedEntry on click, loads diff, and reflects controlled selectedEntryKey",
 		() =>
 			Effect.gen(function* () {
 				const entryA = makeEntry("src/a.ts", "unstaged", "modified");
@@ -128,14 +202,45 @@ describe("WorkingCopyPanel Scene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectMount(
+						ObserveWorkingCopySync({
+							selectedEntryKey: null,
+							statusRevision: 0,
+						}),
+					)
 					.click(fileA)
 					.emitted(WorkingCopyPanelEvents.SelectedEntry({ entryKey: keyA }))
+					.expectExact(
+						LoadWorkingCopyFileDiff.make({
+							repositoryId: "repo-1",
+							entryKey: keyA,
+							side: "unstaged",
+							pathBytes: entryA.pathBytes,
+							oldPathBytes: null,
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadWorkingCopyFileDiff,
+						WorkingCopyPanelMessage.SucceededLoadFileDiff({
+							entryKey: keyA,
+							diff: makeTextDiff("src/a.ts", "unstaged"),
+							generation: 1,
+						}),
+					)
 					.props({
 						repositoryId: "repo-1",
 						headCommitHash: "1111111111111111111111111111111111111111",
 						status: initialStatus,
 						selectedEntryKey: keyA,
 					})
+					.expectMount(
+						ObserveWorkingCopySync({
+							selectedEntryKey: keyA,
+							statusRevision: 0,
+						}),
+					)
+					.expectMount(ObserveDiffViewport({ diffGeneration: 1 }))
 					.expect(fileA)
 					.toHaveAttribute("aria-pressed", "true")
 					.props({
@@ -144,6 +249,12 @@ describe("WorkingCopyPanel Scene", () => {
 						status: initialStatus,
 						selectedEntryKey: null,
 					})
+					.expectMount(
+						ObserveWorkingCopySync({
+							selectedEntryKey: null,
+							statusRevision: 0,
+						}),
+					)
 					.expect(fileA)
 					.toHaveAttribute("aria-pressed", "false");
 			}),
@@ -175,6 +286,12 @@ describe("WorkingCopyPanel Scene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectMount(
+						ObserveWorkingCopySync({
+							selectedEntryKey: null,
+							statusRevision: 0,
+						}),
+					)
 					.expect(Locator.attr("data-file-path", "file-0000.ts"))
 					.toExist()
 					.expect(
@@ -220,6 +337,7 @@ describe("WorkingCopyPanel Scene", () => {
 					),
 				);
 				const lastEntry = entries[total - 1]!;
+				const lastKey = workingCopyEntryKey(lastEntry);
 
 				const scene = yield* HtmlScene.make(WorkingCopyPanelNoDeps, {
 					repositoryId: "repo-1",
@@ -229,11 +347,41 @@ describe("WorkingCopyPanel Scene", () => {
 						changedFileCount: total,
 						operation: "none",
 					},
-					selectedEntryKey: workingCopyEntryKey(lastEntry),
+					selectedEntryKey: lastKey,
 				});
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectMount(
+						ObserveWorkingCopySync({
+							selectedEntryKey: lastKey,
+							statusRevision: 0,
+						}),
+					)
+					.expectExact(
+						LoadWorkingCopyFileDiff.make({
+							repositoryId: "repo-1",
+							entryKey: lastKey,
+							side: "unstaged",
+							pathBytes: lastEntry.pathBytes,
+							oldPathBytes: null,
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadWorkingCopyFileDiff,
+						WorkingCopyPanelMessage.SucceededLoadFileDiff({
+							entryKey: lastKey,
+							diff: {
+								...makeTextDiff(lastEntry.path, "unstaged"),
+								isUntracked: true,
+								canStageLines: false,
+								diffFingerprint: "",
+							},
+							generation: 1,
+						}),
+					)
+					.expectMount(ObserveDiffViewport({ diffGeneration: 1 }))
 					.expect(Locator.attr("data-file-path", lastEntry.path))
 					.toHaveAttribute("aria-pressed", "true");
 			}),
@@ -259,6 +407,12 @@ describe("WorkingCopyPanel Scene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectMount(
+						ObserveWorkingCopySync({
+							selectedEntryKey: null,
+							statusRevision: 0,
+						}),
+					)
 					.expect(Locator.text("1 changed file"))
 					.toExist()
 					.expect(
@@ -327,6 +481,12 @@ describe("WorkingCopyPanel Scene", () => {
 				// 1. Tracked file: open dialog, verify copy, cancel -> no command dispatched.
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectMount(
+						ObserveWorkingCopySync({
+							selectedEntryKey: null,
+							statusRevision: 0,
+						}),
+					)
 					.click(HtmlLocator.role("button", { name: "Discard src/app.ts" }))
 					.emitted(WorkingCopyPanelEvents.DialogOpenChanged({ open: true }))
 					.expect(
@@ -390,6 +550,406 @@ describe("WorkingCopyPanel Scene", () => {
 	);
 
 	it.effect(
+		"stages and unstages whole files, passing oldPathBytes only for renames (AC-019)",
+		() =>
+			Effect.gen(function* () {
+				const unstaged = makeEntry("src/mod.ts", "unstaged", "modified");
+				const unstagedRenamed = makeEntry(
+					"src/dst-u.ts",
+					"unstaged",
+					"renamed",
+					{
+						oldPath: "src/src-u.ts",
+						oldPathBytes: toBytes("src/src-u.ts"),
+					},
+				);
+				const renamed = makeEntry("src/new.ts", "staged", "renamed", {
+					oldPath: "src/old.ts",
+					oldPathBytes: toBytes("src/old.ts"),
+				});
+				const copied = makeEntry("src/copy.ts", "staged", "copied", {
+					oldPath: "src/template.ts",
+					oldPathBytes: toBytes("src/template.ts"),
+				});
+
+				const scene = yield* HtmlScene.make(WorkingCopyPanelNoDeps, {
+					repositoryId: "repo-1",
+					headCommitHash: null,
+					status: {
+						entries: [unstaged, unstagedRenamed, renamed, copied],
+						changedFileCount: 4,
+						operation: "none",
+					},
+					selectedEntryKey: null,
+				});
+
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectMount(
+						ObserveWorkingCopySync({
+							selectedEntryKey: null,
+							statusRevision: 0,
+						}),
+					)
+					.click(HtmlLocator.role("button", { name: "Stage src/mod.ts" }))
+					.expectExact(
+						StageWorkingCopyFile.make({
+							repositoryId: "repo-1",
+							pathBytes: unstaged.pathBytes,
+							oldPathBytes: null,
+						}),
+					)
+					.resolve(
+						StageWorkingCopyFile,
+						WorkingCopyPanelMessage.SucceededStageFile(),
+					)
+					.emitted(WorkingCopyPanelEvents.MutatedWorkingCopy())
+					.click(HtmlLocator.role("button", { name: "Stage src/dst-u.ts" }))
+					.expectExact(
+						StageWorkingCopyFile.make({
+							repositoryId: "repo-1",
+							pathBytes: unstagedRenamed.pathBytes,
+							oldPathBytes: unstagedRenamed.oldPathBytes,
+						}),
+					)
+					.resolve(
+						StageWorkingCopyFile,
+						WorkingCopyPanelMessage.SucceededStageFile(),
+					)
+					.emitted(WorkingCopyPanelEvents.MutatedWorkingCopy())
+					.click(HtmlLocator.role("button", { name: "Unstage src/new.ts" }))
+					.expectExact(
+						UnstageWorkingCopyFile.make({
+							repositoryId: "repo-1",
+							pathBytes: renamed.pathBytes,
+							oldPathBytes: renamed.oldPathBytes,
+						}),
+					)
+					.resolve(
+						UnstageWorkingCopyFile,
+						WorkingCopyPanelMessage.SucceededUnstageFile(),
+					)
+					.emitted(WorkingCopyPanelEvents.MutatedWorkingCopy())
+					.click(HtmlLocator.role("button", { name: "Unstage src/copy.ts" }))
+					.expectExact(
+						UnstageWorkingCopyFile.make({
+							repositoryId: "repo-1",
+							pathBytes: copied.pathBytes,
+							oldPathBytes: null,
+						}),
+					)
+					.resolve(
+						UnstageWorkingCopyFile,
+						WorkingCopyPanelMessage.SucceededUnstageFile(),
+					)
+					.emitted(WorkingCopyPanelEvents.MutatedWorkingCopy());
+			}),
+	);
+
+	it.effect(
+		"selects lines in unstaged and staged diffs and triggers Stage lines / Unstage lines (AC-020, AC-021)",
+		() =>
+			Effect.gen(function* () {
+				const unstagedEntry = makeEntry("src/app.ts", "unstaged", "modified");
+				const unstagedKey = workingCopyEntryKey(unstagedEntry);
+				const stagedEntry = makeEntry("src/moved.ts", "staged", "renamed", {
+					oldPath: "src/orig.ts",
+					oldPathBytes: toBytes("src/orig.ts"),
+				});
+				const stagedKey = workingCopyEntryKey(stagedEntry);
+				const status: WorkingCopyStatus = {
+					entries: [unstagedEntry, stagedEntry],
+					changedFileCount: 2,
+					operation: "none",
+				};
+
+				const scene = yield* HtmlScene.make(WorkingCopyPanelNoDeps, {
+					repositoryId: "repo-1",
+					headCommitHash: null,
+					status,
+					selectedEntryKey: unstagedKey,
+					statusRevision: 0,
+				});
+
+				const unstagedDiff = makeTextDiff("src/app.ts", "unstaged");
+				const stagedDiff = makeTextDiff("src/moved.ts", "staged", {
+					diff: {
+						...makeTextDiff("src/moved.ts", "staged").diff,
+						oldPath: "src/orig.ts",
+						status: "renamed",
+					},
+				});
+
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectMount(
+						ObserveWorkingCopySync({
+							selectedEntryKey: unstagedKey,
+							statusRevision: 0,
+						}),
+					)
+					.expectExact(
+						LoadWorkingCopyFileDiff.make({
+							repositoryId: "repo-1",
+							entryKey: unstagedKey,
+							side: "unstaged",
+							pathBytes: unstagedEntry.pathBytes,
+							oldPathBytes: null,
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadWorkingCopyFileDiff,
+						WorkingCopyPanelMessage.SucceededLoadFileDiff({
+							entryKey: unstagedKey,
+							diff: unstagedDiff,
+							generation: 1,
+						}),
+					)
+					.expectMount(ObserveDiffViewport({ diffGeneration: 1 }))
+					.expect(Locator.attr("data-action", "stage-lines"))
+					.toBeDisabled()
+					// Select deletion line (hunk 0, line 1) and shift+click second addition (hunk 0, line 3).
+					.click(
+						HtmlLocator.role("button", {
+							name: "Select removed line 2: const oldLine = 2;",
+						}),
+					)
+					.fire(
+						HtmlLocator.role("button", {
+							name: "Select added line 3: const newTwo = 3;",
+						}),
+						"click",
+						{ shift: true },
+					)
+					.expect(Locator.text("3 lines selected"))
+					.toExist()
+					.click(Locator.attr("data-action", "stage-lines"))
+					.expectExact(
+						StageWorkingCopyLines.make({
+							repositoryId: "repo-1",
+							pathBytes: unstagedEntry.pathBytes,
+							selectedLines: [
+								{ hunkIndex: 0, lineIndex: 1 },
+								{ hunkIndex: 0, lineIndex: 2 },
+								{ hunkIndex: 0, lineIndex: 3 },
+							],
+							expectedFingerprint: unstagedDiff.diffFingerprint,
+						}),
+					)
+					.resolve(
+						StageWorkingCopyLines,
+						WorkingCopyPanelMessage.SucceededStageLines(),
+					)
+					.emitted(WorkingCopyPanelEvents.MutatedWorkingCopy())
+					// Switch to staged renamed file and unstage one line.
+					.click(Locator.attr("data-file-path", "src/moved.ts"))
+					.emitted(
+						WorkingCopyPanelEvents.SelectedEntry({ entryKey: stagedKey }),
+					)
+					.expectExact(
+						LoadWorkingCopyFileDiff.make({
+							repositoryId: "repo-1",
+							entryKey: stagedKey,
+							side: "staged",
+							pathBytes: stagedEntry.pathBytes,
+							oldPathBytes: stagedEntry.oldPathBytes,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						LoadWorkingCopyFileDiff,
+						WorkingCopyPanelMessage.SucceededLoadFileDiff({
+							entryKey: stagedKey,
+							diff: stagedDiff,
+							generation: 2,
+						}),
+					)
+					.expectMount(ObserveDiffViewport({ diffGeneration: 2 }))
+					.props({
+						repositoryId: "repo-1",
+						headCommitHash: null,
+						status,
+						selectedEntryKey: stagedKey,
+						statusRevision: 1,
+					})
+					.mounted(ObserveWorkingCopySync, {
+						selectedEntryKey: stagedKey,
+						statusRevision: 1,
+					})
+					.expectExact(
+						LoadWorkingCopyFileDiff.make({
+							repositoryId: "repo-1",
+							entryKey: stagedKey,
+							side: "staged",
+							pathBytes: stagedEntry.pathBytes,
+							oldPathBytes: stagedEntry.oldPathBytes,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						LoadWorkingCopyFileDiff,
+						WorkingCopyPanelMessage.SucceededLoadFileDiff({
+							entryKey: stagedKey,
+							diff: stagedDiff,
+							generation: 3,
+						}),
+					)
+					.expectMount(ObserveDiffViewport({ diffGeneration: 2 }))
+					.click(
+						HtmlLocator.role("button", {
+							name: "Select added line 2: const newOne = 2;",
+						}),
+					)
+					.click(Locator.attr("data-action", "unstage-lines"))
+					.expectExact(
+						UnstageWorkingCopyLines.make({
+							repositoryId: "repo-1",
+							pathBytes: stagedEntry.pathBytes,
+							oldPathBytes: stagedEntry.oldPathBytes,
+							selectedLines: [{ hunkIndex: 0, lineIndex: 2 }],
+							expectedFingerprint: stagedDiff.diffFingerprint,
+						}),
+					)
+					.resolve(
+						UnstageWorkingCopyLines,
+						WorkingCopyPanelMessage.SucceededUnstageLines(),
+					)
+					.emitted(WorkingCopyPanelEvents.MutatedWorkingCopy());
+			}),
+	);
+
+	it.effect(
+		"offers whole-file staging only for binary and untracked files (AC-022)",
+		() =>
+			Effect.gen(function* () {
+				const untracked = makeEntry("notes.txt", "unstaged", "untracked");
+				const binary = makeEntry("logo.png", "unstaged", "modified");
+				const untrackedKey = workingCopyEntryKey(untracked);
+				const binaryKey = workingCopyEntryKey(binary);
+				const status: WorkingCopyStatus = {
+					entries: [untracked, binary],
+					changedFileCount: 2,
+					operation: "none",
+				};
+
+				const scene = yield* HtmlScene.make(WorkingCopyPanelNoDeps, {
+					repositoryId: "repo-1",
+					headCommitHash: null,
+					status,
+					selectedEntryKey: untrackedKey,
+				});
+
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectMount(
+						ObserveWorkingCopySync({
+							selectedEntryKey: untrackedKey,
+							statusRevision: 0,
+						}),
+					)
+					.expectExact(
+						LoadWorkingCopyFileDiff.make({
+							repositoryId: "repo-1",
+							entryKey: untrackedKey,
+							side: "unstaged",
+							pathBytes: untracked.pathBytes,
+							oldPathBytes: null,
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadWorkingCopyFileDiff,
+						WorkingCopyPanelMessage.SucceededLoadFileDiff({
+							entryKey: untrackedKey,
+							diff: {
+								...makeTextDiff("notes.txt", "unstaged"),
+								isUntracked: true,
+								canStageLines: false,
+								diffFingerprint: "",
+							},
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveDiffViewport, 300)
+					.expect(
+						Locator.text(
+							"Untracked file \u2014 only whole-file staging is available.",
+						),
+					)
+					.toExist()
+					.expect(Locator.className("diff-line-selectable"))
+					.toBeAbsent()
+					.expect(Locator.attr("data-action", "stage-lines"))
+					.toBeAbsent()
+					.expect(Locator.attr("data-action", "stage-diff-file"))
+					.toExist()
+					.click(Locator.attr("data-file-path", "logo.png"))
+					.emitted(
+						WorkingCopyPanelEvents.SelectedEntry({ entryKey: binaryKey }),
+					)
+					.expectExact(
+						LoadWorkingCopyFileDiff.make({
+							repositoryId: "repo-1",
+							entryKey: binaryKey,
+							side: "unstaged",
+							pathBytes: binary.pathBytes,
+							oldPathBytes: null,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						LoadWorkingCopyFileDiff,
+						WorkingCopyPanelMessage.SucceededLoadFileDiff({
+							entryKey: binaryKey,
+							diff: {
+								side: "unstaged",
+								diff: {
+									path: "logo.png",
+									oldPath: null,
+									status: "modified",
+									isBinary: true,
+									additions: null,
+									deletions: null,
+									oldMode: "100644",
+									newMode: "100644",
+									isTruncated: false,
+									hunks: [],
+								},
+								isUntracked: false,
+								isConflicted: false,
+								canStageLines: false,
+								diffFingerprint: "",
+							},
+							generation: 2,
+						}),
+					)
+					.props({
+						repositoryId: "repo-1",
+						headCommitHash: null,
+						status,
+						selectedEntryKey: binaryKey,
+					})
+					.expectMount(
+						ObserveWorkingCopySync({
+							selectedEntryKey: binaryKey,
+							statusRevision: 0,
+						}),
+					)
+					.expect(
+						Locator.text(
+							"Binary file \u2014 diff not shown. Only whole-file staging is available.",
+						),
+					)
+					.toExist()
+					.expect(Locator.attr("data-action", "stage-lines"))
+					.toBeAbsent()
+					.expect(Locator.attr("data-action", "stage-diff-file"))
+					.toBeDisabled(false);
+			}),
+	);
+
+	it.effect(
 		"supports multi-select discard and Discard all including entries past the page limit while excluding conflicts (AC-101, AC-103)",
 		() =>
 			Effect.gen(function* () {
@@ -425,6 +985,12 @@ describe("WorkingCopyPanel Scene", () => {
 				// Conflicted, embedded repo, unstaged rename, and staged entries have no Discard controls.
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectMount(
+						ObserveWorkingCopySync({
+							selectedEntryKey: null,
+							statusRevision: 0,
+						}),
+					)
 					.expect(HtmlLocator.role("button", { name: "Discard conflict.txt" }))
 					.toBeAbsent()
 					.expect(
@@ -561,6 +1127,12 @@ describe("WorkingCopyPanel Scene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectMount(
+						ObserveWorkingCopySync({
+							selectedEntryKey: null,
+							statusRevision: 0,
+						}),
+					)
 					.expect(HtmlLocator.role("button", { name: "Discard all" }))
 					.toBeAbsent()
 					.expect(HtmlLocator.role("button", { name: "Discard conflict.txt" }))
@@ -610,6 +1182,7 @@ describe("WorkingCopyPanel Scene", () => {
 					status,
 					selectedEntryKey: null,
 				});
+
 				const lockError: CommandError = {
 					message:
 						"Another git process is running (lock file: /repo/.git/index.lock).",
@@ -625,6 +1198,12 @@ describe("WorkingCopyPanel Scene", () => {
 
 				errScene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectMount(
+						ObserveWorkingCopySync({
+							selectedEntryKey: null,
+							statusRevision: 0,
+						}),
+					)
 					.expect(HtmlLocator.role("button", { name: "Discard src/app.ts" }))
 					.toBeDisabled(false)
 					.shared(OperationStateKey, {
@@ -668,6 +1247,118 @@ describe("WorkingCopyPanel Scene", () => {
 					.expect(HtmlLocator.role("alert"))
 					.toHaveText(/git --literal-pathspecs restore --worktree/u)
 					.click(HtmlLocator.role("button", { name: "Dismiss" }))
+					.expect(HtmlLocator.role("alert"))
+					.toBeAbsent();
+			}),
+	);
+
+	it.effect(
+		"gates all staging controls while an operation runs in the same tab (AC-071) and surfaces IndexLocked/Other errors without retrying (AC-070, AC-093)",
+		() =>
+			Effect.gen(function* () {
+				const entry = makeEntry("src/app.ts", "unstaged", "modified");
+				const key = workingCopyEntryKey(entry);
+				const status: WorkingCopyStatus = {
+					entries: [entry],
+					changedFileCount: 1,
+					operation: "none",
+				};
+
+				const scene = yield* HtmlScene.make(WorkingCopyPanelNoDeps, {
+					repositoryId: "repo-1",
+					headCommitHash: null,
+					status,
+					selectedEntryKey: key,
+				});
+
+				const lockError: CommandError = {
+					message:
+						"Another git process is running (lock file: /repo/.git/index.lock).",
+					output:
+						"fatal: Unable to create '/repo/.git/index.lock': File exists.",
+					command: "git add -- :(literal)src/app.ts",
+					exitCode: 128,
+					failureClass: {
+						kind: "IndexLocked",
+						lockPath: "/repo/.git/index.lock",
+					},
+				};
+
+				scene
+					// Busy in another repo does not block repo-1.
+					.shared(OperationStateKey, {
+						runningByRepository: { "repo-2": "stage other.ts" },
+					})
+					.expectMount(
+						ObserveWorkingCopySync({
+							selectedEntryKey: key,
+							statusRevision: 0,
+						}),
+					)
+					.expectExact(
+						LoadWorkingCopyFileDiff.make({
+							repositoryId: "repo-1",
+							entryKey: key,
+							side: "unstaged",
+							pathBytes: entry.pathBytes,
+							oldPathBytes: null,
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadWorkingCopyFileDiff,
+						WorkingCopyPanelMessage.SucceededLoadFileDiff({
+							entryKey: key,
+							diff: makeTextDiff("src/app.ts", "unstaged"),
+							generation: 1,
+						}),
+					)
+					.expectMount(ObserveDiffViewport({ diffGeneration: 1 }))
+					.expect(HtmlLocator.role("button", { name: "Stage src/app.ts" }))
+					.toBeDisabled(false)
+					// Busy in repo-1 disables row Stage, diff Stage file, and line selection.
+					.shared(OperationStateKey, {
+						runningByRepository: { "repo-1": "commit" },
+					})
+					.expect(HtmlLocator.role("button", { name: "Stage src/app.ts" }))
+					.toBeDisabled()
+					.expect(Locator.attr("data-action", "stage-diff-file"))
+					.toBeDisabled()
+					.expect(
+						HtmlLocator.role("button", {
+							name: "Select added line 2: const newOne = 2;",
+						}),
+					)
+					.toBeDisabled()
+					// Clearing operation enables staging; IndexLocked error shows lock path with no Retry.
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.click(HtmlLocator.role("button", { name: "Stage src/app.ts" }))
+					.expectExact(
+						StageWorkingCopyFile.make({
+							repositoryId: "repo-1",
+							pathBytes: entry.pathBytes,
+							oldPathBytes: null,
+						}),
+					)
+					.resolve(
+						StageWorkingCopyFile,
+						WorkingCopyPanelMessage.FailedStageFile({ error: lockError }),
+					)
+					.expectMount(ObserveDiffViewport({ diffGeneration: 1 }))
+					.expect(HtmlLocator.role("alert"))
+					.toExist()
+					.expect(
+						Locator.text(
+							"Another git process is running. Canopy leaves the lock file untouched.",
+						),
+					)
+					.toExist()
+					.expect(Locator.text("/repo/.git/index.lock"))
+					.toExist()
+					.expect(HtmlLocator.role("button", { name: "Retry" }))
+					.toBeAbsent()
+					.click(HtmlLocator.role("button", { name: "Dismiss" }))
+					.expectMount(ObserveDiffViewport({ diffGeneration: 1 }))
 					.expect(HtmlLocator.role("alert"))
 					.toBeAbsent();
 			}),

@@ -5,6 +5,7 @@ import {
 	computeDiffVisibleRange,
 	DIFF_ROW_HEIGHT,
 	describeFileStatus,
+	diffLineKey,
 	flattenDiffRows,
 	formatDiffTitle,
 } from "./diff-view";
@@ -149,5 +150,6 @@ describe("diff-view helpers", () => {
 
 		expect(computeDiffGutterWidth(smallRows)).toBe("34px");
 		expect(computeDiffGutterWidth(largeRows)).toBe("6.5ch");
+		expect(diffLineKey(2, 7)).toBe("2:7");
 	});
 });
