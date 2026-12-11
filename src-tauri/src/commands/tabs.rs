@@ -5,7 +5,9 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::commands::BackendState;
 use crate::git::error::CommandError;
-use crate::repositories::events::{OPERATION_STARTED_EVENT, OperationStartedEvent};
+use crate::repositories::events::{
+    OPERATION_STARTED_EVENT, OperationStartedEvent, REPOSITORY_CLOSED_EVENT, RepositoryClosedEvent,
+};
 use crate::repositories::registry::RepositoryId;
 use crate::repositories::tabs::{SelectionSessionId, TabEntry, TabId, TabsSnapshot};
 
@@ -78,9 +80,16 @@ pub(crate) async fn close_tab(
     active_tab_id: Option<TabId>,
     selection_revision: Option<u64>,
     selection_session: Option<SelectionSessionId>,
+    app_handle: AppHandle,
     state: State<'_, BackendState>,
 ) -> Result<TabsSnapshot, CommandError> {
-    state
+    let before_ids: HashSet<RepositoryId> = state
+        .repositories()
+        .list()
+        .into_iter()
+        .map(|session| session.id)
+        .collect();
+    let snapshot = state
         .tabs()
         .close(
             state.repositories(),
@@ -89,7 +98,22 @@ pub(crate) async fn close_tab(
             selection_revision,
             selection_session,
         )
-        .await
+        .await?;
+    let after_ids: HashSet<RepositoryId> = state
+        .repositories()
+        .list()
+        .into_iter()
+        .map(|session| session.id)
+        .collect();
+    for closed_id in before_ids.difference(&after_ids) {
+        let _ = app_handle.emit(
+            REPOSITORY_CLOSED_EVENT,
+            &RepositoryClosedEvent {
+                repository_id: closed_id.clone(),
+            },
+        );
+    }
+    Ok(snapshot)
 }
 
 /// Focuses an open tab and updates `tabs.json`.

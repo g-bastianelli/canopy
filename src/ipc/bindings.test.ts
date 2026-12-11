@@ -44,6 +44,7 @@ import type {
 	PullResult,
 	PullStrategy,
 	PullTarget,
+	RepositoryClosedEvent,
 	RepositoryOperation,
 	RepositoryPullTarget,
 	RepositorySession,
@@ -607,6 +608,7 @@ describe("generated IPC bindings", () => {
 	it("exposes the repository event channel constants", () => {
 		expect(REPOSITORY_EVENTS).toEqual({
 			repositoryChanged: "canopy://repository-changed",
+			repositoryClosed: "canopy://repository-closed",
 			operationStarted: "canopy://operation-started",
 			operationFinished: "canopy://operation-finished",
 			autoFetchStatus: "canopy://auto-fetch-status",
@@ -1151,6 +1153,13 @@ describe("generated IPC bindings", () => {
 			trigger: manualTrigger,
 			revision: 4,
 		};
+		const closedEvent: RepositoryClosedEvent = {
+			repositoryId: "repo-1",
+		};
+		expect(REPOSITORY_EVENTS.repositoryClosed).toBe(
+			"canopy://repository-closed",
+		);
+		expect(closedEvent.repositoryId).toBe("repo-1");
 
 		expect(fetchResult.command).toBe("git fetch --all --prune");
 		expect(triggers).toHaveLength(3);

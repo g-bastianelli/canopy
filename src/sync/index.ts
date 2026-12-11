@@ -8,6 +8,7 @@ export {
 	renderSyncFailureReport,
 } from "./sync-error-report";
 export { SyncIpc } from "./sync-ipc";
+export { SyncEvent } from "./sync-ipc-schemas";
 export {
 	type PullStrategyChoice,
 	PullStrategyChoiceSchema,

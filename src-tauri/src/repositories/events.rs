@@ -6,6 +6,7 @@ use crate::git::error::CommandError;
 use crate::repositories::registry::RepositoryId;
 
 pub const REPOSITORY_CHANGED_EVENT: &str = "canopy://repository-changed";
+pub const REPOSITORY_CLOSED_EVENT: &str = "canopy://repository-closed";
 pub const OPERATION_STARTED_EVENT: &str = "canopy://operation-started";
 pub const OPERATION_FINISHED_EVENT: &str = "canopy://operation-finished";
 pub const AUTO_FETCH_STATUS_EVENT: &str = "canopy://auto-fetch-status";
@@ -15,6 +16,13 @@ pub const SYNC_TRIGGERED_EVENT: &str = "canopy://sync-triggered";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RepositoryChangedEvent {
+    pub repository_id: RepositoryId,
+}
+
+/// Emitted when an open repository session closes (tab closed or workspace closed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RepositoryClosedEvent {
     pub repository_id: RepositoryId,
 }
 

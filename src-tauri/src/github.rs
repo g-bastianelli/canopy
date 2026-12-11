@@ -1,6 +1,8 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fmt::Write as _;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -124,7 +126,19 @@ struct RawGraphQlError {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPageInfo {
+    #[serde(default)]
+    has_next_page: bool,
+    #[serde(default)]
+    end_cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RawPullRequestConnection {
+    #[serde(default)]
+    page_info: Option<RawPageInfo>,
     #[serde(default)]
     nodes: Vec<Option<RawPullRequestNode>>,
 }
@@ -158,6 +172,8 @@ struct RawGhAuthStatus {
 struct RawGhHostAccount {
     #[serde(default)]
     state: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
 }
 
 fn is_valid_github_segment(segment: &str) -> bool {
@@ -218,12 +234,15 @@ pub(crate) fn parse_github_remote_url(raw_url: &str) -> Option<(String, String)>
         return extract_owner_repo(path_part);
     }
 
-    // Reject local paths like `/tmp/repo` or `C:\...` before checking SCP-like syntax.
+    // Reject local paths like `/tmp/repo`, `C:\...`, or `mirrors/git@github.com:org/repo.git`.
     if url.starts_with('/') || url.starts_with("./") || url.starts_with("../") {
         return None;
     }
 
     let (host_part, path_part) = url.split_once(':')?;
+    if host_part.contains('/') || host_part.contains('\\') {
+        return None;
+    }
     let host = host_part.rsplit_once('@').map_or(host_part, |(_, h)| h);
     if !host.eq_ignore_ascii_case(GITHUB_HOST) {
         return None;
@@ -262,12 +281,21 @@ pub(crate) fn select_github_remote(remotes: &[(String, String)]) -> Option<GitHu
     None
 }
 
-fn read_remote_url(runner: &ProcessRunner, repo_path: &Path, remote_name: &str) -> Option<String> {
+fn read_remote_url(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    remote_name: &OsStr,
+) -> Option<String> {
     let output = runner
         .run_git_output(
             repo_path,
             GitRunMode::Read,
-            ["remote", "get-url", "--", remote_name],
+            [
+                OsStr::new("remote"),
+                OsStr::new("get-url"),
+                OsStr::new("--"),
+                remote_name,
+            ],
         )
         .ok()?;
     if !output.success {
@@ -277,20 +305,32 @@ fn read_remote_url(runner: &ProcessRunner, repo_path: &Path, remote_name: &str) 
     if text.is_empty() { None } else { Some(text) }
 }
 
+fn trim_remote_line_bytes(line: &[u8]) -> &[u8] {
+    let mut start = 0;
+    let mut end = line.len();
+    while start < end && line[start].is_ascii_whitespace() {
+        start += 1;
+    }
+    while end > start && line[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    &line[start..end]
+}
+
 pub(crate) fn resolve_github_remote(
     runner: &ProcessRunner,
     repo_path: &Path,
 ) -> Result<Option<GitHubRemote>, CommandError> {
     let output = runner.run_git(repo_path, GitRunMode::Read, ["remote"])?;
-    let remote_names: Vec<String> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::trim)
+    let remote_names: Vec<&[u8]> = output
+        .stdout
+        .split(|byte| *byte == b'\n')
+        .map(trim_remote_line_bytes)
         .filter(|name| !name.is_empty())
-        .map(str::to_owned)
         .collect();
 
-    if remote_names.iter().any(|name| name == "origin")
-        && let Some(url) = read_remote_url(runner, repo_path, "origin")
+    if remote_names.contains(&b"origin".as_slice())
+        && let Some(url) = read_remote_url(runner, repo_path, OsStr::new("origin"))
         && let Some((owner, repo)) = parse_github_remote_url(&url)
     {
         return Ok(Some(GitHubRemote {
@@ -300,22 +340,27 @@ pub(crate) fn resolve_github_remote(
         }));
     }
 
-    for name in remote_names {
-        if name == "origin" {
+    for name_bytes in remote_names {
+        if name_bytes == b"origin" {
             continue;
         }
-        if let Some(url) = read_remote_url(runner, repo_path, &name)
+        if let Some(url) = read_remote_url(runner, repo_path, OsStr::from_bytes(name_bytes))
             && let Some((owner, repo)) = parse_github_remote_url(&url)
         {
-            return Ok(Some(GitHubRemote { name, owner, repo }));
+            return Ok(Some(GitHubRemote {
+                name: String::from_utf8_lossy(name_bytes).into_owned(),
+                owner,
+                repo,
+            }));
         }
     }
 
     Ok(None)
 }
 
-/// Builds a GraphQL query with one aliased `pullRequests(headRefName: $bN)` field
-/// per branch index. Branch names never appear in the query string (D1).
+/// Builds a GraphQL query with separate open and closed/merged aliased
+/// `pullRequests(headRefName: $bN)` fields per branch index so active PRs are
+/// never shadowed by 100+ closed/merged PRs. Branch names never appear in the query text (D1).
 #[must_use]
 pub(crate) fn build_graphql_batch_query(batch_len: usize) -> String {
     let mut query = String::from("query($owner: String!, $name: String!");
@@ -326,7 +371,23 @@ pub(crate) fn build_graphql_batch_query(batch_len: usize) -> String {
     for index in 0..batch_len {
         let _ = write!(
             query,
-            "b{index}: pullRequests(headRefName: $b{index}, states: [OPEN, MERGED, CLOSED], first: 100, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{ nodes {{ number state isDraft headRefOid isCrossRepository updatedAt url }} }} "
+            "o{index}: pullRequests(headRefName: $b{index}, states: [OPEN], first: 100, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ number state isDraft headRefOid isCrossRepository updatedAt url }} }} c{index}: pullRequests(headRefName: $b{index}, states: [MERGED, CLOSED], first: 100, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ number state isDraft headRefOid isCrossRepository updatedAt url }} }} "
+        );
+    }
+    query.push_str("} }");
+    query
+}
+
+fn build_graphql_cursor_query(batch_len: usize, states: &str) -> String {
+    let mut query = String::from("query($owner: String!, $name: String!");
+    for index in 0..batch_len {
+        let _ = write!(query, ", $b{index}: String!, $after{index}: String!");
+    }
+    query.push_str(") { repository(owner: $owner, name: $name) { ");
+    for index in 0..batch_len {
+        let _ = write!(
+            query,
+            "p{index}: pullRequests(headRefName: $b{index}, states: [{states}], first: 100, after: $after{index}, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ number state isDraft headRefOid isCrossRepository updatedAt url }} }} "
         );
     }
     query.push_str("} }");
@@ -447,12 +508,62 @@ fn normalize_pull_request_node(node: RawPullRequestNode) -> Option<PullRequestSu
     })
 }
 
-/// Parses one `gh api graphql` batch response for `batch_branches` and selects
-/// the winning pull request per branch according to D1.
-pub(crate) fn parse_graphql_batch_response(
+#[derive(Debug, Default)]
+struct ParsedBatchPage {
+    active: BTreeMap<String, PullRequestSummary>,
+    history: BTreeMap<String, PullRequestSummary>,
+    open_cursors: Vec<(String, String)>,
+    closed_cursors: Vec<(String, String)>,
+}
+
+fn select_best_from_connection(
+    connection: &RawPullRequestConnection,
+) -> Option<PullRequestSummary> {
+    let mut best: Option<PullRequestSummary> = None;
+    for maybe_node in &connection.nodes {
+        let Some(node) = maybe_node.as_ref() else {
+            continue;
+        };
+        let Some(candidate) = normalize_pull_request_node(RawPullRequestNode {
+            number: node.number,
+            state: node.state.clone(),
+            is_draft: node.is_draft,
+            head_ref_oid: node.head_ref_oid.clone(),
+            is_cross_repository: node.is_cross_repository,
+            updated_at: node.updated_at.clone(),
+            url: node.url.clone(),
+        }) else {
+            continue;
+        };
+        let replace = match &best {
+            None => true,
+            Some(current) => {
+                compare_pull_request_priority(&candidate, current) == Ordering::Greater
+            }
+        };
+        if replace {
+            best = Some(candidate);
+        }
+    }
+    best
+}
+
+fn next_cursor_if_paginating(connection: &RawPullRequestConnection) -> Option<String> {
+    let page_info = connection.page_info.as_ref()?;
+    if !page_info.has_next_page {
+        return None;
+    }
+    page_info
+        .end_cursor
+        .as_deref()
+        .map(str::trim)
+        .filter(|cursor| !cursor.is_empty())
+        .map(str::to_owned)
+}
+
+fn extract_repository_map(
     bytes: &[u8],
-    batch_branches: &[String],
-) -> Result<BTreeMap<String, PullRequestSummary>, String> {
+) -> Result<BTreeMap<String, Option<RawPullRequestConnection>>, String> {
     let parsed: RawGraphQlResponse = serde_json::from_slice(bytes)
         .map_err(|error| format!("Failed to parse `gh api graphql` response: {error}"))?;
 
@@ -472,83 +583,139 @@ pub(crate) fn parse_graphql_batch_response(
         return Err(summary);
     }
 
-    let repository = parsed
+    parsed
         .data
         .and_then(|data| data.repository)
-        .ok_or_else(|| {
-            "GitHub repository data was missing from the GraphQL response.".to_owned()
-        })?;
+        .ok_or_else(|| "GitHub repository data was missing from the GraphQL response.".to_owned())
+}
 
-    let mut selected = BTreeMap::new();
+fn parse_graphql_batch_page(
+    bytes: &[u8],
+    batch_branches: &[String],
+) -> Result<ParsedBatchPage, String> {
+    let repository = extract_repository_map(bytes)?;
+    let mut page = ParsedBatchPage::default();
+
     for (index, branch_name) in batch_branches.iter().enumerate() {
-        let alias = format!("b{index}");
-        let Some(Some(connection)) = repository.get(&alias) else {
-            continue;
-        };
-        let mut best: Option<PullRequestSummary> = None;
-        for maybe_node in &connection.nodes {
-            let Some(node) = maybe_node.as_ref() else {
+        let open_conn = repository
+            .get(&format!("o{index}"))
+            .and_then(Option::as_ref);
+        let closed_conn = repository
+            .get(&format!("c{index}"))
+            .and_then(Option::as_ref);
+
+        if open_conn.is_some() || closed_conn.is_some() {
+            let active_winner = open_conn.and_then(select_best_from_connection);
+            if let Some(winner) = active_winner {
+                page.active.insert(branch_name.clone(), winner);
                 continue;
-            };
-            let Some(candidate) = normalize_pull_request_node(RawPullRequestNode {
-                number: node.number,
-                state: node.state.clone(),
-                is_draft: node.is_draft,
-                head_ref_oid: node.head_ref_oid.clone(),
-                is_cross_repository: node.is_cross_repository,
-                updated_at: node.updated_at.clone(),
-                url: node.url.clone(),
-            }) else {
-                continue;
-            };
-            let replace = match &best {
-                None => true,
-                Some(current) => {
-                    compare_pull_request_priority(&candidate, current) == Ordering::Greater
-                }
-            };
-            if replace {
-                best = Some(candidate);
             }
+            if let Some(cursor) = open_conn.and_then(next_cursor_if_paginating) {
+                page.open_cursors.push((branch_name.clone(), cursor));
+            }
+            if let Some(winner) = closed_conn.and_then(select_best_from_connection) {
+                page.history.insert(branch_name.clone(), winner);
+            } else if let Some(cursor) = closed_conn.and_then(next_cursor_if_paginating) {
+                page.closed_cursors.push((branch_name.clone(), cursor));
+            }
+            continue;
         }
-        if let Some(winner) = best {
-            selected.insert(branch_name.clone(), winner);
+
+        if let Some(Some(legacy)) = repository.get(&format!("b{index}"))
+            && let Some(winner) = select_best_from_connection(legacy)
+        {
+            if winner.state.is_active() {
+                page.active.insert(branch_name.clone(), winner);
+            } else {
+                page.history.insert(branch_name.clone(), winner);
+            }
         }
     }
 
-    Ok(selected)
+    Ok(page)
 }
 
-fn is_gh_logged_in_on_github_com(runner: &ProcessRunner, repo_path: &Path) -> Option<bool> {
-    let output = runner
-        .run_gh(
-            repo_path,
-            [
-                "auth",
-                "status",
-                "--active",
-                "--hostname",
-                GITHUB_HOST,
-                "--json",
-                "hosts",
-            ],
-        )
-        .ok()?;
-    let parsed: RawGhAuthStatus = serde_json::from_slice(&output.stdout).ok()?;
-    let accounts = parsed
+/// Parses one `gh api graphql` batch response for `batch_branches` and selects
+/// the winning pull request per branch according to D1.
+#[cfg(test)]
+pub(crate) fn parse_graphql_batch_response(
+    bytes: &[u8],
+    batch_branches: &[String],
+) -> Result<BTreeMap<String, PullRequestSummary>, String> {
+    let mut page = parse_graphql_batch_page(bytes, batch_branches)?;
+    for (branch, active) in page.active {
+        page.history.insert(branch, active);
+    }
+    Ok(page.history)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GhAuthCheck {
+    LoggedIn,
+    LoggedOut,
+    Inconclusive,
+}
+
+fn is_auth_failure_detail(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "authentication",
+        "bad credentials",
+        "expired",
+        "invalid",
+        "not logged",
+        "revoked",
+        "token",
+        "unauthorized",
+        "401",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn check_gh_auth_status(runner: &ProcessRunner, repo_path: &Path) -> GhAuthCheck {
+    let Ok(output) = runner.run_gh_output(
+        repo_path,
+        [
+            "auth",
+            "status",
+            "--active",
+            "--hostname",
+            GITHUB_HOST,
+            "--json",
+            "hosts",
+        ],
+    ) else {
+        return GhAuthCheck::Inconclusive;
+    };
+    let Ok(parsed) = serde_json::from_slice::<RawGhAuthStatus>(&output.stdout) else {
+        return GhAuthCheck::Inconclusive;
+    };
+    let Some((_, accounts)) = parsed
         .hosts
         .iter()
         .find(|(host, _)| host.eq_ignore_ascii_case(GITHUB_HOST))
-        .map(|(_, list)| list);
-    let logged_in = accounts.is_some_and(|list| {
-        list.iter().any(|account| {
-            account
-                .state
-                .as_deref()
-                .is_some_and(|state| state.eq_ignore_ascii_case("success"))
-        })
-    });
-    Some(logged_in)
+    else {
+        return GhAuthCheck::LoggedOut;
+    };
+    if accounts.is_empty() {
+        return GhAuthCheck::LoggedOut;
+    }
+    if accounts.iter().any(|account| {
+        account
+            .state
+            .as_deref()
+            .is_some_and(|state| state.eq_ignore_ascii_case("success"))
+    }) {
+        return GhAuthCheck::LoggedIn;
+    }
+    if accounts
+        .iter()
+        .any(|account| account.error.as_deref().is_some_and(is_auth_failure_detail))
+    {
+        return GhAuthCheck::LoggedOut;
+    }
+    GhAuthCheck::Inconclusive
 }
 
 fn classify_gh_failure(
@@ -558,7 +725,8 @@ fn classify_gh_failure(
 ) -> PullRequestLookupResult {
     let details = (!error.message.trim().is_empty()).then(|| error.message.clone());
 
-    if error.exit_code == Some(4) || is_gh_logged_in_on_github_com(runner, repo_path) == Some(false)
+    if error.exit_code == Some(4)
+        || check_gh_auth_status(runner, repo_path) == GhAuthCheck::LoggedOut
     {
         return PullRequestLookupResult::Unavailable {
             reason: PullRequestUnavailableReason::GhLoggedOut,
@@ -595,7 +763,7 @@ fn check_local_commit_objects(
     let Ok(output) = runner.run_git_with_stdin(
         repo_path,
         GitRunMode::Read,
-        ["cat-file", "--batch-check=%(objecttype)"],
+        ["--no-lazy-fetch", "cat-file", "--batch-check=%(objecttype)"],
         stdin_buf.as_bytes(),
     ) else {
         return HashSet::new();
@@ -621,11 +789,11 @@ fn is_tip_head_or_ancestor(
     local_commits: &HashSet<String>,
     cache: &mut HashMap<(String, String), bool>,
 ) -> bool {
-    if tip == head_ref_oid {
-        return true;
-    }
     if !local_commits.contains(head_ref_oid) {
         return false;
+    }
+    if tip == head_ref_oid {
+        return true;
     }
     let key = (tip.to_owned(), head_ref_oid.to_owned());
     if let Some(&cached) = cache.get(&key) {
@@ -635,7 +803,13 @@ fn is_tip_head_or_ancestor(
         .run_git_output(
             repo_path,
             GitRunMode::Read,
-            ["merge-base", "--is-ancestor", tip, head_ref_oid],
+            [
+                "--no-lazy-fetch",
+                "merge-base",
+                "--is-ancestor",
+                tip,
+                head_ref_oid,
+            ],
         )
         .is_ok_and(|output| output.success);
     cache.insert(key, contained);
@@ -669,7 +843,6 @@ fn evaluate_badges_for_refs(
         if !local.is_lossy_name
             && let Some(pr) = by_branch.get(&local.name)
             && pr.state.requires_tip_containment()
-            && local.target != pr.head_ref_oid
         {
             oids_to_check.insert(pr.head_ref_oid.clone());
         }
@@ -679,7 +852,6 @@ fn evaluate_badges_for_refs(
             && remote.remote == remote_name
             && let Some(pr) = by_branch.get(&remote.branch)
             && pr.state.requires_tip_containment()
-            && remote.target != pr.head_ref_oid
         {
             oids_to_check.insert(pr.head_ref_oid.clone());
         }
@@ -756,6 +928,91 @@ fn evaluate_badges_for_refs(
     badges_by_ref
 }
 
+fn gh_failed_result(details: String) -> PullRequestLookupResult {
+    PullRequestLookupResult::Unavailable {
+        reason: PullRequestUnavailableReason::GhFailed,
+        message: "GitHub pull request lookup failed.".to_owned(),
+        fix_command: "gh auth status".to_owned(),
+        details: Some(details),
+    }
+}
+
+fn run_graphql_request(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    remote: &GitHubRemote,
+    query: &str,
+    extra_vars: impl Iterator<Item = (String, String)>,
+) -> Result<Vec<u8>, PullRequestLookupResult> {
+    let mut args = vec![
+        "api".to_owned(),
+        "graphql".to_owned(),
+        "--hostname".to_owned(),
+        GITHUB_HOST.to_owned(),
+        "-f".to_owned(),
+        format!("query={query}"),
+        "-f".to_owned(),
+        format!("owner={}", remote.owner),
+        "-f".to_owned(),
+        format!("name={}", remote.repo),
+    ];
+    for (key, value) in extra_vars {
+        args.push("-f".to_owned());
+        args.push(format!("{key}={value}"));
+    }
+    match runner.run_gh(repo_path, &args) {
+        Ok(out) => Ok(out.stdout),
+        Err(error) => Err(classify_gh_failure(runner, repo_path, &error)),
+    }
+}
+
+fn paginate_cursors(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    remote: &GitHubRemote,
+    states: &str,
+    mut cursors: Vec<(String, String)>,
+    found: &mut BTreeMap<String, PullRequestSummary>,
+) -> Result<(), PullRequestLookupResult> {
+    const MAX_PAGINATION_ROUNDS: usize = 50;
+    let mut rounds = 0;
+    while !cursors.is_empty() && rounds < MAX_PAGINATION_ROUNDS {
+        rounds += 1;
+        let mut next_cursors = Vec::new();
+        for chunk in cursors.chunks(MAX_BRANCHES_PER_GRAPHQL_BATCH) {
+            let query = build_graphql_cursor_query(chunk.len(), states);
+            let vars = chunk
+                .iter()
+                .enumerate()
+                .flat_map(|(index, (branch, after))| {
+                    [
+                        (format!("b{index}"), branch.clone()),
+                        (format!("after{index}"), after.clone()),
+                    ]
+                });
+            let stdout = run_graphql_request(runner, repo_path, remote, &query, vars)?;
+            let repository = extract_repository_map(&stdout).map_err(gh_failed_result)?;
+            for (index, (branch, prev_cursor)) in chunk.iter().enumerate() {
+                if found.contains_key(branch) {
+                    continue;
+                }
+                let Some(Some(connection)) = repository.get(&format!("p{index}")) else {
+                    continue;
+                };
+                if let Some(winner) = select_best_from_connection(connection) {
+                    found.insert(branch.clone(), winner);
+                } else if let Some(next_cursor) = next_cursor_if_paginating(connection)
+                    && next_cursor != *prev_cursor
+                {
+                    next_cursors.push((branch.clone(), next_cursor));
+                }
+            }
+        }
+        cursors = next_cursors;
+    }
+    Ok(())
+}
+
 /// Runs GitHub pull request lookup for `repo_path` via `gh api graphql` in
 /// batches of at most 100 branches (D1, D6, AC-047, AC-049, AC-050, AC-076).
 pub(crate) fn lookup_pull_requests(
@@ -769,7 +1026,9 @@ pub(crate) fn lookup_pull_requests(
     if runner.shell_env().executable(ExecutableKind::Gh).is_none() {
         return Ok(PullRequestLookupResult::Unavailable {
             reason: PullRequestUnavailableReason::GhMissing,
-            message: "GitHub CLI (gh) is not installed.".to_owned(),
+            message:
+                "GitHub CLI (gh) was not found at launch. Install it, log in, and restart Canopy."
+                    .to_owned(),
             fix_command: "brew install gh && gh auth login".to_owned(),
             details: None,
         });
@@ -787,43 +1046,59 @@ pub(crate) fn lookup_pull_requests(
         });
     }
 
-    let mut by_branch = BTreeMap::new();
+    let mut active = BTreeMap::new();
+    let mut history = BTreeMap::new();
+    let mut open_cursors = Vec::new();
+    let mut closed_cursors = Vec::new();
+
     for batch in branch_names.chunks(MAX_BRANCHES_PER_GRAPHQL_BATCH) {
         let query = build_graphql_batch_query(batch.len());
-        let mut args: Vec<String> = Vec::with_capacity(9 + batch.len() * 2);
-        args.push("api".to_owned());
-        args.push("graphql".to_owned());
-        args.push("--hostname".to_owned());
-        args.push(GITHUB_HOST.to_owned());
-        args.push("-f".to_owned());
-        args.push(format!("query={query}"));
-        args.push("-f".to_owned());
-        args.push(format!("owner={}", remote.owner));
-        args.push("-f".to_owned());
-        args.push(format!("name={}", remote.repo));
-        for (index, branch_name) in batch.iter().enumerate() {
-            args.push("-f".to_owned());
-            args.push(format!("b{index}={branch_name}"));
-        }
-
-        let output = match runner.run_gh(repo_path, &args) {
+        let vars = batch
+            .iter()
+            .enumerate()
+            .map(|(index, branch)| (format!("b{index}"), branch.clone()));
+        let stdout = match run_graphql_request(runner, repo_path, &remote, &query, vars) {
             Ok(out) => out,
-            Err(error) => return Ok(classify_gh_failure(runner, repo_path, &error)),
+            Err(unavailable) => return Ok(unavailable),
         };
-
-        let batch_selected = match parse_graphql_batch_response(&output.stdout, batch) {
-            Ok(selected) => selected,
-            Err(details) => {
-                return Ok(PullRequestLookupResult::Unavailable {
-                    reason: PullRequestUnavailableReason::GhFailed,
-                    message: "GitHub pull request lookup failed.".to_owned(),
-                    fix_command: "gh auth status".to_owned(),
-                    details: Some(details),
-                });
-            }
+        let page = match parse_graphql_batch_page(&stdout, batch) {
+            Ok(page) => page,
+            Err(details) => return Ok(gh_failed_result(details)),
         };
-        by_branch.extend(batch_selected);
+        active.extend(page.active);
+        history.extend(page.history);
+        open_cursors.extend(page.open_cursors);
+        closed_cursors.extend(page.closed_cursors);
     }
+
+    if let Err(unavailable) = paginate_cursors(
+        runner,
+        repo_path,
+        &remote,
+        "OPEN",
+        open_cursors,
+        &mut active,
+    ) {
+        return Ok(unavailable);
+    }
+
+    let remaining_closed: Vec<(String, String)> = closed_cursors
+        .into_iter()
+        .filter(|(branch, _)| !active.contains_key(branch) && !history.contains_key(branch))
+        .collect();
+    if let Err(unavailable) = paginate_cursors(
+        runner,
+        repo_path,
+        &remote,
+        "MERGED, CLOSED",
+        remaining_closed,
+        &mut history,
+    ) {
+        return Ok(unavailable);
+    }
+
+    let mut by_branch = history;
+    by_branch.extend(active);
 
     let badges_by_ref =
         evaluate_badges_for_refs(runner, repo_path, &refs, &remote.name, &by_branch);
@@ -964,6 +1239,18 @@ mod tests {
             None
         );
         assert_eq!(parse_github_remote_url("/tmp/bare-repo.git"), None);
+        assert_eq!(
+            parse_github_remote_url("mirrors/git@github.com:org/repo.git"),
+            None
+        );
+        assert_eq!(
+            parse_github_remote_url("./git@github.com:org/repo.git"),
+            None
+        );
+        assert_eq!(
+            parse_github_remote_url(r"c:\git@github.com:org/repo.git"),
+            None
+        );
         assert_eq!(
             parse_github_remote_url("https://github.com/only-owner"),
             None
@@ -1114,6 +1401,29 @@ mod tests {
                 repo: "canopy".to_owned(),
             })
         );
+
+        let non_utf8_repo = temp.path().join("non-utf8-remote");
+        init_repo(&runner, &non_utf8_repo);
+        runner
+            .run_git(
+                &non_utf8_repo,
+                GitRunMode::Mutation,
+                [
+                    OsStr::new("remote"),
+                    OsStr::new("add"),
+                    OsStr::from_bytes(b"ext-\xff"),
+                    OsStr::new("https://github.com/nonutf8/canopy.git"),
+                ],
+            )
+            .expect("add non-utf8 remote");
+        assert_eq!(
+            resolve_github_remote(&runner, &non_utf8_repo).expect("resolve non-utf8 remote"),
+            Some(GitHubRemote {
+                name: String::from_utf8_lossy(b"ext-\xff").into_owned(),
+                owner: "nonutf8".to_owned(),
+                repo: "canopy".to_owned(),
+            })
+        );
     }
 
     #[test]
@@ -1226,6 +1536,10 @@ mod tests {
         let query = build_graphql_batch_query(3);
         assert!(query.contains("$b0: String!"));
         assert!(query.contains("$b2: String!"));
+        assert!(query.contains("o0: pullRequests("));
+        assert!(query.contains("c0: pullRequests("));
+        assert!(query.contains("states: [OPEN]"));
+        assert!(query.contains("states: [MERGED, CLOSED]"));
         assert!(!query.contains("feat/"));
 
         let temp = TempDir::new().expect("temp dir");
@@ -1510,9 +1824,10 @@ printf '{{"data":{{"repository":{{}}}}}}\n'"#,
             lookup_pull_requests(&setup_runner, &repo_dir).expect("missing gh"),
             PullRequestLookupResult::Unavailable {
                 reason: PullRequestUnavailableReason::GhMissing,
+                message,
                 fix_command,
                 ..
-            } if fix_command.contains("gh auth login")
+            } if message.contains("restart Canopy") && fix_command.contains("gh auth login")
         ));
 
         // 3. Logged out via exit code 4
@@ -1570,5 +1885,185 @@ exit 1"#,
                 ..
             } if details.contains("502 Bad Gateway")
         ));
+    }
+
+    #[test]
+    fn distinguishes_offline_gh_failure_from_invalid_token_auth_status() {
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("repo");
+        let git = real_git_path();
+        let setup_runner = runner_with_tools(Some(git.clone()), None);
+        init_repo(&setup_runner, &repo_dir);
+        setup_runner
+            .run_git(
+                &repo_dir,
+                GitRunMode::Mutation,
+                [
+                    "remote",
+                    "add",
+                    "origin",
+                    "https://github.com/notom/canopy.git",
+                ],
+            )
+            .expect("add remote");
+
+        // Offline/unreachable gh (active account with state: error + dial error) -> GhFailed (not GhLoggedOut)
+        let offline_gh = write_fake_gh(
+            temp.path(),
+            r#"if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
+  printf '{"hosts":{"github.com":[{"state":"error","active":true,"error":"Post \"https://api.github.com/graphql\": dial tcp: lookup api.github.com: no such host"}]}}\n'
+  exit 1
+fi
+echo 'error connecting to api.github.com' >&2
+exit 1"#,
+        );
+        let offline_runner = runner_with_tools(Some(git.clone()), Some(offline_gh));
+        assert!(matches!(
+            lookup_pull_requests(&offline_runner, &repo_dir).expect("offline gh"),
+            PullRequestLookupResult::Unavailable {
+                reason: PullRequestUnavailableReason::GhFailed,
+                ..
+            }
+        ));
+
+        // Token invalid/revoked in `gh auth status` -> GhLoggedOut
+        let invalid_token_gh = write_fake_gh(
+            temp.path(),
+            r#"if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
+  printf '{"hosts":{"github.com":[{"state":"error","active":true,"error":"The token in default is invalid"}]}}\n'
+  exit 1
+fi
+echo 'HTTP 401: Bad credentials' >&2
+exit 1"#,
+        );
+        let invalid_token_runner = runner_with_tools(Some(git), Some(invalid_token_gh));
+        assert!(matches!(
+            lookup_pull_requests(&invalid_token_runner, &repo_dir).expect("invalid token"),
+            PullRequestLookupResult::Unavailable {
+                reason: PullRequestUnavailableReason::GhLoggedOut,
+                ..
+            }
+        ));
+    }
+
+    fn write_logging_git_wrapper(temp_dir: &Path, real_git: &Path, log_path: &Path) -> PathBuf {
+        let wrapped_git = temp_dir.join("git");
+        fs::write(
+            &wrapped_git,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+                log_path.display(),
+                real_git.display()
+            ),
+        )
+        .expect("write git wrapper");
+        let mut perms = fs::metadata(&wrapped_git)
+            .expect("stat wrapper")
+            .permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&wrapped_git, perms).expect("chmod wrapper");
+        wrapped_git
+    }
+
+    #[test]
+    fn prioritizes_paginated_open_pr_over_newer_merged_prs_and_passes_no_lazy_fetch() {
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("repo");
+        let real_git = real_git_path();
+        let setup_runner = runner_with_tools(Some(real_git.clone()), None);
+        let base = init_repo(&setup_runner, &repo_dir);
+        setup_runner
+            .run_git(
+                &repo_dir,
+                GitRunMode::Mutation,
+                [
+                    "remote",
+                    "add",
+                    "origin",
+                    "https://github.com/notom/canopy.git",
+                ],
+            )
+            .expect("add origin");
+        setup_runner
+            .run_git(
+                &repo_dir,
+                GitRunMode::Mutation,
+                ["checkout", "-b", "reused-branch", &base],
+            )
+            .expect("create reused-branch");
+        let merged_head = commit_file(&setup_runner, &repo_dir, "r.txt", "1\n", "r1");
+        setup_runner
+            .run_git(
+                &repo_dir,
+                GitRunMode::Mutation,
+                ["checkout", "-b", "merged-check", &base],
+            )
+            .expect("create merged-check");
+        let merged_check_head = commit_file(&setup_runner, &repo_dir, "m.txt", "1\n", "m1");
+        setup_runner
+            .run_git(&repo_dir, GitRunMode::Mutation, ["reset", "--hard", &base])
+            .expect("reset merged-check to ancestor");
+
+        let git_log = temp.path().join("git-invocations.log");
+        let wrapped_git = write_logging_git_wrapper(temp.path(), &real_git, &git_log);
+
+        // Alphabetical BTreeSet order: b0=main, b1=merged-check, b2=reused-branch
+        let gh_calls = temp.path().join("gh-calls.log");
+        let fake_gh = write_fake_gh(
+            temp.path(),
+            &format!(
+                r#"printf '%s\n' "$*" >> '{}'
+case "$*" in
+  *"after0="*)
+    printf '{{"data":{{"repository":{{"p0":{{"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[{{"number":999,"state":"OPEN","isDraft":false,"headRefOid":"{base}","isCrossRepository":false,"updatedAt":"2026-12-01T00:00:00Z","url":"https://github.com/notom/canopy/pull/999"}}]}}}}}}}}\n'
+    ;;
+  *)
+    printf '{{"data":{{"repository":{{"o0":{{"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[]}},"c0":{{"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[]}},"o1":{{"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[]}},"c1":{{"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[{{"number":50,"state":"MERGED","isDraft":false,"headRefOid":"{merged_check_head}","isCrossRepository":false,"updatedAt":"2026-12-05T00:00:00Z","url":"https://github.com/notom/canopy/pull/50"}}]}},"o2":{{"pageInfo":{{"hasNextPage":true,"endCursor":"cursor-open-1"}},"nodes":[{{"number":888,"state":"OPEN","isDraft":false,"headRefOid":"{merged_head}","isCrossRepository":true,"updatedAt":"2026-12-10T00:00:00Z","url":"https://github.com/notom/canopy/pull/888"}}]}},"c2":{{"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[{{"number":777,"state":"MERGED","isDraft":false,"headRefOid":"{merged_head}","isCrossRepository":false,"updatedAt":"2026-12-10T12:00:00Z","url":"https://github.com/notom/canopy/pull/777"}}]}}}}}}}}\n'
+    ;;
+esac"#,
+                gh_calls.display()
+            ),
+        );
+
+        let runner = runner_with_tools(Some(wrapped_git), Some(fake_gh));
+        let result = lookup_pull_requests(&runner, &repo_dir).expect("lookup");
+        assert!(matches!(result, PullRequestLookupResult::Ready { .. }));
+        let PullRequestLookupResult::Ready {
+            by_branch,
+            badges_by_ref,
+            ..
+        } = result
+        else {
+            return;
+        };
+        assert_eq!(
+            by_branch.get("reused-branch").map(|p| (p.number, p.state)),
+            Some((999, PullRequestState::Open))
+        );
+        assert_eq!(
+            badges_by_ref.get("refs/heads/reused-branch").map(|b| (
+                b.number,
+                b.state,
+                b.can_offer_cleanup
+            )),
+            Some((999, PullRequestState::Open, false))
+        );
+        assert_eq!(
+            badges_by_ref.get("refs/heads/merged-check").map(|b| (
+                b.number,
+                b.state,
+                b.can_offer_cleanup
+            )),
+            Some((50, PullRequestState::Merged, true))
+        );
+
+        let logged_gh = fs::read_to_string(&gh_calls).expect("read gh log");
+        assert!(
+            logged_gh.contains("b0=reused-branch") && logged_gh.contains("after0=cursor-open-1")
+        );
+
+        let logged_git = fs::read_to_string(&git_log).expect("read git log");
+        assert!(logged_git.contains("--no-lazy-fetch cat-file --batch-check=%(objecttype)"));
+        assert!(logged_git.contains("--no-lazy-fetch merge-base --is-ancestor"));
     }
 }

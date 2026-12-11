@@ -1,10 +1,22 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Effect } from "effect";
-import { Story } from "effect/ui/testing";
+import { Effect, Layer, Queue, Schema, Stream } from "effect";
+import { Component } from "effect/ui";
+import { Html } from "effect/ui/html";
+import { HtmlPlay } from "effect/ui/html/testing";
+import { Locator, Story, TestHost } from "effect/ui/testing";
 import type { CommandError, PullRequestLookupResult } from "../ipc/bindings";
-import { EMPTY_SYNC_STATE, SyncStateKey, type SyncStateValue } from "../sync";
-import { RefreshPullRequests } from "./pull-request-commands";
 import {
+	EMPTY_SYNC_STATE,
+	SyncEvent,
+	SyncIpc,
+	SyncStateKey,
+	SyncStateProvider,
+	type SyncStateValue,
+} from "../sync";
+import { RefreshPullRequests } from "./pull-request-commands";
+import { PullRequestsIpc } from "./pull-requests-ipc";
+import {
+	PullRequestStateKey,
 	PullRequestStateMessage,
 	PullRequestStateProvider,
 	readPullRequestForBranch,
@@ -169,11 +181,41 @@ describe("PullRequestStateProvider Story", () => {
 					readPullRequestForBranch(story.model, "repo-1", "feat/pr")?.number,
 				).toBe(44);
 
-				// Closing tab prunes state.
-				story.shared(SyncStateKey, EMPTY_SYNC_STATE).expectNone();
+				// Prototype property names on byBranch/badgesByRef return null safely.
+				expect(
+					readPullRequestForBranch(story.model, "repo-1", "constructor"),
+				).toBeNull();
+				expect(
+					readPullRequestForBranch(story.model, "repo-1", "toString"),
+				).toBeNull();
+
+				// Closing tab (repo removed from SyncStateKey.byRepository) prunes state
+				// and drops late in-flight responses for that repository.
+				story
+					.shared(SyncStateKey, {
+						byRepository: {
+							"repo-1": {
+								autoFetch: { state: "idle" },
+								lastTrigger: "manualFetch",
+								pullTarget: null,
+								statusRevision: 7,
+								triggerRevision: 7,
+								pullTargetRevision: 0,
+							},
+						},
+					})
+					.expectExact(RefreshPullRequests)
+					.keepPending(RefreshPullRequests)
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.resolve(
+						RefreshPullRequests,
+						readyResult(45, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+					)
+					.expectNone();
 				expect(
 					readRepositoryPullRequestState(story.model, "repo-1").result,
 				).toBeNull();
+				expect("repo-1" in story.model.byRepository).toBe(false);
 			}),
 	);
 
@@ -261,5 +303,179 @@ describe("PullRequestStateProvider Story", () => {
 		);
 		expect(openAfterNewCommit?.number).toBe(43);
 		expect(openAfterNewCommit?.canOfferCleanup).toBe(false);
+
+		// A local branch grouped with a differently-named remote branch must NOT
+		// inherit the upstream branch's badge or merged cleanup.
+		const lookupWithRemote: PullRequestLookupResult = {
+			status: "ready",
+			remoteName: "origin",
+			owner: "g-bastianelli",
+			repo: "canopy",
+			byBranch: {
+				release: {
+					number: 77,
+					state: "merged",
+					headRefOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+					updatedAt: "2026-12-10T10:00:00Z",
+					url: "https://github.com/g-bastianelli/canopy/pull/77",
+				},
+			},
+			badgesByRef: {
+				"refs/remotes/origin/release": {
+					number: 77,
+					state: "merged",
+					headRefOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+					updatedAt: "2026-12-10T10:00:00Z",
+					url: "https://github.com/g-bastianelli/canopy/pull/77",
+					evaluatedTip: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+					canOfferCleanup: false,
+				},
+			},
+		};
+		expect(
+			resolveBadgeForBranchLabel(
+				lookupWithRemote,
+				{
+					kind: "localBranch",
+					name: "topic",
+					isLossyName: false,
+					localBranchRefName: "refs/heads/topic",
+					remoteRefNames: ["refs/remotes/origin/release"],
+				},
+				"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			),
+		).toBeNull();
+		expect(
+			resolveBadgeForBranchLabel(
+				lookupWithRemote,
+				{
+					kind: "remoteBranch",
+					name: "origin/release",
+					isLossyName: false,
+					localBranchRefName: null,
+					remoteRefNames: ["refs/remotes/origin/release"],
+				},
+				"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			)?.number,
+		).toBe(77);
 	});
+
+	it.effect(
+		"evicts cached PR results when SyncStateProvider processes a real RepositoryClosed event",
+		() =>
+			Effect.gen(function* () {
+				const Reader = Html.component({
+					name: "PrCloseReader",
+					model: Schema.Struct({}),
+					message: Schema.Never,
+					reads: { pullRequests: PullRequestStateKey },
+				}).make({
+					init: () => ({}),
+					update: ($) => $.model,
+					view: (h) => {
+						const entry = readRepositoryPullRequestState(
+							h.reads.pullRequests,
+							"repo-1",
+						);
+						return h.div
+							.attr(
+								"data-pr-status",
+								entry.result === null ? "empty" : entry.result.status,
+							)
+							.children(
+								entry.result?.status === "ready"
+									? `#${readPullRequestForBranch(h.reads.pullRequests, "repo-1", "feat/pr")?.number ?? 0}`
+									: "none",
+							);
+					},
+				});
+
+				const Host = Html.component({
+					name: "PrCloseHost",
+					model: Schema.Struct({}),
+					message: Schema.Never,
+				}).make({
+					init: () => ({}),
+					update: ($) => $.model,
+					view: (h) =>
+						SyncStateProvider(h, {
+							view: () =>
+								PullRequestStateProvider(h, {
+									view: () => Reader(h, {}),
+								}),
+						}),
+				});
+
+				const emitters: Array<(event: SyncEvent) => void> = [];
+				const syncStream = Stream.callback<SyncEvent>((queue) =>
+					Effect.sync(() => {
+						emitters.push((event) => {
+							Queue.offerUnsafe(queue, event);
+						});
+					}),
+				);
+				const syncLayer = Layer.succeed(SyncIpc, {
+					fetchAll: () => Effect.succeed({ command: "git fetch" }),
+					pullCurrentBranch: () =>
+						Effect.succeed({
+							branch: "main",
+							upstream: "origin/main",
+							command: "git pull",
+							strategy: "default",
+							stoppedWithConflicts: false,
+							operation: "none",
+						}),
+					getPullTarget: () =>
+						Effect.succeed({
+							kind: "available",
+							branch: "main",
+							upstream: "origin/main",
+						}),
+					syncEvents: syncStream,
+				});
+				const lookupLayer = RefreshPullRequests.layer.pipe(
+					Layer.provideMerge(
+						Layer.succeed(PullRequestsIpc, {
+							getPullRequests: () =>
+								Effect.succeed(
+									readyResult(88, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+								),
+							openPullRequestUrl: () => Effect.void,
+						}),
+					),
+				);
+
+				const play = yield* HtmlPlay.make(
+					Host.pipe(Component.provide(Layer.mergeAll(syncLayer, lookupLayer))),
+					{},
+				);
+
+				expect(emitters).toHaveLength(1);
+				for (const emit of emitters) {
+					emit(
+						SyncEvent.SyncTriggered({
+							repositoryId: "repo-1",
+							trigger: "tabOpen",
+							revision: 1,
+						}),
+					);
+				}
+				yield* Effect.yieldNow;
+				yield* Effect.yieldNow;
+
+				yield* play
+					.expect(Locator.attr("data-pr-status", "ready"))
+					.toHaveText("#88");
+
+				for (const emit of emitters) {
+					emit(SyncEvent.RepositoryClosed({ repositoryId: "repo-1" }));
+				}
+				yield* Effect.yieldNow;
+				yield* Effect.yieldNow;
+
+				yield* play
+					.expect(Locator.attr("data-pr-status", "empty"))
+					.toHaveText("none");
+			}).pipe(Effect.provide(TestHost.layer())),
+	);
 });

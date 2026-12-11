@@ -500,6 +500,19 @@ impl ProcessRunner {
         self.run_tool(ExecutableKind::Gh, cwd, args)
     }
 
+    /// Runs `gh` and returns raw stdout/stderr/exit status even on non-zero exits.
+    pub(crate) fn run_gh_output<I, S>(
+        &self,
+        cwd: &Path,
+        args: I,
+    ) -> Result<ProcessOutput, CommandError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.run_tool_output(ExecutableKind::Gh, cwd, args)
+    }
+
     /// Runs `paradev` non-interactively with an argument array in `cwd`.
     pub(crate) fn run_paradev<I, S>(
         &self,
@@ -514,6 +527,30 @@ impl ProcessRunner {
     }
 
     fn run_tool<I, S>(
+        &self,
+        kind: ExecutableKind,
+        cwd: &Path,
+        args: I,
+    ) -> Result<ProcessOutput, CommandError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let output = self.run_tool_output(kind, cwd, args)?;
+        if output.success {
+            Ok(output)
+        } else {
+            Err(CommandError::from_process_failure(
+                kind.binary_name(),
+                output.command,
+                output.exit_code,
+                &output.stdout,
+                &output.stderr,
+            ))
+        }
+    }
+
+    fn run_tool_output<I, S>(
         &self,
         kind: ExecutableKind,
         cwd: &Path,
@@ -546,25 +583,13 @@ impl ProcessRunner {
             .output()
             .map_err(|error| CommandError::spawn_failed(display_command.clone(), &error))?;
 
-        let output = ProcessOutput {
+        Ok(ProcessOutput {
             stdout: raw.stdout,
             stderr: raw.stderr,
             exit_code: raw.status.code(),
             success: raw.status.success(),
             command: display_command,
-        };
-
-        if output.success {
-            Ok(output)
-        } else {
-            Err(CommandError::from_process_failure(
-                binary,
-                output.command,
-                output.exit_code,
-                &output.stdout,
-                &output.stderr,
-            ))
-        }
+        })
     }
     fn build_git_command(
         &self,

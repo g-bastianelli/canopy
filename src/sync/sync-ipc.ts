@@ -15,6 +15,7 @@ import {
 	FetchResultSchema,
 	isAutoFetchStatusEvent,
 	isPullTarget,
+	isRepositoryClosedEvent,
 	isRepositoryPullTarget,
 	isSyncTriggeredEvent,
 	PullResultSchema,
@@ -201,6 +202,14 @@ export function makeSyncService(transport: SyncTransport): SyncService {
 					}
 					return null;
 				},
+				queue,
+			);
+			yield* subscribeEvent(
+				REPOSITORY_EVENTS.repositoryClosed,
+				(payload) =>
+					isRepositoryClosedEvent(payload)
+						? SyncEvent.RepositoryClosed(payload)
+						: null,
 				queue,
 			);
 

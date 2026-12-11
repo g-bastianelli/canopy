@@ -7,6 +7,7 @@ import type {
 	PullResult,
 	PullStrategy,
 	PullTarget,
+	RepositoryClosedEvent,
 	RepositoryOperation,
 	RepositoryPullTarget,
 	SyncTrigger,
@@ -157,6 +158,12 @@ export function isSyncTriggeredEvent(
 	);
 }
 
+export function isRepositoryClosedEvent(
+	value: unknown,
+): value is RepositoryClosedEvent {
+	return isRecord(value) && typeof value["repositoryId"] === "string";
+}
+
 export const SyncEvent = UiSchema.TaggedEnum({
 	AutoFetchStatus: {
 		repositoryId: Schema.String,
@@ -172,6 +179,9 @@ export const SyncEvent = UiSchema.TaggedEnum({
 		repositoryId: Schema.String,
 		target: PullTargetSchema,
 		revision: Schema.Finite,
+	},
+	RepositoryClosed: {
+		repositoryId: Schema.String,
 	},
 });
 export type SyncEvent = typeof SyncEvent.Type;

@@ -173,6 +173,19 @@ function applyPullTargetEvent(
 	};
 }
 
+function removeRepositoryEntry(
+	byRepository: Readonly<Record<string, RepositorySyncEntry>>,
+	repositoryId: RepositoryId,
+): Record<string, RepositorySyncEntry> {
+	const next: Record<string, RepositorySyncEntry> = {};
+	for (const [id, entry] of Object.entries(byRepository)) {
+		if (id !== repositoryId) {
+			next[id] = entry;
+		}
+	}
+	return next;
+}
+
 export const SyncStateProvider = Html.component({
 	name: "SyncState",
 	model: SyncStateValue,
@@ -210,6 +223,12 @@ export const SyncStateProvider = Html.component({
 						repositoryId,
 						target,
 						revision,
+					),
+				}),
+				RepositoryClosed: ({ repositoryId }) => ({
+					byRepository: removeRepositoryEntry(
+						$.model.byRepository,
+						repositoryId,
 					),
 				}),
 			}),

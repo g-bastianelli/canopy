@@ -51,7 +51,9 @@ export function readRepositoryPullRequestState(
 	state: PullRequestStateValue,
 	repositoryId: RepositoryId,
 ): RepositoryPullRequestEntry {
-	return state.byRepository[repositoryId] ?? DEFAULT_REPOSITORY_PR_STATE;
+	return Object.hasOwn(state.byRepository, repositoryId)
+		? (state.byRepository[repositoryId] ?? DEFAULT_REPOSITORY_PR_STATE)
+		: DEFAULT_REPOSITORY_PR_STATE;
 }
 
 /**
@@ -64,7 +66,11 @@ export function readPullRequestForBranch(
 	branchName: string,
 ): PullRequestSummary | null {
 	const result = readRepositoryPullRequestState(state, repositoryId).result;
-	if (result === null || result.status !== "ready") {
+	if (
+		result === null ||
+		result.status !== "ready" ||
+		!Object.hasOwn(result.byBranch, branchName)
+	) {
 		return null;
 	}
 	return result.byBranch[branchName] ?? null;
@@ -91,20 +97,16 @@ export function resolveBadgeForBranchLabel(
 	if (result === null || result.status !== "ready" || label.isLossyName) {
 		return null;
 	}
-	const candidateRefs: Array<string> = [];
-	if (label.kind === "headBranch" || label.kind === "localBranch") {
-		candidateRefs.push(label.localBranchRefName ?? `refs/heads/${label.name}`);
-		for (const remoteRef of label.remoteRefNames) {
-			candidateRefs.push(remoteRef);
-		}
-	} else {
-		for (const remoteRef of label.remoteRefNames) {
-			candidateRefs.push(remoteRef);
-		}
-	}
+	const candidateRefs: ReadonlyArray<string> =
+		label.kind === "headBranch" || label.kind === "localBranch"
+			? [label.localBranchRefName ?? `refs/heads/${label.name}`]
+			: label.remoteRefNames;
 
 	let badge: BranchPullRequestBadge | null = null;
 	for (const refName of candidateRefs) {
+		if (!Object.hasOwn(result.badgesByRef, refName)) {
+			continue;
+		}
 		const found = result.badgesByRef[refName];
 		if (found !== undefined) {
 			badge = found;
@@ -166,7 +168,9 @@ function planSyncReconcile(
 	const commands: Array<ReturnType<typeof makeRefreshCommand>> = [];
 
 	for (const [repositoryId, syncEntry] of Object.entries(sync.byRepository)) {
-		const existing = current[repositoryId] ?? DEFAULT_REPOSITORY_PR_STATE;
+		const existing = Object.hasOwn(current, repositoryId)
+			? (current[repositoryId] ?? DEFAULT_REPOSITORY_PR_STATE)
+			: DEFAULT_REPOSITORY_PR_STATE;
 		if (syncEntry.triggerRevision > existing.requestedRevision) {
 			next[repositoryId] = {
 				...existing,
@@ -190,11 +194,12 @@ function applyLookupOutcome(
 	triggerRevision: number,
 	result: PullRequestLookupResult,
 ): PullRequestStateValue {
-	if (!(repositoryId in sync.byRepository)) {
+	if (!Object.hasOwn(sync.byRepository, repositoryId)) {
 		return model;
 	}
-	const existing =
-		model.byRepository[repositoryId] ?? DEFAULT_REPOSITORY_PR_STATE;
+	const existing = Object.hasOwn(model.byRepository, repositoryId)
+		? (model.byRepository[repositoryId] ?? DEFAULT_REPOSITORY_PR_STATE)
+		: DEFAULT_REPOSITORY_PR_STATE;
 	if (triggerRevision < existing.appliedRevision) {
 		return model;
 	}

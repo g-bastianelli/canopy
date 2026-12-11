@@ -3,6 +3,7 @@
 
 export const REPOSITORY_EVENTS = {
 	repositoryChanged: "canopy://repository-changed",
+	repositoryClosed: "canopy://repository-closed",
 	operationStarted: "canopy://operation-started",
 	operationFinished: "canopy://operation-finished",
 	autoFetchStatus: "canopy://auto-fetch-status",
@@ -165,6 +166,8 @@ export type AutoFetchStatusEvent = { repositoryId: RepositoryId, status: AutoFet
 export type SyncTrigger = "tabOpen" | "manualFetch" | "autoFetch";
 
 export type SyncTriggeredEvent = { repositoryId: RepositoryId, trigger: SyncTrigger, revision: number, };
+
+export type RepositoryClosedEvent = { repositoryId: RepositoryId, };
 
 export type PullRequestState = "open" | "draft" | "merged" | "closed";
 
