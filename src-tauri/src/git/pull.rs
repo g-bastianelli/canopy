@@ -63,6 +63,10 @@ pub enum PullTarget {
     Unborn {
         branch: String,
     },
+    #[serde(rename_all = "camelCase")]
+    Unavailable {
+        error: CommandError,
+    },
 }
 
 /// Pull availability snapshot for an open repository tab.
@@ -207,7 +211,7 @@ fn read_pull_config(
     runner: &ProcessRunner,
     repo_path: &Path,
     branch_bytes: &[u8],
-) -> Result<BranchPullConfig, CommandError> {
+) -> Result<(BranchPullConfig, Vec<u8>), CommandError> {
     let output = runner.run_git_config_probe(repo_path, None, ["config", "--list", "--null"])?;
     if !output.success {
         return Err(CommandError::from_git_failure(
@@ -218,7 +222,8 @@ fn read_pull_config(
             FailureClass::Other,
         ));
     }
-    Ok(parse_branch_pull_config(&output.stdout, branch_bytes))
+    let config = parse_branch_pull_config(&output.stdout, branch_bytes);
+    Ok((config, output.stdout))
 }
 
 fn resolve_upstream_display_name(
@@ -273,7 +278,7 @@ pub(crate) fn read_pull_target(
         return Ok(PullTarget::Detached);
     };
 
-    let config = read_pull_config(runner, repo_path, &raw_bytes)?;
+    let (config, _) = read_pull_config(runner, repo_path, &raw_bytes)?;
     if let (Some(remote), Some(merge)) = (config.remote.as_deref(), config.merge.as_deref()) {
         let upstream = resolve_upstream_display_name(runner, repo_path, remote, merge);
         return Ok(PullTarget::Available {
@@ -306,18 +311,39 @@ fn failure_with_equivalent_command(
     CommandError::from_git_failure(command.to_owned(), exit_code, stdout, stderr, failure_class)
 }
 
+fn count_ahead_behind(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    range: &str,
+) -> Result<Option<(u32, u32)>, CommandError> {
+    let rev_list = runner.run_git_output(
+        repo_path,
+        GitRunMode::Read,
+        ["rev-list", "--left-right", "--count", range],
+    )?;
+    if rev_list.success {
+        Ok(parse_ahead_behind_counts(&rev_list.stdout))
+    } else {
+        Ok(None)
+    }
+}
+
 fn fetch_and_check_divergence(
     runner: &ProcessRunner,
     repo_path: &Path,
     branch_name: &str,
     remote: &[u8],
     merge: &[u8],
-    has_strategy: bool,
+    config_stdout: &[u8],
     equivalent_command: &str,
 ) -> Result<String, CommandError> {
     if remote != b"." {
+        crate::git::fetch::validate_remote_fetch_config(config_stdout, remote)?;
         let fetch_args = [
             OsStr::new("fetch"),
+            OsStr::new("--no-prune"),
+            OsStr::new("--no-prune-tags"),
+            OsStr::new("--no-recurse-submodules"),
             OsStr::new("--"),
             OsStr::from_bytes(remote),
         ];
@@ -335,16 +361,37 @@ fn fetch_and_check_divergence(
     }
 
     let upstream = resolve_upstream_display_name(runner, repo_path, remote, merge);
-    let rev_list = runner.run_git_output(
-        repo_path,
-        GitRunMode::Read,
-        ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
-    )?;
-    if rev_list.success
-        && let Some((ahead, behind)) = parse_ahead_behind_counts(&rev_list.stdout)
+    let mut counts = count_ahead_behind(runner, repo_path, "HEAD...@{upstream}")?;
+    if counts.is_none() && remote != b"." {
+        // Single-branch clones may not populate `@{upstream}` under `refs/remotes/<remote>`;
+        // fetch the configured upstream ref into `FETCH_HEAD` without modifying tags or refs.
+        let ref_fetch_args = [
+            OsStr::new("fetch"),
+            OsStr::new("--no-tags"),
+            OsStr::new("--no-prune"),
+            OsStr::new("--no-prune-tags"),
+            OsStr::new("--no-recurse-submodules"),
+            OsStr::new("--"),
+            OsStr::from_bytes(remote),
+            OsStr::from_bytes(merge),
+        ];
+        let ref_fetch = runner.run_git_output(repo_path, GitRunMode::Mutation, ref_fetch_args)?;
+        if !ref_fetch.success {
+            return Err(failure_with_equivalent_command(
+                runner,
+                repo_path,
+                equivalent_command,
+                ref_fetch.exit_code,
+                &ref_fetch.stdout,
+                &ref_fetch.stderr,
+            ));
+        }
+        counts = count_ahead_behind(runner, repo_path, "HEAD...FETCH_HEAD")?;
+    }
+
+    if let Some((ahead, behind)) = counts
         && ahead > 0
         && behind > 0
-        && !has_strategy
     {
         return Err(CommandError::divergent_pull_without_strategy(
             branch_name.to_owned(),
@@ -366,6 +413,8 @@ pub(crate) fn run_pull(
     runner: &ProcessRunner,
     repo_path: &Path,
     strategy: PullStrategy,
+    expected_branch: Option<&str>,
+    expected_upstream: Option<&str>,
 ) -> Result<PullResult, CommandError> {
     let CurrentHeadBranch::Branch {
         name: branch_name,
@@ -377,30 +426,50 @@ pub(crate) fn run_pull(
         ));
     };
 
-    let config = read_pull_config(runner, repo_path, &branch_bytes)?;
+    if let Some(exp_branch) = expected_branch
+        && branch_name != exp_branch
+    {
+        return Err(CommandError::internal(format!(
+            "Checked-out branch changed from `{exp_branch}` to `{branch_name}` before pull started."
+        )));
+    }
+
+    let (config, config_stdout) = read_pull_config(runner, repo_path, &branch_bytes)?;
     let (Some(remote), Some(merge)) = (config.remote.as_deref(), config.merge.as_deref()) else {
         return Err(CommandError::internal(format!(
             "Branch `{branch_name}` has no upstream branch configured."
         )));
     };
 
+    let mut upstream = resolve_upstream_display_name(runner, repo_path, remote, merge);
+    if let Some(exp_upstream) = expected_upstream
+        && upstream != exp_upstream
+    {
+        return Err(CommandError::internal(format!(
+            "Upstream for branch `{branch_name}` changed from `{exp_upstream}` to `{upstream}` before pull started."
+        )));
+    }
+
     let equivalent_command = strategy.equivalent_command();
-    let upstream = if strategy == PullStrategy::Default {
-        fetch_and_check_divergence(
+    if strategy == PullStrategy::Default && !config.has_strategy {
+        upstream = fetch_and_check_divergence(
             runner,
             repo_path,
             &branch_name,
             remote,
             merge,
-            config.has_strategy,
+            &config_stdout,
             equivalent_command,
-        )?
-    } else {
-        resolve_upstream_display_name(runner, repo_path, remote, merge)
-    };
+        )?;
+    }
 
-    let before_operation = read_working_copy_status(runner, repo_path)
+    let before_status = read_working_copy_status(runner, repo_path).ok();
+    let before_operation = before_status
+        .as_ref()
         .map_or(RepositoryOperation::None, |status| status.operation);
+    let before_had_conflicts = before_status
+        .as_ref()
+        .is_some_and(|status| status.entries.iter().any(|entry| entry.conflicted));
 
     let output = runner.run_git_output(repo_path, GitRunMode::Mutation, strategy.args())?;
     if output.success {
@@ -427,9 +496,9 @@ pub(crate) fn run_pull(
     }
 
     if before_operation == RepositoryOperation::None
+        && !before_had_conflicts
         && let Ok(after_status) = read_working_copy_status(runner, repo_path)
-        && (after_status.operation != RepositoryOperation::None
-            || after_status.entries.iter().any(|entry| entry.conflicted))
+        && after_status.entries.iter().any(|entry| entry.conflicted)
     {
         return Ok(PullResult {
             branch: branch_name,
@@ -753,7 +822,8 @@ mod tests {
             .expect("push remote commit");
         let expected_oid = head_oid(&runner, &seed);
 
-        let result = run_pull(&runner, &local, PullStrategy::Default).expect("fast-forward pull");
+        let result = run_pull(&runner, &local, PullStrategy::Default, None, None)
+            .expect("fast-forward pull");
         assert_eq!(
             result,
             PullResult {
@@ -783,7 +853,7 @@ mod tests {
         git_commit(&runner, &local, "local.txt", "local\n", "local commit");
         let local_before = head_oid(&runner, &local);
 
-        let err = run_pull(&runner, &local, PullStrategy::Default)
+        let err = run_pull(&runner, &local, PullStrategy::Default, None, None)
             .expect_err("divergent pull without strategy must fail with classification");
         assert_eq!(
             err.failure_class,
@@ -835,8 +905,8 @@ mod tests {
             )
             .expect("set pull.rebase=true");
 
-        let rebase_result =
-            run_pull(&runner, &local, PullStrategy::Default).expect("pull.rebase=true runs pull");
+        let rebase_result = run_pull(&runner, &local, PullStrategy::Default, None, None)
+            .expect("pull.rebase=true runs pull");
         assert!(!rebase_result.stopped_with_conflicts);
         assert_eq!(rebase_result.command, "git pull");
         assert_eq!(parent_count(&runner, &local, "HEAD"), 1);
@@ -866,7 +936,7 @@ mod tests {
             .expect("push remote two");
         git_commit(&runner, &local, "local2.txt", "l2\n", "local two");
 
-        let merge_result = run_pull(&runner, &local, PullStrategy::Default)
+        let merge_result = run_pull(&runner, &local, PullStrategy::Default, None, None)
             .expect("branch.main.rebase=false runs merge pull without editor");
         assert!(!merge_result.stopped_with_conflicts);
         assert_eq!(parent_count(&runner, &local, "HEAD"), 2);
@@ -889,7 +959,7 @@ mod tests {
             .expect("push remote three");
         git_commit(&runner, &local, "local3.txt", "l3\n", "local three");
 
-        let ff_err = run_pull(&runner, &local, PullStrategy::Default)
+        let ff_err = run_pull(&runner, &local, PullStrategy::Default, None, None)
             .expect_err("pull.ff=only must run plain pull and refuse non-ff");
         assert_eq!(ff_err.failure_class, FailureClass::Other);
         assert_eq!(ff_err.command.as_deref(), Some("git pull"));
@@ -909,15 +979,15 @@ mod tests {
         let remote_one = head_oid(&runner, &seed);
         git_commit(&runner, &local, "local.txt", "local\n", "local one");
 
-        let rebase_res =
-            run_pull(&runner, &local, PullStrategy::Rebase).expect("pull --rebase succeeds");
+        let rebase_res = run_pull(&runner, &local, PullStrategy::Rebase, None, None)
+            .expect("pull --rebase succeeds");
         assert_eq!(rebase_res.command, "git pull --rebase");
         assert_eq!(rebase_res.strategy, PullStrategy::Rebase);
         assert!(!rebase_res.stopped_with_conflicts);
         assert_eq!(parent_count(&runner, &local, "HEAD"), 1);
         assert_eq!(ref_oid(&runner, &local, "HEAD~1"), remote_one);
 
-        let cfg_after_rebase =
+        let (cfg_after_rebase, _) =
             read_pull_config(&runner, &local, b"main").expect("read config after rebase");
         assert!(
             !cfg_after_rebase.has_strategy,
@@ -933,8 +1003,8 @@ mod tests {
             .expect("push remote two");
         git_commit(&runner, &local, "local2.txt", "l2\n", "local two");
 
-        let merge_res =
-            run_pull(&runner, &local, PullStrategy::Merge).expect("pull --no-rebase succeeds");
+        let merge_res = run_pull(&runner, &local, PullStrategy::Merge, None, None)
+            .expect("pull --no-rebase succeeds");
         assert_eq!(merge_res.command, "git pull --no-rebase");
         assert_eq!(merge_res.strategy, PullStrategy::Merge);
         assert!(!merge_res.stopped_with_conflicts);
@@ -944,7 +1014,7 @@ mod tests {
             "git pull --no-rebase must not open an editor"
         );
 
-        let cfg_after_merge =
+        let (cfg_after_merge, _) =
             read_pull_config(&runner, &local, b"main").expect("read config after merge");
         assert!(
             !cfg_after_merge.has_strategy,
@@ -976,7 +1046,7 @@ mod tests {
             "local conflict",
         );
 
-        let merge_res = run_pull(&runner_merge, &local_m, PullStrategy::Merge)
+        let merge_res = run_pull(&runner_merge, &local_m, PullStrategy::Merge, None, None)
             .expect("conflict returns result");
         assert!(merge_res.stopped_with_conflicts);
         assert_eq!(merge_res.operation, RepositoryOperation::Merge);
@@ -1006,7 +1076,7 @@ mod tests {
             "local conflict",
         );
 
-        let rebase_res = run_pull(&runner_rebase, &local_r, PullStrategy::Rebase)
+        let rebase_res = run_pull(&runner_rebase, &local_r, PullStrategy::Rebase, None, None)
             .expect("rebase conflict returns result");
         assert!(rebase_res.stopped_with_conflicts);
         assert_eq!(rebase_res.operation, RepositoryOperation::Rebase);
@@ -1023,12 +1093,292 @@ mod tests {
         fs::remove_dir_all(&bare).expect("delete bare remote");
 
         let started = Instant::now();
-        let err = run_pull(&runner, &local, PullStrategy::Default)
+        let err = run_pull(&runner, &local, PullStrategy::Default, None, None)
             .expect_err("pull against gone remote must fail");
         assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(err.command.as_deref(), Some("git pull"));
         assert_eq!(err.failure_class, FailureClass::Other);
         assert_ne!(err.message.trim(), "");
         assert_ne!(err.output.trim(), "");
+    }
+
+    #[test]
+    fn pull_preflight_cancels_when_branch_or_upstream_changed() {
+        let temp = TempDir::new().expect("temp dir");
+        let runner = isolated_git_runner(temp.path());
+        let (_bare, seed, local) = setup_bare_and_two_clones(&runner, &temp);
+
+        git_commit(&runner, &seed, "remote.txt", "r\n", "remote ahead");
+        runner
+            .run_git(&seed, GitRunMode::Mutation, ["push", "origin", "main"])
+            .expect("push remote ahead");
+        let remote_oid = head_oid(&runner, &seed);
+        let tracking_before = ref_oid(&runner, &local, "refs/remotes/origin/main");
+        let head_before = head_oid(&runner, &local);
+
+        let branch_err = run_pull(
+            &runner,
+            &local,
+            PullStrategy::Default,
+            Some("other-branch"),
+            Some("origin/main"),
+        )
+        .expect_err("branch mismatch must cancel before fetching");
+        assert_eq!(branch_err.failure_class, FailureClass::Other);
+        assert!(branch_err.message.contains("Checked-out branch changed"));
+        assert_ne!(
+            ref_oid(&runner, &local, "refs/remotes/origin/main"),
+            remote_oid
+        );
+        assert_eq!(
+            ref_oid(&runner, &local, "refs/remotes/origin/main"),
+            tracking_before
+        );
+        assert_eq!(head_oid(&runner, &local), head_before);
+
+        let upstream_err = run_pull(
+            &runner,
+            &local,
+            PullStrategy::Rebase,
+            Some("main"),
+            Some("origin/other"),
+        )
+        .expect_err("upstream mismatch must cancel before pulling");
+        assert!(
+            upstream_err
+                .message
+                .contains("Upstream for branch `main` changed")
+        );
+        assert_eq!(head_oid(&runner, &local), head_before);
+    }
+
+    #[test]
+    fn divergence_prefetch_preserves_tags_under_prune_and_refuses_unsafe_refspec() {
+        let temp = TempDir::new().expect("temp dir");
+        let runner = isolated_git_runner(temp.path());
+        let (_bare, seed, local) = setup_bare_and_two_clones(&runner, &temp);
+
+        git_commit(&runner, &seed, "remote.txt", "r\n", "remote diverge");
+        runner
+            .run_git(&seed, GitRunMode::Mutation, ["push", "origin", "main"])
+            .expect("push remote diverge");
+        git_commit(&runner, &local, "local.txt", "l\n", "local diverge");
+
+        runner
+            .run_git(&local, GitRunMode::Mutation, ["tag", "local-only-tag"])
+            .expect("create local tag");
+        runner
+            .run_git(
+                &local,
+                GitRunMode::Mutation,
+                ["config", "fetch.prune", "true"],
+            )
+            .expect("enable fetch.prune");
+        runner
+            .run_git(
+                &local,
+                GitRunMode::Mutation,
+                ["config", "fetch.pruneTags", "true"],
+            )
+            .expect("enable fetch.pruneTags");
+
+        let div_err = run_pull(&runner, &local, PullStrategy::Default, None, None)
+            .expect_err("divergent pull classifies cleanly");
+        assert!(matches!(
+            div_err.failure_class,
+            FailureClass::DivergentPullWithoutStrategy(_)
+        ));
+        let tag_check = runner
+            .run_git_output(
+                &local,
+                GitRunMode::Read,
+                [
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "refs/tags/local-only-tag",
+                ],
+            )
+            .expect("check local tag");
+        assert!(
+            tag_check.success,
+            "fetch.pruneTags must not prune local tags during preflight"
+        );
+
+        // Unsafe refspec targeting refs/heads/ must be refused before fetching.
+        runner
+            .run_git(
+                &local,
+                GitRunMode::Mutation,
+                [
+                    "config",
+                    "--add",
+                    "remote.origin.fetch",
+                    "+refs/heads/*:refs/heads/*",
+                ],
+            )
+            .expect("add unsafe fetch refspec");
+        let safety_err = run_pull(&runner, &local, PullStrategy::Default, None, None)
+            .expect_err("unsafe remote.origin.fetch must be refused");
+        assert_eq!(safety_err.failure_class, FailureClass::Other);
+        assert!(safety_err.message.contains("outside `refs/remotes/`"));
+    }
+
+    #[test]
+    fn configured_rebase_pull_skips_separate_fetch_and_preserves_fork_point() {
+        let temp = TempDir::new().expect("temp dir");
+        let runner = isolated_git_runner(temp.path());
+        let (_bare, seed, local) = setup_bare_and_two_clones(&runner, &temp);
+
+        // Push remote commit R2 touching `shared.txt`, fetch into `local`, and commit L1 on top.
+        git_commit(&runner, &seed, "shared.txt", "v2\n", "remote r2");
+        runner
+            .run_git(&seed, GitRunMode::Mutation, ["push", "origin", "main"])
+            .expect("push r2");
+        runner
+            .run_git(&local, GitRunMode::Mutation, ["pull"])
+            .expect("sync local to r2");
+        git_commit(&runner, &local, "local.txt", "mine\n", "local work");
+
+        // Rewind `origin/main` in `seed` replacing R2 with conflicting content `"v2-rewritten\n"`.
+        runner
+            .run_git(&seed, GitRunMode::Mutation, ["reset", "--hard", "HEAD~1"])
+            .expect("rewind seed before r2");
+        git_commit(
+            &runner,
+            &seed,
+            "shared.txt",
+            "v2-rewritten\n",
+            "rewritten r2",
+        );
+        runner
+            .run_git(
+                &seed,
+                GitRunMode::Mutation,
+                ["push", "--force", "origin", "main"],
+            )
+            .expect("force-push rewritten upstream");
+
+        // Disable reflogs in `local` so only pre-fetch `refs/remotes/origin/main` retains R2 as fork point.
+        runner
+            .run_git(
+                &local,
+                GitRunMode::Mutation,
+                ["config", "core.logAllRefUpdates", "false"],
+            )
+            .expect("disable reflogs");
+        let logs_dir = local.join(".git/logs");
+        if logs_dir.exists() {
+            fs::remove_dir_all(&logs_dir).expect("remove reflog files");
+        }
+        runner
+            .run_git(
+                &local,
+                GitRunMode::Mutation,
+                ["config", "pull.rebase", "true"],
+            )
+            .expect("enable pull.rebase");
+
+        let res = run_pull(&runner, &local, PullStrategy::Default, None, None)
+            .expect("direct pull.rebase uses pre-fetch fork point and drops rewritten r2");
+        assert!(!res.stopped_with_conflicts);
+        assert_eq!(
+            fs::read_to_string(local.join("shared.txt")).expect("read shared.txt"),
+            "v2-rewritten\n"
+        );
+        assert_eq!(
+            fs::read_to_string(local.join("local.txt")).expect("read local.txt"),
+            "mine\n"
+        );
+    }
+
+    #[test]
+    fn failed_pre_merge_commit_hook_without_conflicts_returns_error() {
+        let temp = TempDir::new().expect("temp dir");
+        let runner = isolated_git_runner(temp.path());
+        let (_bare, seed, local) = setup_bare_and_two_clones(&runner, &temp);
+
+        git_commit(
+            &runner,
+            &seed,
+            "remote.txt",
+            "r\n",
+            "remote non-conflicting",
+        );
+        runner
+            .run_git(&seed, GitRunMode::Mutation, ["push", "origin", "main"])
+            .expect("push remote");
+        git_commit(&runner, &local, "local.txt", "l\n", "local non-conflicting");
+
+        let hooks_dir = local.join(".git/hooks");
+        fs::create_dir_all(&hooks_dir).expect("create hooks dir");
+        let hook_path = hooks_dir.join("pre-merge-commit");
+        fs::write(
+            &hook_path,
+            "#!/bin/sh\necho 'hook denied merge' >&2\nexit 1\n",
+        )
+        .expect("write hook");
+        let mut perms = fs::metadata(&hook_path)
+            .expect("hook metadata")
+            .permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&hook_path, perms).expect("chmod +x hook");
+
+        let err = run_pull(&runner, &local, PullStrategy::Merge, None, None)
+            .expect_err("hook failure without conflicts must return error");
+        assert_eq!(err.command.as_deref(), Some("git pull --no-rebase"));
+        assert_eq!(err.failure_class, FailureClass::Other);
+        assert!(err.output.contains("hook denied merge"));
+    }
+
+    #[test]
+    fn divergent_single_branch_clone_falls_back_to_fetch_head_without_pull() {
+        let temp = TempDir::new().expect("temp dir");
+        let runner = isolated_git_runner(temp.path());
+        let (_bare, seed, local) = setup_bare_and_two_clones(&runner, &temp);
+
+        // Create and push an upstream branch `feature` that `local` is NOT tracking in its fetch refspec.
+        runner
+            .run_git(&seed, GitRunMode::Mutation, ["checkout", "-b", "feature"])
+            .expect("create feature on seed");
+        git_commit(&runner, &seed, "feature.txt", "f\n", "feature commit");
+        runner
+            .run_git(&seed, GitRunMode::Mutation, ["push", "origin", "feature"])
+            .expect("push feature");
+
+        // Restrict `local` to single-branch fetch for `main`, while pointing `branch.main.merge` at `feature`.
+        runner
+            .run_git(
+                &local,
+                GitRunMode::Mutation,
+                [
+                    "config",
+                    "remote.origin.fetch",
+                    "+refs/heads/main:refs/remotes/origin/main",
+                ],
+            )
+            .expect("restrict fetch refspec to main");
+        runner
+            .run_git(
+                &local,
+                GitRunMode::Mutation,
+                ["config", "branch.main.merge", "refs/heads/feature"],
+            )
+            .expect("track refs/heads/feature");
+        git_commit(&runner, &local, "local.txt", "l\n", "local diverge");
+        let head_before = head_oid(&runner, &local);
+
+        let err = run_pull(&runner, &local, PullStrategy::Default, None, None)
+            .expect_err("single-branch fallback should detect divergence via FETCH_HEAD");
+        assert_eq!(
+            err.failure_class,
+            FailureClass::DivergentPullWithoutStrategy(Box::new(DivergentPullInfo {
+                branch: "main".to_owned(),
+                upstream: "origin/feature".to_owned(),
+                ahead: 1,
+                behind: 1,
+            }))
+        );
+        assert_eq!(head_oid(&runner, &local), head_before);
     }
 }

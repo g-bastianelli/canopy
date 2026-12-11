@@ -11,7 +11,11 @@ const PullStrategyDialogMessage = UiSchema.TaggedEnum({
 });
 
 export const PullStrategyDialogEvents = UiSchema.TaggedEnum({
-	SelectedStrategy: { strategy: PullStrategyChoiceSchema },
+	SelectedStrategy: {
+		strategy: PullStrategyChoiceSchema,
+		branch: Schema.String,
+		upstream: Schema.String,
+	},
 	Closed: {},
 });
 export type PullStrategyDialogEvents = typeof PullStrategyDialogEvents.Type;
@@ -50,7 +54,11 @@ export const PullStrategyDialog = Html.component({
 				return $.model;
 			}
 			return $.emit(
-				PullStrategyDialogEvents.SelectedStrategy({ strategy: "rebase" }),
+				PullStrategyDialogEvents.SelectedStrategy({
+					strategy: "rebase",
+					branch: $.props.branch,
+					upstream: $.props.upstream,
+				}),
 			);
 		},
 		ClickedMerge: ($) => {
@@ -61,7 +69,11 @@ export const PullStrategyDialog = Html.component({
 				return $.model;
 			}
 			return $.emit(
-				PullStrategyDialogEvents.SelectedStrategy({ strategy: "merge" }),
+				PullStrategyDialogEvents.SelectedStrategy({
+					strategy: "merge",
+					branch: $.props.branch,
+					upstream: $.props.upstream,
+				}),
 			);
 		},
 		ClickedCancel: ($) => $.emit(PullStrategyDialogEvents.Closed()),

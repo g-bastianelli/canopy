@@ -29,7 +29,12 @@ export class FetchAllRemotes extends Command.Service<FetchAllRemotes>()(
 export class PullCurrentBranch extends Command.Service<PullCurrentBranch>()(
 	"sync/PullCurrentBranch",
 	{
-		args: { repositoryId: Schema.String, strategy: PullStrategySchema },
+		args: {
+			repositoryId: Schema.String,
+			strategy: PullStrategySchema,
+			expectedBranch: Schema.NullOr(Schema.String),
+			expectedUpstream: Schema.NullOr(Schema.String),
+		},
 		success: PullResultSchema,
 		error: CommandErrorSchema,
 	},
@@ -40,7 +45,15 @@ export class PullCurrentBranch extends Command.Service<PullCurrentBranch>()(
 			return (args: {
 				readonly repositoryId: string;
 				readonly strategy: PullStrategy;
-			}) => ipc.pullCurrentBranch(args.repositoryId, args.strategy);
+				readonly expectedBranch: string | null;
+				readonly expectedUpstream: string | null;
+			}) =>
+				ipc.pullCurrentBranch(
+					args.repositoryId,
+					args.strategy,
+					args.expectedBranch,
+					args.expectedUpstream,
+				);
 		}),
 	);
 }

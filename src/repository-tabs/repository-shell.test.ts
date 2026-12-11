@@ -2361,7 +2361,11 @@ describe("RepositoryShell Scene", () => {
 					.childEmit(
 						PullStrategyDialog,
 						"pull-strategy-repo-1-main-1-2",
-						PullStrategyDialogEvents.SelectedStrategy({ strategy: "rebase" }),
+						PullStrategyDialogEvents.SelectedStrategy({
+							strategy: "rebase",
+							branch: "main",
+							upstream: "origin/main",
+						}),
 					)
 					.expectNone()
 					.shared(OperationStateKey, { runningByRepository: {} })
@@ -2370,7 +2374,11 @@ describe("RepositoryShell Scene", () => {
 					.childEmit(
 						PullStrategyDialog,
 						"pull-strategy-repo-1-main-1-2",
-						PullStrategyDialogEvents.SelectedStrategy({ strategy: "rebase" }),
+						PullStrategyDialogEvents.SelectedStrategy({
+							strategy: "rebase",
+							branch: "main",
+							upstream: "origin/main",
+						}),
 					)
 					.expectExact(PullCurrentBranch)
 					.expect(HtmlLocator.role("button", { name: "Pulling\u2026" }))
@@ -2406,7 +2414,11 @@ describe("RepositoryShell Scene", () => {
 					.childEmit(
 						PullStrategyDialog,
 						"pull-strategy-repo-1-main-1-2",
-						PullStrategyDialogEvents.SelectedStrategy({ strategy: "merge" }),
+						PullStrategyDialogEvents.SelectedStrategy({
+							strategy: "merge",
+							branch: "main",
+							upstream: "origin/main",
+						}),
 					)
 					.expectExact(PullCurrentBranch)
 					.resolve(PullCurrentBranch, {

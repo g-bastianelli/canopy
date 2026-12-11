@@ -510,7 +510,25 @@ impl RepositoryRegistry {
         T: Send + 'static,
         F: FnOnce(PathBuf) -> Result<T, CommandError> + Send + 'static,
     {
-        self.run_mutating_operation_inner(repository_id, operation, events, false, task)
+        self.run_mutating_operation_inner(repository_id, operation, events, false, false, task)
+            .await
+    }
+
+    /// Runs a mutating operation that also fetches from a remote through the shared
+    /// per-repository fetch lock (preventing concurrent fetch collisions across
+    /// linked worktrees) without emitting `SyncTrigger::ManualFetch`.
+    pub(crate) async fn run_mutating_fetch_operation<T, F>(
+        &self,
+        repository_id: &RepositoryId,
+        operation: impl Into<String>,
+        events: &Arc<dyn RepositoryEventSink>,
+        task: F,
+    ) -> Result<T, CommandError>
+    where
+        T: Send + 'static,
+        F: FnOnce(PathBuf) -> Result<T, CommandError> + Send + 'static,
+    {
+        self.run_mutating_operation_inner(repository_id, operation, events, true, false, task)
             .await
     }
 
@@ -528,7 +546,7 @@ impl RepositoryRegistry {
         T: Send + 'static,
         F: FnOnce(PathBuf) -> Result<T, CommandError> + Send + 'static,
     {
-        self.run_mutating_operation_inner(repository_id, operation, events, true, task)
+        self.run_mutating_operation_inner(repository_id, operation, events, true, true, task)
             .await
     }
 
@@ -537,6 +555,7 @@ impl RepositoryRegistry {
         repository_id: &RepositoryId,
         operation: impl Into<String>,
         events: &Arc<dyn RepositoryEventSink>,
+        acquire_fetch_lock: bool,
         is_manual_fetch: bool,
         task: F,
     ) -> Result<T, CommandError>
@@ -553,7 +572,7 @@ impl RepositoryRegistry {
                 .await
                 .map_err(|error| CommandError::internal(format!("Task join error: {error}")))?;
         let owned_guard = Arc::clone(&handle.operation_lock).lock_owned().await;
-        let fetch_guard = if is_manual_fetch {
+        let fetch_guard = if acquire_fetch_lock {
             Some(Arc::clone(&handle.fetch_lock).lock_owned().await)
         } else {
             None

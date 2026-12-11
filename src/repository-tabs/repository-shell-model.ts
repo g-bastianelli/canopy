@@ -112,6 +112,8 @@ export const RepositoryShellMessage = UiSchema.TaggedEnum({
 	SelectedPullStrategy: {
 		repositoryId: Schema.String,
 		strategy: PullStrategyChoiceSchema,
+		branch: Schema.String,
+		upstream: Schema.String,
 	},
 	ClosedPullStrategyDialog: { repositoryId: Schema.String },
 	SucceededPull: { repositoryId: Schema.String },

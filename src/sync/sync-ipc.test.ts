@@ -103,18 +103,33 @@ describe("SyncIpc", () => {
 					.pipe(Effect.flip);
 				expect(err).toEqual(divergentError);
 
-				const pulled = yield* service.pullCurrentBranch("repo-1", "rebase");
+				const pulled = yield* service.pullCurrentBranch(
+					"repo-1",
+					"rebase",
+					"main",
+					"origin/main",
+				);
 				expect(pulled).toEqual(successResult);
 
 				expect(calls).toEqual([
 					{ command: "get_pull_target", args: { repositoryId: "repo-1" } },
 					{
 						command: "pull_current_branch",
-						args: { repositoryId: "repo-1", strategy: "default" },
+						args: {
+							repositoryId: "repo-1",
+							strategy: "default",
+							expectedBranch: null,
+							expectedUpstream: null,
+						},
 					},
 					{
 						command: "pull_current_branch",
-						args: { repositoryId: "repo-1", strategy: "rebase" },
+						args: {
+							repositoryId: "repo-1",
+							strategy: "rebase",
+							expectedBranch: "main",
+							expectedUpstream: "origin/main",
+						},
 					},
 				]);
 			}),
@@ -242,6 +257,56 @@ describe("SyncIpc", () => {
 					}),
 				]);
 				expect(unlistenCount).toBe(4);
+			}),
+	);
+
+	it.effect(
+		"emits unavailable PullTargetUpdated when background get_pull_target refresh fails",
+		() =>
+			Effect.gen(function* () {
+				const handlers = new Map<string, (payload: unknown) => void>();
+				const targetError: CommandError = {
+					message: "corrupt HEAD reference",
+					output: "fatal: corrupt HEAD reference",
+					command: "git symbolic-ref --quiet HEAD",
+					exitCode: 128,
+					failureClass: { kind: "Other" },
+				};
+
+				const service = makeSyncService({
+					invoke: (command) => {
+						if (command === "get_pull_target") {
+							return Promise.reject(targetError);
+						}
+						return Promise.resolve([]);
+					},
+					listen: (event, handler) => {
+						handlers.set(event, handler);
+						return Promise.resolve(() => {});
+					},
+				});
+
+				const fiber = yield* service.syncEvents.pipe(
+					Stream.take(1),
+					Stream.runCollect,
+					Effect.forkChild,
+				);
+
+				yield* Effect.yieldNow;
+				yield* Effect.yieldNow;
+
+				handlers.get(REPOSITORY_EVENTS.repositoryChanged)?.({
+					repositoryId: "repo-1",
+				});
+
+				const collected = yield* Fiber.join(fiber);
+				expect(collected).toEqual([
+					SyncEvent.PullTargetUpdated({
+						repositoryId: "repo-1",
+						target: { kind: "unavailable", error: targetError },
+						revision: 1,
+					}),
+				]);
 			}),
 	);
 });

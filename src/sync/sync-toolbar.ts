@@ -86,6 +86,9 @@ function describePullButtonTitle(
 		case "unborn": {
 			return `Branch ${pullTarget.branch} has no commits yet`;
 		}
+		case "unavailable": {
+			return `Pull unavailable: ${pullTarget.error.message}`;
+		}
 		default: {
 			return assertNeverPullTarget(pullTarget);
 		}

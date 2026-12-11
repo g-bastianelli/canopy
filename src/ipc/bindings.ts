@@ -152,7 +152,7 @@ export type FetchResult = { command: string, };
 
 export type PullStrategy = "default" | "rebase" | "merge";
 
-export type PullTarget = { "kind": "available", branch: string, upstream: string, } | { "kind": "noUpstream", branch: string, } | { "kind": "detached" } | { "kind": "unborn", branch: string, };
+export type PullTarget = { "kind": "available", branch: string, upstream: string, } | { "kind": "noUpstream", branch: string, } | { "kind": "detached" } | { "kind": "unborn", branch: string, } | { "kind": "unavailable", error: CommandError, };
 
 export type RepositoryPullTarget = { repositoryId: RepositoryId, target: PullTarget, };
 

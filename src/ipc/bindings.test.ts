@@ -1149,6 +1149,16 @@ describe("generated IPC bindings", () => {
 			branch: "main",
 			upstream: "origin/main",
 		};
+		const unavailableTarget: PullTarget = {
+			kind: "unavailable",
+			error: {
+				message: "fatal: bad HEAD",
+				output: "fatal: bad HEAD",
+				command: null,
+				exitCode: null,
+				failureClass: { kind: "Other" },
+			},
+		};
 		const repoTarget: RepositoryPullTarget = {
 			repositoryId: "repo-1",
 			target,
@@ -1171,6 +1181,7 @@ describe("generated IPC bindings", () => {
 
 		expect(strategies).toHaveLength(3);
 		expect(repoTarget.target.kind).toBe("available");
+		expect(unavailableTarget.kind).toBe("unavailable");
 		expect(pullResult.command).toBe("git pull --rebase");
 		expect(formatFailureClass(divergent)).toBe(
 			"divergent:main:origin/main:2:3",

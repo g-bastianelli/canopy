@@ -137,6 +137,27 @@ describe("sync toolbar and tab indicator", () => {
 					.toBeDisabled(true)
 					.expect(pullBtn)
 					.toHaveAttribute("title", "Cannot pull while HEAD is detached");
+
+				const unavailableScene = yield* HtmlScene.make(ToolbarHarness, {
+					busy: false,
+					operation: null,
+					autoFetch: { state: "idle" },
+					pullTarget: {
+						kind: "unavailable",
+						error: {
+							message: "Could not read HEAD",
+							output: "fatal: invalid HEAD",
+							command: "git symbolic-ref --quiet HEAD",
+							exitCode: 128,
+							failureClass: { kind: "Other" },
+						},
+					},
+				});
+				unavailableScene
+					.expect(pullBtn)
+					.toBeDisabled(true)
+					.expect(pullBtn)
+					.toHaveAttribute("title", "Pull unavailable: Could not read HEAD");
 			}),
 	);
 

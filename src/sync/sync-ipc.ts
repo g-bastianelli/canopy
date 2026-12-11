@@ -41,6 +41,8 @@ export interface SyncService {
 	readonly pullCurrentBranch: (
 		repositoryId: RepositoryId,
 		strategy: PullStrategy,
+		expectedBranch?: string | null,
+		expectedUpstream?: string | null,
 	) => Effect.Effect<PullResult, CommandError>;
 	readonly getPullTarget: (
 		repositoryId: RepositoryId,
@@ -134,8 +136,20 @@ export function makeSyncService(transport: SyncTransport): SyncService {
 							}),
 						);
 					}
-				} catch {
-					// Keep previous target when a concurrent close or read fails.
+				} catch (error) {
+					if (!disposed) {
+						Queue.offerUnsafe(
+							queue,
+							SyncEvent.PullTargetUpdated({
+								repositoryId,
+								target: {
+									kind: "unavailable",
+									error: toCommandError(error, "Failed to read pull target."),
+								},
+								revision: seq,
+							}),
+						);
+					}
 				}
 			}
 
@@ -246,12 +260,22 @@ export function makeSyncService(transport: SyncTransport): SyncService {
 				"Failed to fetch remotes.",
 				{ repositoryId },
 			),
-		pullCurrentBranch: (repositoryId, strategy) =>
+		pullCurrentBranch: (
+			repositoryId,
+			strategy,
+			expectedBranch = null,
+			expectedUpstream = null,
+		) =>
 			invokeAndDecode(
 				"pull_current_branch",
 				PullResultSchema,
 				"Failed to pull current branch.",
-				{ repositoryId, strategy },
+				{
+					repositoryId,
+					strategy,
+					expectedBranch,
+					expectedUpstream,
+				},
 			),
 		getPullTarget: (repositoryId) =>
 			invokeAndDecode(

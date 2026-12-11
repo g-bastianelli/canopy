@@ -49,6 +49,8 @@ function dispatchPull(
 	$: RepositoryShellUpdateCtx,
 	repositoryId: string,
 	strategy: PullStrategy,
+	expectedBranch: string | null = null,
+	expectedUpstream: string | null = null,
 ) {
 	const patch = planStartPull(
 		$.model,
@@ -61,7 +63,12 @@ function dispatchPull(
 		return $.model;
 	}
 	return $.evolve(patch).run(
-		PullCurrentBranch.make({ repositoryId, strategy }).pipe(
+		PullCurrentBranch.make({
+			repositoryId,
+			strategy,
+			expectedBranch,
+			expectedUpstream,
+		}).pipe(
 			Command.match({
 				onSuccess: () => RepositoryShellMessage.SucceededPull({ repositoryId }),
 				onFailure: (error) =>
@@ -127,11 +134,15 @@ export const syncUpdateHandlers = {
 		{
 			repositoryId,
 			strategy,
+			branch,
+			upstream,
 		}: {
 			readonly repositoryId: string;
 			readonly strategy: "rebase" | "merge";
+			readonly branch: string;
+			readonly upstream: string;
 		},
-	) => dispatchPull($, repositoryId, strategy),
+	) => dispatchPull($, repositoryId, strategy, branch, upstream),
 	ClosedPullStrategyDialog: (
 		$: RepositoryShellUpdateCtx,
 		{ repositoryId }: { readonly repositoryId: string },
@@ -281,10 +292,12 @@ export function renderShellPullDialog(
 		repositoryId: activeRepoId,
 		divergent: model.divergentPullByRepository[activeRepoId] ?? null,
 		pendingAction: model.pendingSyncByRepository[activeRepoId] ?? null,
-		onSelectStrategy: (strategy) =>
+		onSelectStrategy: (strategy, branch, upstream) =>
 			RepositoryShellMessage.SelectedPullStrategy({
 				repositoryId: activeRepoId,
 				strategy,
+				branch,
+				upstream,
 			}),
 		onClose: RepositoryShellMessage.ClosedPullStrategyDialog({
 			repositoryId: activeRepoId,

@@ -36,11 +36,19 @@ describe("PullStrategyDialog (AC-042, AC-087, AC-071)", () => {
 					.toHaveText(/will not change repository configuration/u)
 					.click(HtmlLocator.role("button", { name: "Pull with rebase" }))
 					.emitted(
-						PullStrategyDialogEvents.SelectedStrategy({ strategy: "rebase" }),
+						PullStrategyDialogEvents.SelectedStrategy({
+							strategy: "rebase",
+							branch: "main",
+							upstream: "origin/main",
+						}),
 					)
 					.click(HtmlLocator.role("button", { name: "Pull with merge" }))
 					.emitted(
-						PullStrategyDialogEvents.SelectedStrategy({ strategy: "merge" }),
+						PullStrategyDialogEvents.SelectedStrategy({
+							strategy: "merge",
+							branch: "main",
+							upstream: "origin/main",
+						}),
 					);
 			}),
 	);

@@ -54,6 +54,9 @@ export function isPullTarget(value: unknown): value is PullTarget {
 		case "detached": {
 			return true;
 		}
+		case "unavailable": {
+			return isCommandError(value["error"]);
+		}
 		default: {
 			return false;
 		}

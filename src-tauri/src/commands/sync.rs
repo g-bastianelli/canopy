@@ -65,15 +65,25 @@ pub(crate) async fn pull_current_branch_inner(
     repositories: &Arc<RepositoryRegistry>,
     repository_id: &RepositoryId,
     strategy: PullStrategy,
+    expected_branch: Option<String>,
+    expected_upstream: Option<String>,
     events: &Arc<dyn RepositoryEventSink>,
 ) -> Result<PullResult, CommandError> {
     let runner = Arc::clone(runner);
     repositories
-        .run_mutating_operation(
+        .run_mutating_fetch_operation(
             repository_id,
             strategy.operation_name(),
             events,
-            move |repo_path| pull::run_pull(&runner, &repo_path, strategy),
+            move |repo_path| {
+                pull::run_pull(
+                    &runner,
+                    &repo_path,
+                    strategy,
+                    expected_branch.as_deref(),
+                    expected_upstream.as_deref(),
+                )
+            },
         )
         .await
 }
@@ -85,6 +95,8 @@ pub(crate) async fn pull_current_branch_inner(
 pub(crate) async fn pull_current_branch(
     repository_id: RepositoryId,
     strategy: PullStrategy,
+    expected_branch: Option<String>,
+    expected_upstream: Option<String>,
     app_handle: AppHandle,
     state: State<'_, BackendState>,
 ) -> Result<PullResult, CommandError> {
@@ -95,6 +107,8 @@ pub(crate) async fn pull_current_branch(
         state.repositories(),
         &repository_id,
         strategy,
+        expected_branch,
+        expected_upstream,
         &events,
     )
     .await
@@ -123,29 +137,38 @@ pub(crate) async fn get_pull_target(
     get_pull_target_inner(&runner, state.repositories(), &repository_id).await
 }
 
+pub(crate) async fn get_pull_targets_inner(
+    runner: &Arc<ProcessRunner>,
+    repositories: &Arc<RepositoryRegistry>,
+) -> Vec<RepositoryPullTarget> {
+    let sessions = repositories.list();
+    let mut results = Vec::with_capacity(sessions.len());
+    for session in sessions {
+        match get_pull_target_inner(runner, repositories, &session.id).await {
+            Ok(target) => results.push(RepositoryPullTarget {
+                repository_id: session.id,
+                target,
+            }),
+            Err(error) => {
+                if error != CommandError::repository_not_found(session.id.as_str()) {
+                    results.push(RepositoryPullTarget {
+                        repository_id: session.id,
+                        target: PullTarget::Unavailable { error },
+                    });
+                }
+            }
+        }
+    }
+    results
+}
+
 /// Reads Pull availability for every currently open repository session.
 #[tauri::command]
 pub(crate) async fn get_pull_targets(
     state: State<'_, BackendState>,
 ) -> Result<Vec<RepositoryPullTarget>, CommandError> {
     let runner = state.runner().await?;
-    let repositories = state.repositories();
-    let sessions = repositories.list();
-    let mut results = Vec::with_capacity(sessions.len());
-    for session in sessions {
-        match get_pull_target_inner(&runner, repositories, &session.id).await {
-            Ok(target) => results.push(RepositoryPullTarget {
-                repository_id: session.id,
-                target,
-            }),
-            Err(err) => {
-                if err != CommandError::repository_not_found(session.id.as_str()) {
-                    return Err(err);
-                }
-            }
-        }
-    }
-    Ok(results)
+    Ok(get_pull_targets_inner(&runner, state.repositories()).await)
 }
 
 #[cfg(test)]
@@ -1017,6 +1040,8 @@ sleep 30
                 &registries,
                 &session.id,
                 PullStrategy::Default,
+                None,
+                None,
                 &sink,
             )
             .await
@@ -1035,6 +1060,8 @@ sleep 30
                 &registries,
                 &session.id,
                 PullStrategy::Default,
+                None,
+                None,
                 &sink,
             )
             .await
@@ -1050,6 +1077,8 @@ sleep 30
                 &registries,
                 &session.id,
                 PullStrategy::Rebase,
+                Some("main".to_owned()),
+                Some("origin/main".to_owned()),
                 &sink,
             )
             .await
@@ -1145,7 +1174,16 @@ sleep 30
                 session.id.clone(),
             );
             let pull_handle = tauri::async_runtime::spawn(async move {
-                pull_current_branch_inner(&pr, &prep, &pid, PullStrategy::Rebase, &psink).await
+                pull_current_branch_inner(
+                    &pr,
+                    &prep,
+                    &pid,
+                    PullStrategy::Rebase,
+                    None,
+                    None,
+                    &psink,
+                )
+                .await
             });
 
             std::thread::sleep(Duration::from_millis(120));
@@ -1250,7 +1288,16 @@ exec git-upload-pack \"$@\"
                 session.id.clone(),
             );
             let pull_handle = tauri::async_runtime::spawn(async move {
-                pull_current_branch_inner(&pr, &prep, &pid, PullStrategy::Default, &psink).await
+                pull_current_branch_inner(
+                    &pr,
+                    &prep,
+                    &pid,
+                    PullStrategy::Default,
+                    None,
+                    None,
+                    &psink,
+                )
+                .await
             });
 
             wait_for_condition(Duration::from_secs(5), "pull upload-pack started", || {
@@ -1305,6 +1352,166 @@ exec git-upload-pack \"$@\"
                 .await
                 .expect("join commit")
                 .expect("commit succeeds");
+        });
+    }
+
+    #[test]
+    fn linked_worktree_pull_and_fetch_do_not_overlap_or_emit_manual_fetch() {
+        tauri::async_runtime::block_on(async {
+            let temp = TempDir::new().expect("temp dir");
+            let runner = isolated_git_runner(temp.path());
+            let (_bare, seed, local) = setup_cloned_repo_with_bare_remote(&runner, &temp);
+
+            git_commit(&runner, &seed, "remote.txt", "r\n", "remote update");
+            runner
+                .run_git(&seed, GitRunMode::Mutation, ["push", "origin", "main"])
+                .expect("push remote update");
+
+            let worktree = temp.path().join("linked-wt");
+            runner
+                .run_git(
+                    &local,
+                    GitRunMode::Mutation,
+                    [
+                        "worktree",
+                        "add",
+                        worktree.to_str().expect("wt utf8"),
+                        "-b",
+                        "wt-branch",
+                    ],
+                )
+                .expect("add linked worktree");
+
+            let upload_started = temp.path().join("wt-pull-started");
+            let upload_release = temp.path().join("wt-pull-release");
+            install_blocking_upload_pack(&runner, &local, &temp, &upload_started, &upload_release);
+
+            let test_sink = Arc::new(SyncTestEventSink::default());
+            let sink: Arc<dyn RepositoryEventSink> = test_sink.clone();
+            let registries = Arc::new(RepositoryRegistry::with_event_sink(Arc::clone(&sink)));
+            let main_session = registries
+                .open(&runner, local.clone())
+                .await
+                .expect("open main worktree");
+            let linked_session = registries
+                .open(&runner, worktree.clone())
+                .await
+                .expect("open linked worktree");
+
+            let (pr, prep, psink, pid) = (
+                Arc::clone(&runner),
+                Arc::clone(&registries),
+                Arc::clone(&sink),
+                main_session.id.clone(),
+            );
+            let pull_handle = tauri::async_runtime::spawn(async move {
+                pull_current_branch_inner(
+                    &pr,
+                    &prep,
+                    &pid,
+                    PullStrategy::Default,
+                    None,
+                    None,
+                    &psink,
+                )
+                .await
+            });
+
+            wait_for_condition(Duration::from_secs(5), "pull upload-pack started", || {
+                upload_started.exists()
+            });
+
+            let (fr, frep, fsink, fid) = (
+                Arc::clone(&runner),
+                Arc::clone(&registries),
+                Arc::clone(&sink),
+                linked_session.id.clone(),
+            );
+            let fetch_handle = tauri::async_runtime::spawn(async move {
+                fetch_all_inner(&fr, &frep, &fid, &fsink).await
+            });
+
+            std::thread::sleep(Duration::from_millis(120));
+            assert!(
+                !test_sink.snapshot().iter().any(|ev| matches!(
+                    ev,
+                    RecordedSyncEvent::OpStarted(id, op)
+                        if *id == linked_session.id && op == "fetch"
+                )),
+                "linked worktree fetch must wait while pull holds shared fetch_lock"
+            );
+
+            fs::write(&upload_release, b"go").expect("release upload-pack");
+            pull_handle
+                .await
+                .expect("join pull")
+                .expect("pull succeeds");
+
+            assert!(
+                !test_sink.snapshot().iter().any(|ev| matches!(
+                    ev,
+                    RecordedSyncEvent::SyncTriggered(id, SyncTrigger::ManualFetch)
+                        if *id == main_session.id
+                )),
+                "pull must not emit SyncTrigger::ManualFetch"
+            );
+
+            fetch_handle
+                .await
+                .expect("join fetch")
+                .expect("fetch succeeds");
+        });
+    }
+
+    #[test]
+    fn get_pull_targets_isolates_failing_repository_as_unavailable() {
+        tauri::async_runtime::block_on(async {
+            let temp = TempDir::new().expect("temp dir");
+            let runner = isolated_git_runner(temp.path());
+            let (_bare, _seed, healthy) = setup_cloned_repo_with_bare_remote(&runner, &temp);
+            let broken = temp.path().join("broken-repo");
+            fs::create_dir_all(&broken).expect("create broken repo dir");
+            runner
+                .run_git(&broken, GitRunMode::Mutation, ["init", "-b", "main"])
+                .expect("init broken repo");
+
+            let test_sink = Arc::new(SyncTestEventSink::default());
+            let sink: Arc<dyn RepositoryEventSink> = test_sink;
+            let registries = Arc::new(RepositoryRegistry::with_event_sink(sink));
+            let healthy_session = registries
+                .open(&runner, healthy.clone())
+                .await
+                .expect("open healthy repo");
+            let broken_session = registries
+                .open(&runner, broken.clone())
+                .await
+                .expect("open broken repo");
+
+            // Corrupt `HEAD` after opening so `symbolic-ref HEAD` fails for only `broken`.
+            fs::write(broken.join(".git/HEAD"), "invalid-head\n").expect("corrupt HEAD");
+
+            let targets = get_pull_targets_inner(&runner, &registries).await;
+            assert_eq!(targets.len(), 2);
+            let healthy_target = targets
+                .iter()
+                .find(|item| item.repository_id == healthy_session.id)
+                .expect("healthy target present");
+            assert_eq!(
+                healthy_target.target,
+                PullTarget::Available {
+                    branch: "main".to_owned(),
+                    upstream: "origin/main".to_owned(),
+                }
+            );
+            let broken_target = targets
+                .iter()
+                .find(|item| item.repository_id == broken_session.id)
+                .expect("broken target present");
+            assert!(
+                matches!(broken_target.target, PullTarget::Unavailable { .. }),
+                "expected Unavailable variant, got {:?}",
+                broken_target.target
+            );
         });
     }
 }

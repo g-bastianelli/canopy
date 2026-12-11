@@ -305,7 +305,11 @@ export function renderActivePullStrategyDialog<Msg>(
 		readonly repositoryId: string;
 		readonly divergent: DivergentPullState | null;
 		readonly pendingAction: PendingSyncAction | null;
-		readonly onSelectStrategy: (strategy: PullStrategyChoice) => Msg;
+		readonly onSelectStrategy: (
+			strategy: PullStrategyChoice,
+			branch: string,
+			upstream: string,
+		) => Msg;
 		readonly onClose: Msg;
 	},
 ) {
@@ -324,7 +328,8 @@ export function renderActivePullStrategyDialog<Msg>(
 			pending: options.pendingAction !== null,
 		},
 		onEmit: {
-			SelectedStrategy: ({ strategy }) => options.onSelectStrategy(strategy),
+			SelectedStrategy: ({ strategy, branch, upstream }) =>
+				options.onSelectStrategy(strategy, branch, upstream),
 			Closed: () => options.onClose,
 		},
 	});

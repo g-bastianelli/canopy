@@ -169,6 +169,47 @@ fn build_fetch_plan(
     Ok(plan)
 }
 
+/// Validates every `remote.<name>.fetch` entry configured for `remote` in
+/// NUL-delimited `git config --list --null` output so a divergence pre-fetch
+/// cannot overwrite local branches or tags.
+pub(crate) fn validate_remote_fetch_config(
+    config_stdout: &[u8],
+    remote: &[u8],
+) -> Result<(), CommandError> {
+    if remote.contains(&0) {
+        return Err(safety_refusal(
+            "Refused fetch because remote name contains an invalid NUL byte.".to_owned(),
+        ));
+    }
+    let mut fetch_key = Vec::with_capacity(b"remote..fetch".len() + remote.len());
+    fetch_key.extend_from_slice(b"remote.");
+    fetch_key.extend_from_slice(remote);
+    fetch_key.extend_from_slice(b".fetch");
+
+    for entry in config_stdout.split(|&byte| byte == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let (key_bytes, value_opt) = match entry.iter().position(|&byte| byte == b'\n') {
+            Some(pos) => (&entry[..pos], Some(&entry[pos + 1..])),
+            None => (entry, None),
+        };
+        if key_bytes != fetch_key.as_slice() {
+            continue;
+        }
+        let Some(val_bytes) = value_opt else {
+            return Err(safety_refusal(format!(
+                "Refused fetch because remote `{}` has an invalid `remote.<name>.fetch` setting without a value.",
+                String::from_utf8_lossy(remote)
+            )));
+        };
+        if !val_bytes.is_empty() {
+            validate_fetch_refspec_bytes(remote, val_bytes)?;
+        }
+    }
+    Ok(())
+}
+
 fn build_remote_fetch_args(item: &ValidatedRemoteFetch) -> Vec<OsString> {
     let mut args = vec![
         OsString::from("fetch"),
