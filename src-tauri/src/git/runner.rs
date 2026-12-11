@@ -492,19 +492,25 @@ impl ProcessRunner {
     }
 
     /// Runs `gh` non-interactively with an argument array in `cwd`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "foundation runner used by slice 3 pull-request integration (NOT-1001)"
-        )
-    )]
     pub(crate) fn run_gh<I, S>(&self, cwd: &Path, args: I) -> Result<ProcessOutput, CommandError>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
         self.run_tool(ExecutableKind::Gh, cwd, args)
+    }
+
+    /// Runs `gh` and returns raw stdout/stderr/exit status even on non-zero exits.
+    pub(crate) fn run_gh_output<I, S>(
+        &self,
+        cwd: &Path,
+        args: I,
+    ) -> Result<ProcessOutput, CommandError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.run_tool_output(ExecutableKind::Gh, cwd, args)
     }
 
     /// Runs `paradev` non-interactively with an argument array in `cwd`.
@@ -530,6 +536,30 @@ impl ProcessRunner {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
+        let output = self.run_tool_output(kind, cwd, args)?;
+        if output.success {
+            Ok(output)
+        } else {
+            Err(CommandError::from_process_failure(
+                kind.binary_name(),
+                output.command,
+                output.exit_code,
+                &output.stdout,
+                &output.stderr,
+            ))
+        }
+    }
+
+    fn run_tool_output<I, S>(
+        &self,
+        kind: ExecutableKind,
+        cwd: &Path,
+        args: I,
+    ) -> Result<ProcessOutput, CommandError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
         let args_vec = collect_args(args);
         let binary = kind.binary_name();
         let executable = self.shell_env.executable(kind).ok_or_else(|| {
@@ -537,36 +567,29 @@ impl ProcessRunner {
         })?;
         let display_command = format_command_line(binary, &args_vec);
 
-        let raw = Command::new(executable)
+        let mut command = Command::new(executable);
+        command
             .args(&args_vec)
             .current_dir(cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env("PATH", self.shell_env.path())
-            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_TERMINAL_PROMPT", "0");
+        if kind == ExecutableKind::Gh {
+            command.env("GH_PROMPT_DISABLED", "1");
+        }
+        let raw = command
             .output()
             .map_err(|error| CommandError::spawn_failed(display_command.clone(), &error))?;
 
-        let output = ProcessOutput {
+        Ok(ProcessOutput {
             stdout: raw.stdout,
             stderr: raw.stderr,
             exit_code: raw.status.code(),
             success: raw.status.success(),
             command: display_command,
-        };
-
-        if output.success {
-            Ok(output)
-        } else {
-            Err(CommandError::from_process_failure(
-                binary,
-                output.command,
-                output.exit_code,
-                &output.stdout,
-                &output.stderr,
-            ))
-        }
+        })
     }
     fn build_git_command(
         &self,

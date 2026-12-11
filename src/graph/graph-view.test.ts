@@ -25,6 +25,11 @@ import type {
 } from "../ipc/bindings";
 import { OperationStateKey } from "../components";
 import {
+	EMPTY_PULL_REQUEST_STATE,
+	OpenPullRequestUrl,
+	PullRequestStateKey,
+} from "../pull-requests";
+import {
 	DropStashDialog,
 	DropStashDialogEvents,
 	EMPTY_WORKING_COPY_STATUS,
@@ -208,6 +213,7 @@ describe("GraphView Story", () => {
 
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({ repositoryId: "repo-1", generation: 1 }),
 					)
@@ -273,6 +279,7 @@ describe("GraphView Story", () => {
 
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({ repositoryId: "repo-1", generation: 1 }),
 					)
@@ -431,6 +438,7 @@ describe("GraphView Story", () => {
 
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({ repositoryId: "repo-1", generation: 1 }),
 					)
@@ -579,6 +587,7 @@ describe("GraphView Story", () => {
 
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({ repositoryId: "repo-1", generation: 1 }),
 					)
@@ -712,6 +721,7 @@ describe("GraphView Story", () => {
 
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({ repositoryId: "repo-1", generation: 1 }),
 					)
@@ -827,6 +837,7 @@ describe("GraphView Story", () => {
 
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({ repositoryId: "repo-1", generation: 1 }),
 					)
@@ -1022,6 +1033,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expect(HtmlLocator.role("status"))
 					.toHaveText("Loading graph for canopy\u2026")
 					.expectExact(
@@ -1126,6 +1138,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-detached",
@@ -1158,6 +1171,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-empty",
@@ -1222,6 +1236,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-next-err",
@@ -1304,6 +1319,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-dismiss",
@@ -1396,6 +1412,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-err",
@@ -1442,6 +1459,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-detail",
@@ -1507,6 +1525,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-reload-err",
@@ -1678,6 +1697,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-wt",
@@ -1806,6 +1826,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-kb",
@@ -1945,6 +1966,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-scroll-hover",
@@ -2079,6 +2101,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-branches",
@@ -2276,6 +2299,7 @@ describe("GraphView HtmlScene", () => {
 					.shared(OperationStateKey, {
 						runningByRepository: { "repo-other": "fetch" },
 					})
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-gated",
@@ -2318,6 +2342,7 @@ describe("GraphView HtmlScene", () => {
 					.toBeDisabled(true)
 					// Clearing busy restores Delete on valid UTF-8 branches, but lossy non-UTF-8 branch keeps Delete disabled.
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.fire(Locator.attr("data-branch-name", "f\uFFFDo"), "contextmenu", {
 						x: 60,
 						y: 60,
@@ -2393,6 +2418,7 @@ describe("GraphView HtmlScene", () => {
 
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-actions",
@@ -2609,6 +2635,7 @@ describe("GraphView HtmlScene", () => {
 				// Operation finishes while initial LoadGraphSnapshot is still in flight -> reload follows snapshot.
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-init-op",
@@ -2741,6 +2768,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-wc",
@@ -2870,6 +2898,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-wc-reload",
@@ -2991,6 +3020,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-unborn",
@@ -3066,6 +3096,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-wc-err",
@@ -3117,6 +3148,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-wc-entry-sel",
@@ -3241,6 +3273,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-wc-reload-err",
@@ -3320,6 +3353,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-wc-discard",
@@ -3398,6 +3432,7 @@ describe("GraphView HtmlScene", () => {
 				});
 				escapeScene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-wc-escape",
@@ -3462,6 +3497,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-stash-view",
@@ -3543,6 +3579,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-stash-create",
@@ -3606,6 +3643,7 @@ describe("GraphView HtmlScene", () => {
 				});
 				sceneMenu
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-stash-wc-menu",
@@ -3683,6 +3721,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-stash-ops",
@@ -3870,6 +3909,7 @@ describe("GraphView HtmlScene", () => {
 					.shared(OperationStateKey, {
 						runningByRepository: { "repo-stash-gate": "commit changes" },
 					})
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-stash-gate",
@@ -3972,6 +4012,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-stash-dup",
@@ -4082,6 +4123,7 @@ describe("GraphView HtmlScene", () => {
 				});
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-conflict-notice",
@@ -4164,6 +4206,7 @@ describe("GraphView HtmlScene", () => {
 				});
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-conflict-wc",
@@ -4306,6 +4349,7 @@ describe("GraphView HtmlScene", () => {
 				});
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-conflict-draft",
@@ -4489,6 +4533,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-checkout",
@@ -4665,6 +4710,7 @@ describe("GraphView HtmlScene", () => {
 					.resolve(HtmlCommand.Focus, { found: true })
 					// Clearing busy restores interactions; overflow branch pills stay open through click+click and check out on dblclick.
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.click(HtmlLocator.role("button", { name: "1 more refs" }))
 					.expect(Locator.className("ref-overflow-open"))
 					.toExist()
@@ -4819,6 +4865,7 @@ describe("GraphView HtmlScene", () => {
 
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(
 						LoadGraphSnapshot.make({
 							repositoryId: "repo-blocked",
@@ -5029,6 +5076,435 @@ describe("GraphView HtmlScene", () => {
 					.toHaveText(/Switched to feat\/blocked/u)
 					.expect(HtmlLocator.role("alert"))
 					.toHaveText(/hook boom/u);
+			}),
+	);
+
+	it.effect(
+		"renders open, draft, merged, and closed PR badges on primary and overflow labels, opens PR URL on click, and handles open failures (AC-047, AC-048)",
+		() =>
+			Effect.gen(function* () {
+				const base = makeCommit(3, []);
+				const c1 = makeCommit(1, [base.hash], { subject: "Merged branch tip" });
+				const c0 = makeCommit(0, [base.hash], {
+					subject: "Open + overflow tip",
+				});
+				const snapshot: GraphSnapshot = {
+					history: {
+						commits: [c0, c1, base],
+						hasMore: false,
+						nextOffset: null,
+						offset: 0,
+						pageSize: 5000,
+					},
+					stashes: [],
+					worktrees: [],
+					refs: {
+						head: {
+							kind: "branch",
+							name: "feat/open",
+							refName: "refs/heads/feat/open",
+							commit: c0.hash,
+							isLossyName: false,
+						},
+						localBranches: [
+							{
+								name: "feat/open",
+								refName: "refs/heads/feat/open",
+								target: c0.hash,
+								upstream: null,
+								isLossyName: false,
+							},
+							{
+								name: "feat/draft",
+								refName: "refs/heads/feat/draft",
+								target: c0.hash,
+								upstream: null,
+								isLossyName: false,
+							},
+							{
+								name: "feat/merged",
+								refName: "refs/heads/feat/merged",
+								target: c1.hash,
+								upstream: null,
+								isLossyName: false,
+							},
+						],
+						remoteBranches: [
+							{
+								name: "origin/feat/closed",
+								refName: "refs/remotes/origin/feat/closed",
+								remote: "origin",
+								branch: "feat/closed",
+								target: base.hash,
+								isDefault: false,
+								isLossyName: false,
+							},
+						],
+						tags: [],
+					},
+				};
+
+				const openErr: CommandError = {
+					message: "Refused to open URL outside https://github.com/*",
+					output: "",
+					command: null,
+					exitCode: null,
+					failureClass: { kind: "Other" },
+				};
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-pr",
+					repositoryName: "canopy",
+				});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, {
+						byRepository: {
+							"repo-pr": {
+								result: {
+									status: "ready",
+									remoteName: "origin",
+									owner: "g-bastianelli",
+									repo: "canopy",
+									byBranch: {
+										"feat/open": {
+											number: 101,
+											state: "open",
+											headRefOid: c0.hash,
+											updatedAt: "2026-12-10T10:00:00Z",
+											url: "https://github.com/g-bastianelli/canopy/pull/101",
+										},
+									},
+									badgesByRef: {
+										"refs/heads/feat/open": {
+											number: 101,
+											state: "open",
+											headRefOid: c0.hash,
+											updatedAt: "2026-12-10T10:00:00Z",
+											url: "https://github.com/g-bastianelli/canopy/pull/101",
+											evaluatedTip: c0.hash,
+											canOfferCleanup: false,
+										},
+										"refs/heads/feat/draft": {
+											number: 102,
+											state: "draft",
+											headRefOid: c0.hash,
+											updatedAt: "2026-12-10T10:00:00Z",
+											url: "https://github.com/g-bastianelli/canopy/pull/102",
+											evaluatedTip: c0.hash,
+											canOfferCleanup: false,
+										},
+										"refs/heads/feat/merged": {
+											number: 103,
+											state: "merged",
+											headRefOid: c1.hash,
+											updatedAt: "2026-12-10T10:00:00Z",
+											url: "https://github.com/g-bastianelli/canopy/pull/103",
+											evaluatedTip: c1.hash,
+											canOfferCleanup: true,
+										},
+										"refs/remotes/origin/feat/closed": {
+											number: 104,
+											state: "closed",
+											headRefOid: base.hash,
+											updatedAt: "2026-12-10T10:00:00Z",
+											url: "https://github.com/g-bastianelli/canopy/pull/104",
+											evaluatedTip: base.hash,
+											canOfferCleanup: false,
+										},
+									},
+								},
+								requestedRevision: 1,
+								appliedRevision: 1,
+							},
+						},
+					})
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-pr",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot,
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 400)
+					.expect(Locator.attr("data-pr-number", "101"))
+					.toHaveText(/#101.*Open/u)
+					.expect(Locator.attr("data-pr-number", "102"))
+					.toHaveText(/#102.*Draft/u)
+					.expect(Locator.attr("data-pr-number", "103"))
+					.toHaveText(/#103.*Merged/u)
+					.expect(Locator.attr("data-pr-number", "104"))
+					.toHaveText(/#104.*Closed/u)
+					.expect(Locator.attr("data-branch-name", "feat/merged"))
+					.toHaveAttribute("data-pr-merged", "true")
+					// Clicking badge opens PR URL without selecting the row if handled cleanly, and surfaces failure banner on error.
+					.click(Locator.attr("data-pr-number", "101"))
+					.expectExact(OpenPullRequestUrl)
+					.resolve(OpenPullRequestUrl, undefined)
+					.expectNone()
+					.click(Locator.attr("data-pr-number", "102"))
+					.expectExact(OpenPullRequestUrl)
+					.fail(OpenPullRequestUrl, openErr)
+					.expectNone()
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/Open pull request failed/u)
+					.click(HtmlLocator.role("button", { name: "Dismiss" }))
+					.expectNone()
+					.expect(HtmlLocator.role("alert"))
+					.toBeAbsent();
+			}),
+	);
+
+	it.effect(
+		"offers merged-branch Delete <branch> reusing I-016 delete flow, hides badges when gh unavailable, hides stale merged badges on tip move, and preserves selection/scroll on PR refresh (AC-049, AC-050, AC-076, AC-039)",
+		() =>
+			Effect.gen(function* () {
+				const base = makeCommit(3, []);
+				const mergedTip = makeCommit(1, [base.hash], { subject: "PR tip" });
+				const movedTip = makeCommit(0, [mergedTip.hash], {
+					subject: "Post-merge commit",
+				});
+				const snapshot: GraphSnapshot = {
+					history: {
+						commits: [mergedTip, base],
+						hasMore: false,
+						nextOffset: null,
+						offset: 0,
+						pageSize: 5000,
+					},
+					stashes: [],
+					worktrees: [],
+					refs: {
+						head: {
+							kind: "branch",
+							name: "main",
+							refName: "refs/heads/main",
+							commit: base.hash,
+							isLossyName: false,
+						},
+						localBranches: [
+							{
+								name: "main",
+								refName: "refs/heads/main",
+								target: base.hash,
+								upstream: null,
+								isLossyName: false,
+							},
+							{
+								name: "feat/cleanup",
+								refName: "refs/heads/feat/cleanup",
+								target: mergedTip.hash,
+								upstream: null,
+								isLossyName: false,
+							},
+						],
+						remoteBranches: [],
+						tags: [],
+					},
+				};
+
+				const initialPrState = {
+					byRepository: {
+						"repo-cleanup": {
+							result: {
+								status: "ready" as const,
+								remoteName: "origin",
+								owner: "g-bastianelli",
+								repo: "canopy",
+								byBranch: {},
+								badgesByRef: {
+									"refs/heads/feat/cleanup": {
+										number: 205,
+										state: "merged" as const,
+										headRefOid: mergedTip.hash,
+										updatedAt: "2026-12-10T10:00:00Z",
+										url: "https://github.com/g-bastianelli/canopy/pull/205",
+										evaluatedTip: mergedTip.hash,
+										canOfferCleanup: true,
+									},
+								},
+							},
+							requestedRevision: 1,
+							appliedRevision: 1,
+						},
+					},
+				};
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-cleanup",
+					repositoryName: "canopy",
+				});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, initialPrState)
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-cleanup",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot,
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 400)
+					// Select base row and scroll, then update PR state (AC-039): selection & scroll stay intact.
+					.click(Locator.attr("data-commit-hash", base.hash))
+					.fire(HtmlLocator.role("presentation"), "scroll", { top: 30 })
+					.shared(PullRequestStateKey, {
+						byRepository: {
+							"repo-cleanup": {
+								result: {
+									...initialPrState.byRepository["repo-cleanup"].result,
+									badgesByRef: {
+										...initialPrState.byRepository["repo-cleanup"].result
+											.badgesByRef,
+										"refs/heads/main": {
+											number: 206,
+											state: "open",
+											headRefOid: base.hash,
+											updatedAt: "2026-12-10T12:00:00Z",
+											url: "https://github.com/g-bastianelli/canopy/pull/206",
+											evaluatedTip: base.hash,
+											canOfferCleanup: false,
+										},
+									},
+								},
+								requestedRevision: 2,
+								appliedRevision: 2,
+							},
+						},
+					})
+					.expect(Locator.attr("data-commit-hash", base.hash))
+					.toHaveAttribute("aria-selected", "true")
+					.expect(Locator.attr("data-pr-number", "206"))
+					.toExist();
+
+				// Cleanup button disabled while operation runs (AC-071), enabled when idle, and opens DeleteBranchDialog (AC-050).
+				const cleanupBtn = Locator.attr(
+					"data-pr-cleanup-branch",
+					"feat/cleanup",
+				);
+				scene
+					.shared(OperationStateKey, {
+						runningByRepository: { "repo-cleanup": "fetch" },
+					})
+					.expect(cleanupBtn)
+					.toBeDisabled()
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expect(cleanupBtn)
+					.toBeDisabled(false)
+					.click(cleanupBtn)
+					.expectNone()
+					.childEmit(
+						DeleteBranchDialog,
+						"branch-dialog-1",
+						DeleteBranchDialogEvents.Confirmed({
+							branchName: "feat/cleanup",
+							expectedTipHash: mergedTip.hash,
+							expectedUnreachableCommitCount: 0,
+						}),
+					)
+					.expectExact(
+						DeleteLocalBranch.make({
+							repositoryId: "repo-cleanup",
+							branchName: "feat/cleanup",
+							expectedTipHash: mergedTip.hash,
+							expectedUnreachableCommitCount: 0,
+						}),
+					)
+					.resolve(
+						DeleteLocalBranch,
+						GraphViewMessage.SucceededDeleteBranch({
+							result: {
+								kind: "deleted",
+								branch: "feat/cleanup",
+								configCleanupError: null,
+							},
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-cleanup",
+							pageCount: 1,
+							generation: 2,
+						}),
+					);
+
+				// Reload where feat/cleanup gained a commit beyond mergedTip (AC-076) -> stale badge & cleanup hidden.
+				const movedSnapshot: GraphSnapshot = {
+					...snapshot,
+					history: {
+						commits: [movedTip, mergedTip, base],
+						hasMore: false,
+						nextOffset: null,
+						offset: 0,
+						pageSize: 5000,
+					},
+					refs: {
+						...snapshot.refs,
+						localBranches: [
+							snapshot.refs.localBranches[0]!,
+							{
+								name: "feat/cleanup",
+								refName: "refs/heads/feat/cleanup",
+								target: movedTip.hash,
+								upstream: null,
+								isLossyName: false,
+							},
+						],
+					},
+				};
+				scene
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: movedSnapshot,
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 2,
+						}),
+					)
+					.expect(Locator.attr("data-pr-number", "205"))
+					.toBeAbsent()
+					.expect(cleanupBtn)
+					.toBeAbsent()
+					.expect(Locator.attr("data-pr-number", "206"))
+					.toExist()
+					// When gh becomes unavailable (AC-049), all PR badges disappear while branch menu keeps working.
+					.shared(PullRequestStateKey, {
+						byRepository: {
+							"repo-cleanup": {
+								result: {
+									status: "unavailable",
+									reason: "ghMissing",
+									message: "GitHub CLI (gh) is not installed.",
+									fixCommand: "brew install gh && gh auth login",
+									details: null,
+								},
+								requestedRevision: 3,
+								appliedRevision: 3,
+							},
+						},
+					})
+					.expect(Locator.attr("data-pr-number", "206"))
+					.toBeAbsent()
+					.expect(Locator.attr("data-branch-name", "main"))
+					.toExist();
 			}),
 	);
 });

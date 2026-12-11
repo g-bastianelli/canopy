@@ -3,6 +3,10 @@ import { Effect } from "effect";
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Story } from "effect/ui/testing";
 import { readCompletedOperationRevision } from "../components";
+import {
+	EMPTY_PULL_REQUEST_STATE,
+	PullRequestStateKey,
+} from "../pull-requests";
 import { EMPTY_SYNC_STATE, SyncStateKey } from "../sync";
 import { StashDetailPanel } from "../working-copy";
 import {
@@ -136,6 +140,7 @@ describe("OperationStateProvider Story", () => {
 						runningByRepository: { "repo-1": "commit" },
 					})
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,

@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
-import type { CommandError, TabEntry, TabsSnapshot } from "../ipc/bindings";
+import type { TabsSnapshot } from "../ipc/bindings";
+import { pruneDismissedPrNoticeRevisions } from "../pull-requests";
 import { PullStrategyChoiceSchema, PullStrategySchema } from "../sync";
 import {
 	OpenWorktreeResultSchema,
@@ -13,7 +14,14 @@ import {
 	pruneSyncShellForTabs,
 	SyncErrorEntrySchema,
 } from "./sync-shell";
-import { planTabNavUpdate, TabNavDirection } from "./tab-navigation";
+import {
+	applySetActiveFailure,
+	closeTabRequestArgs,
+	findActiveTab,
+	planTabNavUpdate,
+	reconciledActiveTabId,
+	TabNavDirection,
+} from "./tab-navigation";
 import {
 	CommandErrorSchema,
 	ExecutablesInfoSchema,
@@ -21,7 +29,12 @@ import {
 	TabsSnapshotSchema,
 } from "./tabs-ipc";
 
-export { planTabNavUpdate };
+export {
+	applySetActiveFailure,
+	closeTabRequestArgs,
+	findActiveTab,
+	planTabNavUpdate,
+};
 
 const StartupPhase = Schema.Literals(["loading", "ready", "missingGit"]);
 
@@ -49,6 +62,10 @@ export const RepositoryShellModel = Schema.Struct({
 		PendingSyncActionSchema,
 	),
 	expandedAutoFetchErrorRepositoryId: Schema.NullOr(Schema.String),
+	dismissedPrNoticeRevisionByRepository: Schema.Record(
+		Schema.String,
+		Schema.Finite,
+	),
 	worktreeNotice: Schema.NullOr(WorktreeNotice),
 	openingWorktreePath: Schema.NullOr(Schema.String),
 	worktreeActivationRevision: Schema.Finite,
@@ -127,6 +144,10 @@ export const RepositoryShellMessage = UiSchema.TaggedEnum({
 	ClickedDismissSyncError: { repositoryId: Schema.String },
 	ToggledAutoFetchError: { repositoryId: Schema.String },
 	ClickedDismissAutoFetchError: {},
+	ClickedDismissPullRequestNotice: {
+		repositoryId: Schema.String,
+		revision: Schema.Finite,
+	},
 	FocusedTabTrigger: { tabId: Schema.String },
 	BlurredTabTrigger: { tabId: Schema.String },
 	FocusedOpenRepository: {},
@@ -147,6 +168,7 @@ export function createInitialShellModel(): RepositoryShellModel {
 		divergentPullByRepository: {},
 		pendingSyncByRepository: {},
 		expandedAutoFetchErrorRepositoryId: null,
+		dismissedPrNoticeRevisionByRepository: {},
 		worktreeNotice: null,
 		openingWorktreePath: null,
 		worktreeActivationRevision: 0,
@@ -157,57 +179,15 @@ export function createInitialShellModel(): RepositoryShellModel {
 	};
 }
 
-export function findActiveTab(
-	tabs: ReadonlyArray<TabEntry>,
-	activeTabId: string | null,
-): TabEntry | null {
-	if (tabs.length === 0) {
-		return null;
-	}
-	if (activeTabId !== null) {
-		const matched = tabs.find((tab) => tab.id === activeTabId);
-		if (matched !== undefined) {
-			return matched;
-		}
-	}
-	return tabs[0] ?? null;
-}
-
-function reconciledActiveTabId(
-	tabs: ReadonlyArray<TabEntry>,
-	confirmedActiveTabId: string | null,
-): string | null {
-	return confirmedActiveTabId !== null &&
-		tabs.some((tab) => tab.id === confirmedActiveTabId)
-		? confirmedActiveTabId
-		: (findActiveTab(tabs, null)?.id ?? null);
-}
-
-export function applySetActiveFailure(
+function hasPendingActiveTab(
 	model: RepositoryShellModel,
-	error: CommandError,
-	revision: number,
-): Partial<RepositoryShellModel> {
-	if (revision !== model.selectionRevision) {
-		return {};
-	}
-	return {
-		activeTabId: reconciledActiveTabId(model.tabs, model.confirmedActiveTabId),
-		pendingSelection: false,
-		shellError: { action: "Switch tab", error },
-	};
-}
-
-export function closeTabRequestArgs(
-	model: RepositoryShellModel,
-	tabId: string,
-) {
-	const hasPending = model.pendingSelection && model.activeTabId !== null;
-	return {
-		tabId,
-		activeTabId: hasPending ? model.activeTabId : null,
-		selectionRevision: hasPending ? model.selectionRevision : null,
-	};
+	snapshot: TabsSnapshot,
+): boolean {
+	return (
+		model.pendingSelection &&
+		model.activeTabId !== null &&
+		snapshot.tabs.some((tab) => tab.id === model.activeTabId)
+	);
 }
 
 function reconcileSnapshotUpdate(
@@ -221,21 +201,36 @@ function reconcileSnapshotUpdate(
 	if (snapshot.revision <= model.snapshotRevision) {
 		return { patch, focusTargetTabId: undefined };
 	}
+	const openRepositoryIds = new Set(
+		snapshot.tabs.flatMap((tab) =>
+			tab.status === "open" ? [tab.repository.id] : [],
+		),
+	);
+	const prunedPrNotices = pruneDismissedPrNoticeRevisions(
+		model.dismissedPrNoticeRevisionByRepository,
+		openRepositoryIds,
+	);
+	const basePatch: Partial<RepositoryShellModel> = {
+		...patch,
+		dismissedPrNoticeRevisionByRepository: prunedPrNotices,
+	};
 	const resolvedActiveTabId =
-		patch.activeTabId === undefined ? model.activeTabId : patch.activeTabId;
+		basePatch.activeTabId === undefined
+			? model.activeTabId
+			: basePatch.activeTabId;
 	const lostFocusedTab =
 		model.focusedTabId !== null &&
 		!snapshot.tabs.some((tab) => tab.id === model.focusedTabId);
 	const activeChangedWhilePending =
 		model.pendingFocusHandoff && resolvedActiveTabId !== model.focusedTabId;
 	if (!lostFocusedTab && !activeChangedWhilePending) {
-		return { patch, focusTargetTabId: undefined };
+		return { patch: basePatch, focusTargetTabId: undefined };
 	}
 	// Preserve pending focus handoff target so consecutive closes or opens before
 	// render retarget to the final active tab (or Open Repository when none remain).
 	return {
 		patch: {
-			...patch,
+			...basePatch,
 			focusedTabId: resolvedActiveTabId,
 			pendingFocusHandoff: true,
 		},
@@ -270,10 +265,7 @@ export function applyOpenTabUpdate(
 	if (snapshot.revision <= model.snapshotRevision) {
 		return { patch: {}, focusTargetTabId: undefined };
 	}
-	const preservePendingSelection =
-		model.pendingSelection &&
-		model.activeTabId !== null &&
-		snapshot.tabs.some((tab) => tab.id === model.activeTabId);
+	const preservePendingSelection = hasPendingActiveTab(model, snapshot);
 	return reconcileSnapshotUpdate(model, snapshot, {
 		tabs: snapshot.tabs,
 		snapshotRevision: snapshot.revision,
@@ -314,9 +306,7 @@ export function applySetActiveUpdate(
 	}
 	const preservePendingSelection =
 		revision !== model.selectionRevision &&
-		model.pendingSelection &&
-		model.activeTabId !== null &&
-		snapshot.tabs.some((tab) => tab.id === model.activeTabId);
+		hasPendingActiveTab(model, snapshot);
 	const patch: Partial<RepositoryShellModel> = preservePendingSelection
 		? {
 				tabs: snapshot.tabs,
@@ -346,10 +336,7 @@ export function applyCloseTabUpdate(
 			focusTargetTabId: undefined,
 		};
 	}
-	const preservePendingSelection =
-		model.pendingSelection &&
-		model.activeTabId !== null &&
-		snapshot.tabs.some((tab) => tab.id === model.activeTabId);
+	const preservePendingSelection = hasPendingActiveTab(model, snapshot);
 	return reconcileSnapshotUpdate(model, snapshot, {
 		tabs: snapshot.tabs,
 		snapshotRevision: snapshot.revision,

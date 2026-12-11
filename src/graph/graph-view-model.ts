@@ -14,6 +14,7 @@ import {
 	TextConflictDraftSchema,
 } from "../conflicts";
 import { CommandErrorSchema } from "../ipc/command-error";
+import type { PullRequestStateKey } from "../pull-requests";
 import {
 	ApplyStashResultSchema,
 	CreateStashResultSchema,
@@ -79,6 +80,7 @@ export const GraphViewModel = Schema.Struct({
 	branchDialog: Schema.NullOr(BranchDialogState),
 	branchDialogRevision: Schema.Finite,
 	branchError: Schema.NullOr(BranchErrorSchema),
+	pullRequestError: Schema.NullOr(CommandErrorSchema),
 	workingCopyDialogOpen: Schema.Boolean,
 	stashContextMenu: Schema.NullOr(StashContextMenuState),
 	lastStashContextMenuOpener: Schema.NullOr(StashContextMenuOpener),
@@ -223,6 +225,10 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 	FailedDeleteBranch: { error: CommandErrorSchema },
 	RequestedOpenWorktreeFromDialog: { worktree: WorktreeActivation },
 	DismissedBranchError: {},
+	ClickedPullRequestBadge: { url: Schema.String },
+	SucceededOpenPullRequest: {},
+	FailedOpenPullRequest: { error: CommandErrorSchema },
+	DismissedPullRequestError: {},
 	WorkingCopyDialogOpenChanged: { open: Schema.Boolean },
 	OpenedWorkingCopyMenu: {
 		changedFileCount: Schema.Finite,
@@ -302,6 +308,7 @@ export type GraphViewUpdateCtx = Component.Update<
 			readonly owner: typeof OperationStateKey;
 			readonly onChange: () => GraphViewMessage;
 		};
+		readonly pullRequests: typeof PullRequestStateKey;
 	}
 >;
 

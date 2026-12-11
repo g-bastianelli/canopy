@@ -199,7 +199,7 @@ describe("SyncIpc", () => {
 				});
 
 				const fiber = yield* service.syncEvents.pipe(
-					Stream.take(6),
+					Stream.take(7),
 					Stream.runCollect,
 					Effect.forkChild,
 				);
@@ -218,6 +218,10 @@ describe("SyncIpc", () => {
 					revision: 4,
 				});
 				handlers.get(REPOSITORY_EVENTS.repositoryChanged)?.({
+					repositoryId: "repo-1",
+				});
+				yield* Effect.promise(() => Promise.resolve());
+				handlers.get(REPOSITORY_EVENTS.repositoryClosed)?.({
 					repositoryId: "repo-1",
 				});
 
@@ -258,8 +262,11 @@ describe("SyncIpc", () => {
 						target: { kind: "noUpstream", branch: "feat/local" },
 						revision: 2,
 					}),
+					SyncEvent.RepositoryClosed({
+						repositoryId: "repo-1",
+					}),
 				]);
-				expect(unlistenCount).toBe(4);
+				expect(unlistenCount).toBe(5);
 			}),
 	);
 

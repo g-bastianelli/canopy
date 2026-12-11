@@ -31,13 +31,17 @@ use crate::git::status::{
     WorkingCopyStatus,
 };
 use crate::git::worktrees::WorktreeInfo;
+use crate::github::{
+    BranchPullRequestBadge, PullRequestLookupResult, PullRequestState, PullRequestSummary,
+    PullRequestUnavailableReason,
+};
 use crate::menu::{MENU_CLOSE_TAB_EVENT, MENU_OPEN_REPOSITORY_EVENT};
 use crate::paradev::ParadevWorkspace;
 use crate::repositories::events::{
     AUTO_FETCH_STATUS_EVENT, AutoFetchState, AutoFetchStatusEvent, OPERATION_FINISHED_EVENT,
     OPERATION_STARTED_EVENT, OperationFinishedEvent, OperationStartedEvent,
-    REPOSITORY_CHANGED_EVENT, RepositoryChangedEvent, SYNC_TRIGGERED_EVENT, SyncTrigger,
-    SyncTriggeredEvent,
+    REPOSITORY_CHANGED_EVENT, REPOSITORY_CLOSED_EVENT, RepositoryChangedEvent,
+    RepositoryClosedEvent, SYNC_TRIGGERED_EVENT, SyncTrigger, SyncTriggeredEvent,
 };
 use crate::repositories::registry::{RepositoryId, RepositorySession};
 use crate::repositories::tabs::{SelectionSessionId, TabEntry, TabId, TabsSnapshot};
@@ -49,6 +53,7 @@ fn append_event_constants(output: &mut String) {
         output,
         "\trepositoryChanged: \"{REPOSITORY_CHANGED_EVENT}\","
     );
+    let _ = writeln!(output, "\trepositoryClosed: \"{REPOSITORY_CLOSED_EVENT}\",");
     let _ = writeln!(output, "\toperationStarted: \"{OPERATION_STARTED_EVENT}\",");
     let _ = writeln!(
         output,
@@ -158,6 +163,12 @@ pub fn render_typescript_bindings() -> String {
         AutoFetchStatusEvent::decl(&cfg),
         SyncTrigger::decl(&cfg),
         SyncTriggeredEvent::decl(&cfg),
+        RepositoryClosedEvent::decl(&cfg),
+        PullRequestState::decl(&cfg),
+        PullRequestSummary::decl(&cfg),
+        BranchPullRequestBadge::decl(&cfg),
+        PullRequestUnavailableReason::decl(&cfg),
+        PullRequestLookupResult::decl(&cfg),
     ];
 
     for declaration in declarations {
@@ -181,6 +192,7 @@ mod tests {
             "export const REPOSITORY_EVENTS =",
             "export const MENU_EVENTS =",
             "canopy://repository-changed",
+            "canopy://repository-closed",
             "canopy://operation-started",
             "canopy://operation-finished",
             "canopy://auto-fetch-status",
@@ -263,6 +275,12 @@ mod tests {
             "export type AutoFetchStatusEvent =",
             "export type SyncTrigger =",
             "export type SyncTriggeredEvent =",
+            "export type RepositoryClosedEvent =",
+            "export type PullRequestState =",
+            "export type PullRequestSummary =",
+            "export type BranchPullRequestBadge =",
+            "export type PullRequestUnavailableReason =",
+            "export type PullRequestLookupResult =",
         ] {
             assert!(first.contains(expected), "missing `{expected}` in bindings");
         }

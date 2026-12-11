@@ -1,4 +1,4 @@
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer, Schema, Stream } from "effect";
 import { Command } from "effect/ui";
 import type { CommandError } from "../ipc/bindings";
 import { FetchAllRemotes, PullCurrentBranch, SyncIpc } from "../sync";
@@ -127,6 +127,19 @@ export class SetActiveTab extends Command.Service<SetActiveTab>()(
 		),
 	);
 }
+
+export const menuActionsStream = Stream.unwrap(
+	Effect.gen(function* () {
+		const ipc = yield* RepositoryTabsIpc;
+		return ipc.menuActions.pipe(
+			Stream.map((action) =>
+				action === "openRepository"
+					? RepositoryShellMessage.RequestedOpenRepository()
+					: RepositoryShellMessage.RequestedCloseActiveTab(),
+			),
+		);
+	}),
+);
 
 export const repositoryShellLayer = Layer.mergeAll(
 	LoadEnvironment.layer,

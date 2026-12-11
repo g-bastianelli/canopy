@@ -8,6 +8,7 @@ import type {
 	AutoFetchState,
 	AutoFetchStatusEvent,
 	BranchNameValidation,
+	BranchPullRequestBadge,
 	CheckoutBranchResult,
 	CheckoutTarget,
 	CommandError,
@@ -36,9 +37,14 @@ import type {
 	HistoryPage,
 	LocalBranchDeletePlan,
 	OpenWorktreeResult,
+	PullRequestLookupResult,
+	PullRequestState,
+	PullRequestSummary,
+	PullRequestUnavailableReason,
 	PullResult,
 	PullStrategy,
 	PullTarget,
+	RepositoryClosedEvent,
 	RepositoryOperation,
 	RepositoryPullTarget,
 	RepositorySession,
@@ -147,6 +153,25 @@ function isGraphSnapshot(value: unknown): value is GraphSnapshot {
 		"stashes" in value &&
 		"history" in value
 	);
+}
+
+function formatPullRequestLookupResult(
+	result: PullRequestLookupResult,
+): string {
+	switch (result.status) {
+		case "noGitHubRemote": {
+			return "noRemote";
+		}
+		case "unavailable": {
+			return `unavailable:${result.reason}:${result.fixCommand}`;
+		}
+		case "ready": {
+			return `ready:${result.remoteName}:${result.owner}/${result.repo}:${Object.keys(result.badgesByRef).length}`;
+		}
+		default: {
+			return assertNever(result);
+		}
+	}
 }
 
 function formatCreateStashResult(result: CreateStashResult): string {
@@ -583,6 +608,7 @@ describe("generated IPC bindings", () => {
 	it("exposes the repository event channel constants", () => {
 		expect(REPOSITORY_EVENTS).toEqual({
 			repositoryChanged: "canopy://repository-changed",
+			repositoryClosed: "canopy://repository-closed",
 			operationStarted: "canopy://operation-started",
 			operationFinished: "canopy://operation-finished",
 			autoFetchStatus: "canopy://auto-fetch-status",
@@ -1127,6 +1153,13 @@ describe("generated IPC bindings", () => {
 			trigger: manualTrigger,
 			revision: 4,
 		};
+		const closedEvent: RepositoryClosedEvent = {
+			repositoryId: "repo-1",
+		};
+		expect(REPOSITORY_EVENTS.repositoryClosed).toBe(
+			"canopy://repository-closed",
+		);
+		expect(closedEvent.repositoryId).toBe("repo-1");
 
 		expect(fetchResult.command).toBe("git fetch --all --prune");
 		expect(triggers).toHaveLength(3);
@@ -1187,6 +1220,59 @@ describe("generated IPC bindings", () => {
 		expect(pullResult.command).toBe("git pull --rebase");
 		expect(formatFailureClass(divergent)).toBe(
 			"divergent:main:origin/main:2:3",
+		);
+	});
+
+	it("exposes pull request lookup IPC contract types", () => {
+		const states: ReadonlyArray<PullRequestState> = [
+			"open",
+			"draft",
+			"merged",
+			"closed",
+		];
+		const reasons: ReadonlyArray<PullRequestUnavailableReason> = [
+			"ghMissing",
+			"ghLoggedOut",
+			"ghFailed",
+		];
+		const summary: PullRequestSummary = {
+			number: 42,
+			state: "merged",
+			headRefOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			updatedAt: "2026-12-10T10:00:00Z",
+			url: "https://github.com/g-bastianelli/canopy/pull/42",
+		};
+		const badge: BranchPullRequestBadge = {
+			...summary,
+			evaluatedTip: summary.headRefOid,
+			canOfferCleanup: true,
+		};
+		const ready: PullRequestLookupResult = {
+			status: "ready",
+			remoteName: "origin",
+			owner: "g-bastianelli",
+			repo: "canopy",
+			byBranch: { "feat/pr": summary },
+			badgesByRef: { "refs/heads/feat/pr": badge },
+		};
+		const unavailable: PullRequestLookupResult = {
+			status: "unavailable",
+			reason: "ghLoggedOut",
+			message: "GitHub CLI (gh) is not logged in to github.com.",
+			fixCommand: "gh auth login",
+			details: null,
+		};
+
+		expect(states).toHaveLength(4);
+		expect(reasons).toHaveLength(3);
+		expect(formatPullRequestLookupResult({ status: "noGitHubRemote" })).toBe(
+			"noRemote",
+		);
+		expect(formatPullRequestLookupResult(unavailable)).toBe(
+			"unavailable:ghLoggedOut:gh auth login",
+		);
+		expect(formatPullRequestLookupResult(ready)).toBe(
+			"ready:origin:g-bastianelli/canopy:1",
 		);
 	});
 });

@@ -225,6 +225,29 @@ describe("SyncStateProvider Story", () => {
 					branch: "main",
 					upstream: "origin/main",
 				});
+
+				// Closing repo-1 removes it from byRepository so downstream state evicts it.
+				story.expectNone().subscription(
+					"sync",
+					SyncStateMessage.ReceivedSyncEvent({
+						event: SyncEvent.RepositoryClosed({ repositoryId: "repo-1" }),
+					}),
+				);
+				expect("repo-1" in story.model.byRepository).toBe(false);
+				expect("repo-2" in story.model.byRepository).toBe(true);
+
+				// Late events captured before close must not recreate repo-1.
+				story.expectNone().subscription(
+					"sync",
+					SyncStateMessage.ReceivedSyncEvent({
+						event: SyncEvent.SyncTriggered({
+							repositoryId: "repo-1",
+							trigger: "tabOpen",
+							revision: 1,
+						}),
+					}),
+				);
+				expect("repo-1" in story.model.byRepository).toBe(false);
 			}),
 	);
 

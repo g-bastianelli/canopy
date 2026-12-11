@@ -11,6 +11,10 @@ import type {
 	TabsSnapshot,
 } from "../ipc/bindings";
 import {
+	EMPTY_PULL_REQUEST_STATE,
+	PullRequestStateKey,
+} from "../pull-requests";
+import {
 	EMPTY_SYNC_STATE,
 	FetchAllRemotes,
 	PullCurrentBranch,
@@ -100,6 +104,7 @@ describe("RepositoryShell Story", () => {
 				storyMissing
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -115,6 +120,7 @@ describe("RepositoryShell Story", () => {
 				storyReady
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -144,6 +150,7 @@ describe("RepositoryShell Story", () => {
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -229,6 +236,7 @@ describe("RepositoryShell Story", () => {
 						runningByRepository: { "repo-1": "fetch" },
 					})
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -330,6 +338,7 @@ describe("RepositoryShell Story", () => {
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -442,6 +451,7 @@ describe("RepositoryShell Story", () => {
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -571,6 +581,7 @@ describe("RepositoryShell Story", () => {
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -668,6 +679,7 @@ describe("RepositoryShell Story", () => {
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -859,6 +871,7 @@ describe("RepositoryShell Scene", () => {
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -893,6 +906,7 @@ describe("RepositoryShell Scene", () => {
 						runningByRepository: { "repo-1": "fetch" },
 					})
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1051,6 +1065,7 @@ describe("RepositoryShell Scene", () => {
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1104,6 +1119,7 @@ describe("RepositoryShell Scene", () => {
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1201,6 +1217,7 @@ describe("RepositoryShell Scene", () => {
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1298,6 +1315,7 @@ describe("RepositoryShell Scene", () => {
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1365,6 +1383,7 @@ describe("RepositoryShell Scene", () => {
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1476,6 +1495,7 @@ describe("RepositoryShell Scene", () => {
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1545,6 +1565,7 @@ describe("RepositoryShell Scene", () => {
 				story
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1619,6 +1640,7 @@ describe("RepositoryShell Scene", () => {
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1677,6 +1699,7 @@ describe("RepositoryShell Scene", () => {
 						runningByRepository: { "repo-1": "fetch" },
 					})
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1733,6 +1756,7 @@ describe("RepositoryShell Scene", () => {
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1811,6 +1835,7 @@ describe("RepositoryShell Scene", () => {
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1880,6 +1905,7 @@ describe("RepositoryShell Scene", () => {
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1943,6 +1969,7 @@ describe("RepositoryShell Scene", () => {
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -1989,6 +2016,7 @@ describe("RepositoryShell Scene", () => {
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -2085,6 +2113,7 @@ describe("RepositoryShell Scene", () => {
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -2117,6 +2146,7 @@ describe("RepositoryShell Scene", () => {
 							},
 						},
 					})
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expect(fetchBtn)
 					.toBeDisabled(false)
 					.click(fetchBtn)
@@ -2155,6 +2185,7 @@ describe("RepositoryShell Scene", () => {
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -2216,6 +2247,7 @@ describe("RepositoryShell Scene", () => {
 							},
 						},
 					})
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -2257,6 +2289,7 @@ describe("RepositoryShell Scene", () => {
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -2524,6 +2557,7 @@ describe("RepositoryShell Scene", () => {
 							},
 						},
 					})
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
 					.expectExact(LoadEnvironment.make({}))
 					.resolve(
 						LoadEnvironment,
@@ -2551,6 +2585,96 @@ describe("RepositoryShell Scene", () => {
 					.click(HtmlLocator.role("button", { name: "Dismiss" }))
 					.expectNone()
 					.expect(HtmlLocator.role("alert"))
+					.toBeAbsent();
+			}),
+	);
+
+	it.effect(
+		"shows non-blocking pull-request unavailable notice with fix command per tab, dismisses it, and re-surfaces on newer revision (AC-049)",
+		() =>
+			Effect.gen(function* () {
+				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, {
+						byRepository: {
+							"repo-1": {
+								result: {
+									status: "unavailable",
+									reason: "ghLoggedOut",
+									message: "GitHub CLI (gh) is not logged in to github.com.",
+									fixCommand: "gh auth login",
+									details: "not logged in",
+								},
+								requestedRevision: 1,
+								appliedRevision: 1,
+							},
+							"repo-2": {
+								result: { status: "noGitHubRemote" },
+								requestedRevision: 1,
+								appliedRevision: 1,
+							},
+						},
+					})
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: twoTabsSnapshot,
+						}),
+					)
+					.expect(Locator.attr("data-pr-unavailable-reason", "ghLoggedOut"))
+					.toHaveText(/gh auth login/u)
+					.click(HtmlLocator.role("button", { name: "Dismiss" }))
+					.expectNone()
+					.expect(Locator.attr("data-pr-unavailable-reason", "ghLoggedOut"))
+					.toBeAbsent()
+					// Newer lookup revision still failing re-surfaces the notice.
+					.shared(PullRequestStateKey, {
+						byRepository: {
+							"repo-1": {
+								result: {
+									status: "unavailable",
+									reason: "ghFailed",
+									message: "GitHub pull request lookup failed.",
+									fixCommand: "gh auth status",
+									details: "HTTP 502",
+								},
+								requestedRevision: 2,
+								appliedRevision: 2,
+							},
+							"repo-2": {
+								result: { status: "noGitHubRemote" },
+								requestedRevision: 1,
+								appliedRevision: 1,
+							},
+						},
+					})
+					.expect(Locator.attr("data-pr-unavailable-reason", "ghFailed"))
+					.toHaveText(/gh auth status/u)
+					// Switching to tab 2 (noGitHubRemote) hides the notice for that tab.
+					.click(HtmlLocator.role("tab", { name: "notom-platform" }))
+					.expectExact(SetActiveTab.make({ tabId: "tab-2", revision: 2 }))
+					.resolve(
+						SetActiveTab,
+						RepositoryShellMessage.SucceededSetActiveTab({
+							snapshot: {
+								...twoTabsSnapshot,
+								activeTabId: "tab-2",
+								revision: 3,
+							},
+							revision: 2,
+						}),
+					)
+					.expect(Locator.attr("data-pr-unavailable-reason", "ghFailed"))
 					.toBeAbsent();
 			}),
 	);

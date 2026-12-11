@@ -86,6 +86,7 @@ export function renderBranchPillWithMenu(
 		readonly labelName: string;
 		readonly isLossyName: boolean;
 		readonly hasRemote: boolean;
+		readonly isMergedPr?: boolean;
 		readonly title: string;
 	},
 	commitContext: {
@@ -96,12 +97,17 @@ export function renderBranchPillWithMenu(
 ): View.Content<GraphViewMessage> {
 	const rawBase = h.span
 		.key(options.key)
-		.class("ref-pill", options.pillClass)
+		.class(
+			"ref-pill",
+			options.pillClass,
+			...(options.isMergedPr === true ? ["ref-pill-merged"] : []),
+		)
 		.attrs({
 			title: options.title,
 			"data-ref-kind": options.refKind,
 			"data-branch-name": options.labelName,
 			...(options.hasRemote ? { "data-has-remote": "true" } : {}),
+			...(options.isMergedPr === true ? { "data-pr-merged": "true" } : {}),
 			...(commitContext !== null
 				? { tabindex: "0", "aria-haspopup": "menu" as const }
 				: {}),

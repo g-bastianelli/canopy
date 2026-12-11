@@ -1,5 +1,6 @@
 mod commands;
 mod git;
+mod github;
 pub mod ipc_bindings;
 mod menu;
 mod paradev;
@@ -67,6 +68,7 @@ pub fn run() {
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(updater::UpdaterStore::default())
         .manage(backend)
         .menu(menu::build)
@@ -133,6 +135,7 @@ pub fn run() {
             commands::sync::get_pull_targets,
             commands::sync::get_auto_fetch_statuses,
             commands::sync::get_latest_sync_triggers,
+            commands::pull_requests::get_pull_requests,
         ]);
 
     let builder = if updater::is_plugin_configured(context.config().plugins.0.get("updater")) {

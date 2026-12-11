@@ -1,9 +1,10 @@
 use std::path::PathBuf;
 
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 use crate::commands::BackendState;
 use crate::git::error::CommandError;
+use crate::repositories::events::{REPOSITORY_CLOSED_EVENT, RepositoryClosedEvent};
 use crate::repositories::registry::{RepositoryId, RepositorySession};
 
 /// Opens a git working copy by filesystem path and returns its session id.
@@ -27,9 +28,15 @@ pub(crate) async fn open_repository(
 )]
 pub(crate) fn close_repository(
     repository_id: RepositoryId,
+    app_handle: AppHandle,
     state: State<'_, BackendState>,
 ) -> Result<(), CommandError> {
-    state.repositories().close(&repository_id)
+    state.repositories().close(&repository_id)?;
+    let _ = app_handle.emit(
+        REPOSITORY_CLOSED_EVENT,
+        &RepositoryClosedEvent { repository_id },
+    );
+    Ok(())
 }
 
 /// Lists all currently open repository sessions in registration order.

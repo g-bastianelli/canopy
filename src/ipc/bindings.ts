@@ -3,6 +3,7 @@
 
 export const REPOSITORY_EVENTS = {
 	repositoryChanged: "canopy://repository-changed",
+	repositoryClosed: "canopy://repository-closed",
 	operationStarted: "canopy://operation-started",
 	operationFinished: "canopy://operation-finished",
 	autoFetchStatus: "canopy://auto-fetch-status",
@@ -165,4 +166,16 @@ export type AutoFetchStatusEvent = { repositoryId: RepositoryId, status: AutoFet
 export type SyncTrigger = "tabOpen" | "manualFetch" | "autoFetch";
 
 export type SyncTriggeredEvent = { repositoryId: RepositoryId, trigger: SyncTrigger, revision: number, };
+
+export type RepositoryClosedEvent = { repositoryId: RepositoryId, };
+
+export type PullRequestState = "open" | "draft" | "merged" | "closed";
+
+export type PullRequestSummary = { number: number, state: PullRequestState, headRefOid: string, updatedAt: string, url: string, };
+
+export type BranchPullRequestBadge = { number: number, state: PullRequestState, headRefOid: string, updatedAt: string, url: string, evaluatedTip: string, canOfferCleanup: boolean, };
+
+export type PullRequestUnavailableReason = "ghMissing" | "ghLoggedOut" | "ghFailed";
+
+export type PullRequestLookupResult = { "status": "noGitHubRemote" } | { "status": "unavailable", reason: PullRequestUnavailableReason, message: string, fixCommand: string, details: string | null, } | { "status": "ready", remoteName: string, owner: string, repo: string, byBranch: { [key in string]: PullRequestSummary }, badgesByRef: { [key in string]: BranchPullRequestBadge }, };
 

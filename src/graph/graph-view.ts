@@ -1,8 +1,13 @@
 import { Layer, Schema } from "effect";
-import { Component } from "effect/ui";
+import { Command, Component } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { focusBranchContextMenuItemCommand } from "../branches";
 import { OperationStateKey } from "../components";
+import {
+	OpenPullRequestUrl,
+	PullRequestsIpc,
+	PullRequestStateKey,
+} from "../pull-requests";
 import * as branchActions from "./graph-branch-actions";
 import {
 	CreateBranch,
@@ -80,6 +85,7 @@ export const GraphViewNoDeps = Html.component({
 			owner: OperationStateKey,
 			onChange: () => GraphViewMessage.ChangedOperationState(),
 		},
+		pullRequests: PullRequestStateKey,
 	},
 }).make({
 	init: ($) => {
@@ -266,6 +272,20 @@ export const GraphViewNoDeps = Html.component({
 				worktreeActivatedEvent($.props.repositoryId, worktree),
 			),
 		DismissedBranchError: ($) => $.evolve({ branchError: null }),
+		ClickedPullRequestBadge: ($, { url }) =>
+			$.evolve({ pullRequestError: null }).run(
+				OpenPullRequestUrl.make({ url }).pipe(
+					Command.match({
+						onSuccess: () => GraphViewMessage.SucceededOpenPullRequest(),
+						onFailure: (error) =>
+							GraphViewMessage.FailedOpenPullRequest({ error }),
+					}),
+				),
+			),
+		SucceededOpenPullRequest: ($) => $.model,
+		FailedOpenPullRequest: ($, { error }) =>
+			$.evolve({ pullRequestError: error }),
+		DismissedPullRequestError: ($) => $.evolve({ pullRequestError: null }),
 		WorkingCopyDialogOpenChanged: ($, { open }) =>
 			$.evolve({ workingCopyDialogOpen: open }),
 		...checkoutUpdateHandlers,
@@ -300,6 +320,7 @@ export const GraphViewNoDeps = Html.component({
 			h.props.repositoryId,
 			model,
 			h.reads.operations,
+			h.reads.pullRequests,
 			createViewportHeightMount(h.props.repositoryId, model),
 		),
 });
@@ -311,6 +332,9 @@ export const GraphView = GraphViewNoDeps.pipe(
 			graphBranchCommandLayers,
 			graphCheckoutCommandLayers,
 			graphStashCommandLayers,
+			OpenPullRequestUrl.layer.pipe(
+				Layer.provideMerge(PullRequestsIpc.layerTauri),
+			),
 		),
 	),
 );
