@@ -17,7 +17,27 @@ export const branchContextMenuCreateItemRef = Html.ref(
 	"button",
 );
 
-export type BranchContextMenuFocusTarget = "checkout" | "delete" | "create";
+export function branchContextMenuDeleteRemoteItemRef(index: number) {
+	return Html.ref(`BranchContextMenuDeleteRemoteItem:${index}`, "button");
+}
+
+export const BranchContextMenuFocusTarget = UiSchema.TaggedEnum({
+	Checkout: {},
+	Create: {},
+	DeleteLocal: {},
+	DeleteRemote: { index: Schema.Finite },
+});
+export type BranchContextMenuFocusTarget =
+	typeof BranchContextMenuFocusTarget.Type;
+
+export const RemoteBranchMenuEntry = Schema.Struct({
+	remote: Schema.String,
+	branch: Schema.String,
+	displayName: Schema.String,
+	isDefault: Schema.Boolean,
+	isLossyName: Schema.Boolean,
+});
+export type RemoteBranchMenuEntry = typeof RemoteBranchMenuEntry.Type;
 
 export const BranchContextMenuTarget = UiSchema.TaggedEnum({
 	Commit: {
@@ -28,6 +48,7 @@ export const BranchContextMenuTarget = UiSchema.TaggedEnum({
 		branchName: Schema.String,
 		isCurrentHead: Schema.Boolean,
 		isLossyName: Schema.Boolean,
+		remoteBranches: Schema.Array(RemoteBranchMenuEntry),
 		commitHash: Schema.String,
 		commitSubject: Schema.String,
 	},
@@ -36,6 +57,7 @@ export const BranchContextMenuTarget = UiSchema.TaggedEnum({
 		branch: Schema.String,
 		displayName: Schema.String,
 		hasLocalBranch: Schema.Boolean,
+		isDefault: Schema.Boolean,
 		isLossyName: Schema.Boolean,
 		commitHash: Schema.String,
 		commitSubject: Schema.String,
@@ -68,6 +90,11 @@ export interface BranchContextMenuHandlers<Msg> {
 		branchName: string,
 		isLossyName: boolean,
 	) => Msg;
+	readonly onDeleteRemoteBranch: (
+		remote: string,
+		branch: string,
+		isLossyName: boolean,
+	) => Msg;
 }
 
 export function focusBranchContextMenuCommand(
@@ -98,31 +125,14 @@ export function focusBranchContextMenuCommand(
 	return HtmlCommand.Focus.make({ ref }).pipe(Command.asNoop);
 }
 
-function assertNeverFocusTarget(value: never): never {
-	throw new Error(`Unexpected focus target: ${JSON.stringify(value)}`);
-}
-
 export function focusBranchContextMenuItemCommand(
 	target: BranchContextMenuFocusTarget,
 ) {
-	switch (target) {
-		case "checkout": {
-			return HtmlCommand.Focus.make({
-				ref: branchContextMenuCheckoutItemRef,
-			}).pipe(Command.asNoop);
-		}
-		case "delete": {
-			return HtmlCommand.Focus.make({
-				ref: branchContextMenuDeleteItemRef,
-			}).pipe(Command.asNoop);
-		}
-		case "create": {
-			return HtmlCommand.Focus.make({
-				ref: branchContextMenuCreateItemRef,
-			}).pipe(Command.asNoop);
-		}
-		default: {
-			return assertNeverFocusTarget(target);
-		}
-	}
+	const ref = BranchContextMenuFocusTarget.match(target, {
+		Checkout: () => branchContextMenuCheckoutItemRef,
+		Create: () => branchContextMenuCreateItemRef,
+		DeleteLocal: () => branchContextMenuDeleteItemRef,
+		DeleteRemote: ({ index }) => branchContextMenuDeleteRemoteItemRef(index),
+	});
+	return HtmlCommand.Focus.make({ ref }).pipe(Command.asNoop);
 }

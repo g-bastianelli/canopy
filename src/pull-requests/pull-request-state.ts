@@ -76,6 +76,34 @@ export function readPullRequestForBranch(
 	return result.byBranch[branchName] ?? null;
 }
 
+/**
+ * Returns the last D1-selected pull request for `remote`/`branch` when the
+ * lookup succeeded for `remote` and the PR is currently `open` or `draft`
+ * (AC-104). Returns `null` for merged/closed PRs, other remotes, or
+ * unavailable lookups.
+ */
+export function readOpenOrDraftPullRequestForRemoteBranch(
+	state: PullRequestStateValue,
+	repositoryId: RepositoryId,
+	remote: string,
+	branch: string,
+): PullRequestSummary | null {
+	const result = readRepositoryPullRequestState(state, repositoryId).result;
+	if (
+		result === null ||
+		result.status !== "ready" ||
+		result.remoteName !== remote ||
+		!Object.hasOwn(result.byBranch, branch)
+	) {
+		return null;
+	}
+	const pr = result.byBranch[branch];
+	if (pr === undefined || (pr.state !== "open" && pr.state !== "draft")) {
+		return null;
+	}
+	return pr;
+}
+
 export interface BranchLabelRefInput {
 	readonly kind: "headBranch" | "localBranch" | "remoteBranch";
 	readonly name: string;

@@ -5,7 +5,9 @@ import type {
 	CheckoutTarget,
 	CreateBranchResult,
 	DeleteLocalBranchResult,
+	DeleteRemoteBranchResult,
 	LocalBranchDeletePlan,
+	RemoteBranchDeletePlan,
 	StashAndSwitchResult,
 } from "../ipc/bindings";
 import { isCommandError, isRecord } from "../ipc/command-error";
@@ -101,6 +103,47 @@ function isDeleteLocalBranchResult(
 	);
 }
 
+function isRemoteBranchDeletePlan(
+	value: unknown,
+): value is RemoteBranchDeletePlan {
+	if (
+		!isRecord(value) ||
+		typeof value["remote"] !== "string" ||
+		typeof value["branch"] !== "string"
+	) {
+		return false;
+	}
+	if (value["kind"] === "confirm") {
+		return (
+			typeof value["tipHash"] === "string" &&
+			typeof value["unreachableCommitCount"] === "number" &&
+			Number.isFinite(value["unreachableCommitCount"])
+		);
+	}
+	return value["kind"] === "refusedDefaultBranch";
+}
+
+function isDeleteRemoteBranchResult(
+	value: unknown,
+): value is DeleteRemoteBranchResult {
+	if (
+		!isRecord(value) ||
+		typeof value["remote"] !== "string" ||
+		typeof value["branch"] !== "string"
+	) {
+		return false;
+	}
+	if (value["kind"] === "deleted" || value["kind"] === "refusedDefaultBranch") {
+		return true;
+	}
+	return (
+		value["kind"] === "confirmationChanged" &&
+		typeof value["tipHash"] === "string" &&
+		typeof value["unreachableCommitCount"] === "number" &&
+		Number.isFinite(value["unreachableCommitCount"])
+	);
+}
+
 function isCheckoutTarget(value: unknown): value is CheckoutTarget {
 	if (!isRecord(value)) {
 		return false;
@@ -151,6 +194,10 @@ export const LocalBranchDeletePlanSchema =
 	Schema.declare<LocalBranchDeletePlan>(isLocalBranchDeletePlan);
 export const DeleteLocalBranchResultSchema =
 	Schema.declare<DeleteLocalBranchResult>(isDeleteLocalBranchResult);
+export const RemoteBranchDeletePlanSchema =
+	Schema.declare<RemoteBranchDeletePlan>(isRemoteBranchDeletePlan);
+export const DeleteRemoteBranchResultSchema =
+	Schema.declare<DeleteRemoteBranchResult>(isDeleteRemoteBranchResult);
 export const CheckoutTargetSchema =
 	Schema.declare<CheckoutTarget>(isCheckoutTarget);
 export const CheckoutBranchResultSchema = Schema.declare<CheckoutBranchResult>(

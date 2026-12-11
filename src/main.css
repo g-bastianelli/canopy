@@ -2705,6 +2705,13 @@ body {
 	background: var(--color-border-subtle);
 }
 
+.context-menu-note {
+	padding: 5px var(--space-2);
+	color: var(--color-text-muted);
+	font-size: var(--font-size-xs);
+	line-height: var(--line-height-ui);
+}
+
 .branch-dialog {
 	box-sizing: border-box;
 	width: calc(100vw - 32px);

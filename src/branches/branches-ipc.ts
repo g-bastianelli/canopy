@@ -7,7 +7,9 @@ import type {
 	CommandError,
 	CreateBranchResult,
 	DeleteLocalBranchResult,
+	DeleteRemoteBranchResult,
 	LocalBranchDeletePlan,
+	RemoteBranchDeletePlan,
 	RepositoryId,
 	StashAndSwitchResult,
 } from "../ipc/bindings";
@@ -17,7 +19,9 @@ import {
 	CheckoutBranchResultSchema,
 	CreateBranchResultSchema,
 	DeleteLocalBranchResultSchema,
+	DeleteRemoteBranchResultSchema,
 	LocalBranchDeletePlanSchema,
+	RemoteBranchDeletePlanSchema,
 	StashAndSwitchResultSchema,
 } from "./branches-ipc-schemas";
 
@@ -48,6 +52,18 @@ export interface BranchesService {
 		expectedTipHash: string,
 		expectedUnreachableCommitCount: number,
 	) => Effect.Effect<DeleteLocalBranchResult, CommandError>;
+	readonly inspectRemoteBranchDelete: (
+		repositoryId: RepositoryId,
+		remote: string,
+		branch: string,
+	) => Effect.Effect<RemoteBranchDeletePlan, CommandError>;
+	readonly deleteRemoteBranch: (
+		repositoryId: RepositoryId,
+		remote: string,
+		branch: string,
+		expectedTipHash: string,
+		expectedUnreachableCommitCount: number,
+	) => Effect.Effect<DeleteRemoteBranchResult, CommandError>;
 	readonly checkoutBranch: (
 		repositoryId: RepositoryId,
 		target: CheckoutTarget,
@@ -139,6 +155,32 @@ export function makeBranchesService(
 				{
 					repositoryId,
 					branchName,
+					expectedTipHash,
+					expectedUnreachableCommitCount,
+				},
+			),
+		inspectRemoteBranchDelete: (repositoryId, remote, branch) =>
+			invokeAndDecode(
+				"inspect_remote_branch_delete",
+				RemoteBranchDeletePlanSchema,
+				`Could not inspect remote branch \`${remote}/${branch}\` before deletion.`,
+				{ repositoryId, remote, branch },
+			),
+		deleteRemoteBranch: (
+			repositoryId,
+			remote,
+			branch,
+			expectedTipHash,
+			expectedUnreachableCommitCount,
+		) =>
+			invokeAndDecode(
+				"delete_remote_branch",
+				DeleteRemoteBranchResultSchema,
+				`Could not delete remote branch \`${remote}/${branch}\`.`,
+				{
+					repositoryId,
+					remote,
+					branch,
 					expectedTipHash,
 					expectedUnreachableCommitCount,
 				},

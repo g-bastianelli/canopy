@@ -1,7 +1,11 @@
 import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { CheckoutTargetSchema, LocalBranchDeletePlanSchema } from "../branches";
+import {
+	CheckoutTargetSchema,
+	LocalBranchDeletePlanSchema,
+	RemoteBranchDeletePlanSchema,
+} from "../branches";
 import { CommandErrorSchema } from "../ipc/command-error";
 
 export const branchContextMenuPillOpenerRef = Html.ref(
@@ -23,6 +27,12 @@ export const BranchDialogState = UiSchema.TaggedEnum({
 	DeleteBranch: {
 		branchName: Schema.String,
 		initialPlan: Schema.NullOr(LocalBranchDeletePlanSchema),
+		confirmationChanged: Schema.Boolean,
+	},
+	DeleteRemoteBranch: {
+		remote: Schema.String,
+		branch: Schema.String,
+		initialPlan: Schema.NullOr(RemoteBranchDeletePlanSchema),
 		confirmationChanged: Schema.Boolean,
 	},
 	CheckoutBlocked: {
@@ -84,12 +94,6 @@ export function matchesRemoteBranchOpener(
 			target.branch === branch,
 	});
 }
-
-export const BranchContextMenuFocusTargetSchema = Schema.Literals([
-	"checkout",
-	"delete",
-	"create",
-]);
 
 export const BranchErrorSchema = Schema.Struct({
 	action: Schema.String,

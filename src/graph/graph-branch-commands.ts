@@ -82,7 +82,51 @@ export class DeleteLocalBranch extends Command.Service<DeleteLocalBranch>()(
 	);
 }
 
+export class DeleteRemoteBranch extends Command.Service<DeleteRemoteBranch>()(
+	"graph/DeleteRemoteBranch",
+	{
+		args: {
+			repositoryId: Schema.String,
+			remote: Schema.String,
+			branch: Schema.String,
+			expectedTipHash: Schema.String,
+			expectedUnreachableCommitCount: Schema.Finite,
+		},
+		success: GraphViewMessage,
+	},
+) {
+	static readonly layer = this.toLayer(
+		Effect.gen(function* () {
+			const ipc = yield* BranchesIpc;
+			return (args: {
+				readonly repositoryId: string;
+				readonly remote: string;
+				readonly branch: string;
+				readonly expectedTipHash: string;
+				readonly expectedUnreachableCommitCount: number;
+			}) =>
+				ipc
+					.deleteRemoteBranch(
+						args.repositoryId,
+						args.remote,
+						args.branch,
+						args.expectedTipHash,
+						args.expectedUnreachableCommitCount,
+					)
+					.pipe(
+						Effect.match({
+							onSuccess: (result) =>
+								GraphViewMessage.SucceededDeleteRemoteBranch({ result }),
+							onFailure: (error) =>
+								GraphViewMessage.FailedDeleteRemoteBranch({ error }),
+						}),
+					);
+		}),
+	);
+}
+
 export const graphBranchCommandLayers = Layer.mergeAll(
 	CreateBranch.layer,
 	DeleteLocalBranch.layer,
+	DeleteRemoteBranch.layer,
 ).pipe(Layer.provideMerge(BranchesIpc.layerTauri));

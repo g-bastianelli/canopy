@@ -12,8 +12,10 @@ import * as branchActions from "./graph-branch-actions";
 import {
 	CreateBranch,
 	DeleteLocalBranch,
+	DeleteRemoteBranch,
 	graphBranchCommandLayers,
 } from "./graph-branch-commands";
+import { branchUpdateHandlers } from "./graph-branch-update";
 import {
 	CheckoutBranch,
 	graphCheckoutCommandLayers,
@@ -64,6 +66,7 @@ export {
 	CheckoutBranch,
 	CreateBranch,
 	DeleteLocalBranch,
+	DeleteRemoteBranch,
 	GraphViewEvents,
 	LoadGraphSnapshot,
 	LoadNextHistoryPage,
@@ -213,65 +216,7 @@ export const GraphViewNoDeps = Html.component({
 		},
 		NavigatedContextMenu: ($, { target }) =>
 			$.set($.model).run(focusBranchContextMenuItemCommand(target)),
-		RequestedCreateBranch: ($, args) =>
-			$.evolve(
-				branchActions.requestCreateBranchPatch(
-					$.model,
-					$.reads.operations,
-					$.props.repositoryId,
-					args,
-				),
-			),
-		RequestedDeleteBranch: ($, args) =>
-			$.evolve(
-				branchActions.requestDeleteBranchPatch(
-					$.model,
-					$.reads.operations,
-					$.props.repositoryId,
-					args,
-				),
-			),
-		ClosedBranchDialog: ($) => $.evolve({ branchDialog: null }),
-		ConfirmedCreateBranch: ($, args) => {
-			const cmd = branchActions.planConfirmedCreateBranch(
-				$.props.repositoryId,
-				$.reads.operations,
-				$.model.branchDialog,
-				args,
-			);
-			return cmd === null
-				? $.model
-				: $.evolve({ branchDialog: null, branchError: null }).run(cmd);
-		},
-		SucceededCreateBranch: ($, args) =>
-			applyGraphPlan($, branchActions.applyCreateBranchResult($.model, args)),
-		FailedCreateBranch: ($, { error }) =>
-			applyGraphPlan(
-				$,
-				branchActions.reloadOnFailedCreateBranch($.model, error),
-			),
-		ConfirmedDeleteBranch: ($, args) => {
-			const cmd = branchActions.planConfirmedDeleteBranch(
-				$.props.repositoryId,
-				$.reads.operations,
-				args,
-			);
-			return cmd === null
-				? $.model
-				: $.evolve({ branchDialog: null, branchError: null }).run(cmd);
-		},
-		SucceededDeleteBranch: ($, { result }) =>
-			applyGraphPlan(
-				$,
-				branchActions.applyDeleteLocalBranchResult($.model, result),
-			),
-		FailedDeleteBranch: ($, { error }) =>
-			$.evolve({ branchError: { action: "Delete branch", error, note: null } }),
-		RequestedOpenWorktreeFromDialog: ($, { worktree }) =>
-			$.evolve({ branchDialog: null }).emit(
-				worktreeActivatedEvent($.props.repositoryId, worktree),
-			),
-		DismissedBranchError: ($) => $.evolve({ branchError: null }),
+		...branchUpdateHandlers,
 		ClickedPullRequestBadge: ($, { url }) =>
 			$.evolve({ pullRequestError: null }).run(
 				OpenPullRequestUrl.make({ url }).pipe(

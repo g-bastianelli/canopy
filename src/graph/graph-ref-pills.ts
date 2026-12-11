@@ -1,7 +1,8 @@
 import { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
+import type { RemoteBranchMenuEntry } from "../branches";
 import type { OperationGate } from "../components";
-import type { PullRequestLookupResult } from "../ipc/bindings";
+import type { PullRequestLookupResult, RemoteBranchRef } from "../ipc/bindings";
 import {
 	renderWorktreePill,
 	toWorktreeActivation,
@@ -31,6 +32,18 @@ function assertNeverLabel(value: never): never {
 	throw new Error(`Unexpected graph ref label: ${JSON.stringify(value)}`);
 }
 
+function toRemoteBranchMenuEntries(
+	remoteBranches: ReadonlyArray<RemoteBranchRef>,
+): ReadonlyArray<RemoteBranchMenuEntry> {
+	return remoteBranches.map((rb) => ({
+		remote: rb.remote,
+		branch: rb.branch,
+		displayName: rb.name,
+		isDefault: rb.isDefault,
+		isLossyName: rb.isLossyName,
+	}));
+}
+
 function renderRefPill(
 	h: Html.H<GraphViewMessage>,
 	label: GraphRefLabel,
@@ -57,6 +70,7 @@ function renderRefPill(
 					labelName: label.name,
 					isLossyName: label.isLossyName,
 					hasRemote: label.hasRemote,
+					remoteBranches: toRemoteBranchMenuEntries(label.remoteBranches),
 					isMergedPr,
 					title,
 				},
@@ -89,6 +103,7 @@ function renderRefPill(
 					labelName: label.name,
 					isLossyName: label.isLossyName,
 					hasRemote: label.hasRemote,
+					remoteBranches: toRemoteBranchMenuEntries(label.remoteBranches),
 					isMergedPr,
 					title,
 				},

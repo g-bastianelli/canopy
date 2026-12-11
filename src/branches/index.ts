@@ -1,9 +1,11 @@
 export { renderBranchContextMenu } from "./branch-context-menu";
 export {
+	BranchContextMenuFocusTarget,
 	BranchContextMenuState,
 	BranchContextMenuTarget,
 	focusBranchContextMenuCommand,
 	focusBranchContextMenuItemCommand,
+	RemoteBranchMenuEntry,
 } from "./branch-context-menu-state";
 export { BranchesIpc } from "./branches-ipc";
 export {
@@ -11,7 +13,9 @@ export {
 	CheckoutTargetSchema,
 	CreateBranchResultSchema,
 	DeleteLocalBranchResultSchema,
+	DeleteRemoteBranchResultSchema,
 	LocalBranchDeletePlanSchema,
+	RemoteBranchDeletePlanSchema,
 	StashAndSwitchResultSchema,
 } from "./branches-ipc-schemas";
 export {
@@ -27,3 +31,7 @@ export {
 	DeleteBranchDialog,
 	DeleteBranchDialogEvents,
 } from "./delete-branch-dialog";
+export {
+	DeleteRemoteBranchDialog,
+	DeleteRemoteBranchDialogEvents,
+} from "./delete-remote-branch-dialog";

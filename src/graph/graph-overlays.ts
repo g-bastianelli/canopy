@@ -4,6 +4,7 @@ import {
 	CheckoutBlockedDialog,
 	CreateBranchDialog,
 	DeleteBranchDialog,
+	DeleteRemoteBranchDialog,
 	renderBranchContextMenu,
 } from "../branches";
 import { type OperationGate, renderCommandErrorNotice } from "../components";
@@ -63,6 +64,37 @@ function renderBranchDialog(
 						}),
 					RequestedOpenWorktree: ({ worktree }) =>
 						GraphViewMessage.RequestedOpenWorktreeFromDialog({ worktree }),
+					Closed: () => GraphViewMessage.ClosedBranchDialog(),
+				},
+			}),
+		DeleteRemoteBranch: ({
+			remote,
+			branch,
+			initialPlan,
+			confirmationChanged,
+		}) =>
+			DeleteRemoteBranchDialog(h, {
+				key,
+				props: {
+					repositoryId,
+					remote,
+					branch,
+					initialPlan,
+					confirmationChanged,
+				},
+				onEmit: {
+					Confirmed: ({
+						remote: targetRemote,
+						branch: targetBranch,
+						expectedTipHash,
+						expectedUnreachableCommitCount,
+					}) =>
+						GraphViewMessage.ConfirmedDeleteRemoteBranch({
+							remote: targetRemote,
+							branch: targetBranch,
+							expectedTipHash,
+							expectedUnreachableCommitCount,
+						}),
 					Closed: () => GraphViewMessage.ClosedBranchDialog(),
 				},
 			}),
@@ -184,6 +216,12 @@ export function renderGraphOverlays(
 					onDeleteLocalBranch: (branchName, isLossyName) =>
 						GraphViewMessage.RequestedDeleteBranch({
 							branchName,
+							isLossyName,
+						}),
+					onDeleteRemoteBranch: (remote, branch, isLossyName) =>
+						GraphViewMessage.RequestedDeleteRemoteBranch({
+							remote,
+							branch,
 							isLossyName,
 						}),
 				})

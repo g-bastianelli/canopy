@@ -7,7 +7,9 @@ import type {
 	CommandError,
 	CreateBranchResult,
 	DeleteLocalBranchResult,
+	DeleteRemoteBranchResult,
 	LocalBranchDeletePlan,
+	RemoteBranchDeletePlan,
 	StashAndSwitchResult,
 } from "../ipc/bindings";
 import { makeBranchesService } from "./branches-ipc";
@@ -280,6 +282,129 @@ describe("BranchesIpc", () => {
 				);
 				expect(attempts).toBe(1);
 				expect(actualErr).toEqual(blockedErr);
+			}),
+	);
+
+	it.effect(
+		"invokes inspect_remote_branch_delete and delete_remote_branch, rejects malformed payloads, and propagates errors without retry (AC-093)",
+		() =>
+			Effect.gen(function* () {
+				const calls: Array<{ command: string; args: unknown }> = [];
+				const service = makeBranchesService({
+					invoke: async (command, args) => {
+						calls.push({ command, args });
+						switch (command) {
+							case "inspect_remote_branch_delete": {
+								return {
+									kind: "confirm",
+									remote: "origin",
+									branch: "feat/remote",
+									tipHash: "1111111111111111111111111111111111111111",
+									unreachableCommitCount: 2,
+								} satisfies RemoteBranchDeletePlan;
+							}
+							case "delete_remote_branch": {
+								return {
+									kind: "deleted",
+									remote: "origin",
+									branch: "feat/remote",
+								} satisfies DeleteRemoteBranchResult;
+							}
+							default: {
+								throw new Error(`Unexpected command ${command}`);
+							}
+						}
+					},
+				});
+
+				const plan = yield* service.inspectRemoteBranchDelete(
+					"repo-1",
+					"origin",
+					"feat/remote",
+				);
+				const deleted = yield* service.deleteRemoteBranch(
+					"repo-1",
+					"origin",
+					"feat/remote",
+					"1111111111111111111111111111111111111111",
+					2,
+				);
+				expect(plan).toEqual({
+					kind: "confirm",
+					remote: "origin",
+					branch: "feat/remote",
+					tipHash: "1111111111111111111111111111111111111111",
+					unreachableCommitCount: 2,
+				});
+				expect(deleted).toEqual({
+					kind: "deleted",
+					remote: "origin",
+					branch: "feat/remote",
+				});
+				expect(calls).toEqual([
+					{
+						command: "inspect_remote_branch_delete",
+						args: {
+							repositoryId: "repo-1",
+							remote: "origin",
+							branch: "feat/remote",
+						},
+					},
+					{
+						command: "delete_remote_branch",
+						args: {
+							repositoryId: "repo-1",
+							remote: "origin",
+							branch: "feat/remote",
+							expectedTipHash: "1111111111111111111111111111111111111111",
+							expectedUnreachableCommitCount: 2,
+						},
+					},
+				]);
+
+				const malformedService = makeBranchesService({
+					invoke: async () => ({
+						kind: "confirm",
+						remote: "origin",
+						branch: "feat/remote",
+						tipHash: "1111111111111111111111111111111111111111",
+						unreachableCommitCount: Number.NaN,
+					}),
+				});
+				const malformedErr = yield* Effect.flip(
+					malformedService.inspectRemoteBranchDelete(
+						"repo-1",
+						"origin",
+						"feat/remote",
+					),
+				);
+				expect(malformedErr.message).toContain("Unexpected IPC response");
+
+				const remoteError: CommandError = {
+					message: "remote: deletion refused by policy",
+					output: "remote: deletion refused by policy",
+					command: "git push --delete -- origin refs/heads/feat/remote",
+					exitCode: 1,
+					failureClass: { kind: "Other" },
+				};
+				let attempts = 0;
+				const failingService = makeBranchesService({
+					invoke: () => {
+						attempts += 1;
+						return Promise.reject(remoteError);
+					},
+				});
+				const err = yield* Effect.flip(
+					failingService.deleteRemoteBranch(
+						"repo-1",
+						"origin",
+						"feat/remote",
+						"1111111111111111111111111111111111111111",
+						2,
+					),
+				);
+				expect(attempts).toBe(1);
+				expect(err).toEqual(remoteError);
 			}),
 	);
 });
