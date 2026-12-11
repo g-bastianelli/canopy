@@ -324,6 +324,7 @@ impl TabManager {
         for tab in &snapshot.tabs {
             if let TabEntry::Open { repository, .. } = tab {
                 repositories.ensure_watching(runner, &repository.id).await;
+                repositories.ensure_auto_fetch(runner, &repository.id);
             }
         }
         Ok(snapshot)
@@ -426,6 +427,7 @@ impl TabManager {
             repositories
                 .ensure_watching(&runner_for_watch, &session_id)
                 .await;
+            repositories.ensure_auto_fetch(&runner_for_watch, &session_id);
             Ok(snapshot)
         })
         .await

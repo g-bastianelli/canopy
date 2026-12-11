@@ -1,29 +1,37 @@
 import { View } from "effect/ui";
 import { Html, HtmlKeyboard } from "effect/ui/html";
-import { renderCloseIcon, renderCommandErrorNotice } from "../components";
-import { GraphView } from "../graph";
-import type { TabEntry } from "../ipc/bindings";
-import { renderWorktreeNotice } from "../worktrees";
 import {
-	brandLockup,
-	renderMissingGitScreen,
-	warningIcon,
-} from "./missing-git-screen";
+	type OperationGate,
+	renderCloseIcon,
+	renderCommandErrorNotice,
+} from "../components";
+import type { TabEntry } from "../ipc/bindings";
+import {
+	readRepositorySyncState,
+	renderAutoFetchFailureNotice,
+	renderAutoFetchTabIndicator,
+	renderSyncFailureReport,
+	renderSyncToolbar,
+	type SyncStateValue,
+} from "../sync";
+import { renderWorktreeNotice } from "../worktrees";
+import { renderMissingGitScreen, warningIcon } from "./missing-git-screen";
 import { type OperationStateValue, readOperationGate } from "./operation-gate";
 import {
 	findActiveTab,
 	RepositoryShellMessage,
 	type RepositoryShellModel,
 } from "./repository-shell-model";
+import {
+	openRepositoryButtonRef,
+	renderShellWorkspace,
+	tabPanelId,
+} from "./repository-shell-workspace";
+
+export { openRepositoryButtonRef };
 
 export function tabButtonRef(tabId: string) {
 	return Html.ref(`Tab:${tabId}`, "button");
-}
-
-export const openRepositoryButtonRef = Html.ref("OpenRepository", "button");
-
-function tabPanelId(tabId: string): string {
-	return `tab-panel-${tabId}`;
 }
 
 function assertNever(value: never): never {
@@ -94,6 +102,8 @@ function renderTabItem(
 	activeTabId: string | null,
 	closingTabIds: ReadonlyArray<string>,
 	operations: OperationStateValue,
+	sync: SyncStateValue,
+	expandedAutoFetchErrorRepositoryId: string | null,
 ) {
 	const name = tabDisplayName(tab);
 	const isActive = tab.id === activeTabId;
@@ -103,6 +113,15 @@ function renderTabItem(
 		tab.status === "open"
 			? readOperationGate(operations, tab.repository.id)
 			: { busy: false, operation: null };
+	const syncInfo =
+		tab.status === "open"
+			? {
+					repository: tab.repository,
+					state: readRepositorySyncState(sync, tab.repository.id),
+				}
+			: null;
+	const autoFetchFailed =
+		syncInfo !== null && syncInfo.state.autoFetch.state === "failed";
 
 	return h.div
 		.key(tab.id)
@@ -141,9 +160,32 @@ function renderTabItem(
 										title: formatRunningOperation(gate.operation),
 									})
 									.children("")
-							: View.text(""),
+							: syncInfo !== null &&
+								  syncInfo.state.autoFetch.state === "running"
+								? renderAutoFetchTabIndicator(h, {
+										repositoryName: syncInfo.repository.name,
+										autoFetch: syncInfo.state.autoFetch,
+										expanded: false,
+										onToggleError: RepositoryShellMessage.ToggledAutoFetchError(
+											{
+												repositoryId: syncInfo.repository.id,
+											},
+										),
+									})
+								: View.text(""),
 					h.span.class("tab-label").children(name),
 				),
+			syncInfo !== null && autoFetchFailed
+				? renderAutoFetchTabIndicator(h, {
+						repositoryName: syncInfo.repository.name,
+						autoFetch: syncInfo.state.autoFetch,
+						expanded:
+							expandedAutoFetchErrorRepositoryId === syncInfo.repository.id,
+						onToggleError: RepositoryShellMessage.ToggledAutoFetchError({
+							repositoryId: syncInfo.repository.id,
+						}),
+					})
+				: View.text(""),
 			h.button
 				.attr("type", "button")
 				.class("tab-close")
@@ -166,6 +208,9 @@ function renderTabBar(
 	h: Html.H<RepositoryShellMessage>,
 	model: RepositoryShellModel,
 	operations: OperationStateValue,
+	sync: SyncStateValue,
+	activeTab: TabEntry | null,
+	activeGate: OperationGate,
 ) {
 	return h.header.class("tab-bar").children(
 		h.div
@@ -179,6 +224,8 @@ function renderTabBar(
 						model.activeTabId,
 						model.closingTabIds,
 						operations,
+						sync,
+						model.expandedAutoFetchErrorRepositoryId,
 					),
 				),
 			),
@@ -194,128 +241,43 @@ function renderTabBar(
 			.on("click", RepositoryShellMessage.RequestedOpenRepository())
 			.on("focus", RepositoryShellMessage.FocusedOpenRepository())
 			.children(plusIcon(h)),
+		activeTab !== null && activeTab.status === "open"
+			? renderSyncToolbar(h, {
+					gate: activeGate,
+					onFetch: RepositoryShellMessage.ClickedFetch({
+						repositoryId: activeTab.repository.id,
+					}),
+				})
+			: View.text(""),
 	);
 }
 
-function renderWorkspace(
-	h: Html.H<RepositoryShellMessage>,
-	model: RepositoryShellModel,
-	activeTab: TabEntry | null,
+function findExpandedAutoFetchError(
+	tabs: ReadonlyArray<TabEntry>,
+	sync: SyncStateValue,
+	expandedRepositoryId: string | null,
 ) {
-	if (model.phase === "loading" || activeTab === null) {
-		return h.main
-			.class("tab-workspace", "tab-workspace-empty")
-			.children(
-				h.div
-					.class("empty-shell")
-					.children(
-						brandLockup(h),
-						model.phase === "ready"
-							? h.div
-									.class("empty-shell-actions")
-									.children(
-										h.p
-											.class("empty-shell-copy")
-											.children(
-												"Open a git working copy to inspect branches, commits, and worktrees.",
-											),
-										h.button
-											.ref(openRepositoryButtonRef)
-											.attr("type", "button")
-											.class(
-												"shell-button",
-												"shell-button-primary",
-												"empty-shell-cta",
-											)
-											.disabled(model.openingFolder)
-											.on(
-												"click",
-												RepositoryShellMessage.RequestedOpenRepository(),
-											)
-											.on(
-												"focus",
-												RepositoryShellMessage.FocusedOpenRepository(),
-											)
-											.children("Open Repository\u2026"),
-										h.p
-											.class("empty-shell-shortcut")
-											.children(
-												"Press ",
-												h.kbd.children("\u2318O"),
-												" to open a repository",
-											),
-									)
-							: View.text(""),
-					),
-			);
+	if (expandedRepositoryId === null) {
+		return null;
 	}
-
-	if (activeTab.status === "notFound") {
-		return h.main.class("tab-workspace", "tab-workspace-centered").children(
-			h.section
-				.class("not-found-panel")
-				.attrs({
-					id: tabPanelId(activeTab.id),
-					role: "tabpanel",
-					"aria-label": activeTab.name,
-				})
-				.children(
-					h.div
-						.class("not-found-header")
-						.children(
-							warningIcon(h, "not-found-icon"),
-							h.h2("Repository not found"),
-						),
-					h.p.class("not-found-reason").children(activeTab.reason),
-					h.p.class("not-found-path").children(activeTab.path),
-					h.div.class("not-found-actions").children(
-						h.button
-							.attr("type", "button")
-							.class("shell-button", "shell-button-secondary")
-							.on(
-								"click",
-								RepositoryShellMessage.ClickedCloseTab({
-									tabId: activeTab.id,
-								}),
-							)
-							.children("Close tab"),
-					),
-				),
-		);
-	}
-
-	return h.main.class("tab-workspace").children(
-		h.section
-			.class("repository-body")
-			.attrs({
-				id: tabPanelId(activeTab.id),
-				role: "tabpanel",
-				"aria-label": activeTab.repository.name,
-				"data-repository-id": activeTab.repository.id,
-			})
-			.children(
-				GraphView(h, {
-					key: activeTab.repository.id,
-					props: {
-						repositoryId: activeTab.repository.id,
-						repositoryName: activeTab.repository.name,
-					},
-					onEmit: {
-						WorktreeActivated: ({ repositoryId, worktree }) =>
-							RepositoryShellMessage.ActivatedWorktree({
-								repositoryId,
-								worktree,
-							}),
-					},
-				}),
-			),
+	const tab = tabs.find(
+		(entry) =>
+			entry.status === "open" && entry.repository.id === expandedRepositoryId,
 	);
+	if (tab === undefined || tab.status !== "open") {
+		return null;
+	}
+	const state = readRepositorySyncState(sync, tab.repository.id);
+	return state.autoFetch.state === "failed"
+		? { repositoryName: tab.repository.name, error: state.autoFetch.error }
+		: null;
 }
 
 export function renderRepositoryShell(
 	h: Html.H<RepositoryShellMessage>,
 	model: RepositoryShellModel,
 	operations: OperationStateValue,
+	sync: SyncStateValue,
 ) {
 	if (model.phase === "missingGit") {
 		return renderMissingGitScreen(h);
@@ -326,16 +288,50 @@ export function renderRepositoryShell(
 		activeTab !== null && activeTab.status === "open"
 			? readOperationGate(operations, activeTab.repository.id)
 			: { busy: false, operation: null };
+	const activeFetchError =
+		activeTab !== null && activeTab.status === "open"
+			? (model.fetchErrorsByRepository[activeTab.repository.id] ?? null)
+			: null;
+	const expandedAutoFetchError = findExpandedAutoFetchError(
+		model.tabs,
+		sync,
+		model.expandedAutoFetchErrorRepositoryId,
+	);
 
 	return h.div.class("app-shell").children(
 		model.phase === "ready" && model.tabs.length > 0
-			? renderTabBar(h, model, operations)
+			? renderTabBar(h, model, operations, sync, activeTab, activeGate)
 			: View.text(""),
 		model.shellError !== null
 			? renderCommandErrorNotice(h, {
 					action: model.shellError.action,
 					error: model.shellError.error,
 					onDismiss: RepositoryShellMessage.ClickedDismissError(),
+				})
+			: View.text(""),
+		activeTab !== null &&
+			activeTab.status === "open" &&
+			activeFetchError !== null
+			? renderSyncFailureReport(h, {
+					action: "Fetch",
+					error: activeFetchError,
+					onDismiss: RepositoryShellMessage.ClickedDismissFetchError({
+						repositoryId: activeTab.repository.id,
+					}),
+					retry: {
+						label: "Retry",
+						onRetry: RepositoryShellMessage.ClickedFetch({
+							repositoryId: activeTab.repository.id,
+						}),
+						disabled: activeGate.busy,
+					},
+				})
+			: View.text(""),
+		expandedAutoFetchError !== null
+			? renderAutoFetchFailureNotice(h, {
+					repositoryName: expandedAutoFetchError.repositoryName,
+					error: expandedAutoFetchError.error,
+					onDismiss: RepositoryShellMessage.ClickedDismissAutoFetchError(),
 				})
 			: View.text(""),
 		model.worktreeNotice !== null
@@ -357,6 +353,6 @@ export function renderRepositoryShell(
 						h.span.children(formatRunningOperation(activeGate.operation)),
 					)
 			: View.text(""),
-		renderWorkspace(h, model, activeTab),
+		renderShellWorkspace(h, model, activeTab),
 	);
 }

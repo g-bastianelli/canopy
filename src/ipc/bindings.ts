@@ -5,6 +5,8 @@ export const REPOSITORY_EVENTS = {
 	repositoryChanged: "canopy://repository-changed",
 	operationStarted: "canopy://operation-started",
 	operationFinished: "canopy://operation-finished",
+	autoFetchStatus: "canopy://auto-fetch-status",
+	syncTriggered: "canopy://sync-triggered",
 } as const;
 
 export const MENU_EVENTS = {
@@ -143,4 +145,14 @@ export type ConflictFile = { path: string, pathBytes: Array<number>, version: st
 export type ConflictResolution = { "kind": "text", content: string, } | { "kind": "keepCurrent" } | { "kind": "keepIncoming" } | { "kind": "deleteFile" };
 
 export type ResolveConflictResult = { path: string, remainingConflictCount: number, };
+
+export type FetchResult = { command: string, };
+
+export type AutoFetchState = { "state": "idle" } | { "state": "running" } | { "state": "failed", error: CommandError, };
+
+export type AutoFetchStatusEvent = { repositoryId: RepositoryId, status: AutoFetchState, revision: number, };
+
+export type SyncTrigger = "tabOpen" | "manualFetch" | "autoFetch";
+
+export type SyncTriggeredEvent = { repositoryId: RepositoryId, trigger: SyncTrigger, revision: number, };
 

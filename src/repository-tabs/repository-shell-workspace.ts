@@ -1,0 +1,130 @@
+import { View } from "effect/ui";
+import { Html } from "effect/ui/html";
+import { GraphView } from "../graph";
+import type { TabEntry } from "../ipc/bindings";
+import { brandLockup, warningIcon } from "./missing-git-screen";
+import {
+	RepositoryShellMessage,
+	type RepositoryShellModel,
+} from "./repository-shell-model";
+
+export const openRepositoryButtonRef = Html.ref("OpenRepository", "button");
+
+export function tabPanelId(tabId: string): string {
+	return `tab-panel-${tabId}`;
+}
+
+export function renderShellWorkspace(
+	h: Html.H<RepositoryShellMessage>,
+	model: RepositoryShellModel,
+	activeTab: TabEntry | null,
+) {
+	if (model.phase === "loading" || activeTab === null) {
+		return h.main
+			.class("tab-workspace", "tab-workspace-empty")
+			.children(
+				h.div
+					.class("empty-shell")
+					.children(
+						brandLockup(h),
+						model.phase === "ready"
+							? h.div
+									.class("empty-shell-actions")
+									.children(
+										h.p
+											.class("empty-shell-copy")
+											.children(
+												"Open a git working copy to inspect branches, commits, and worktrees.",
+											),
+										h.button
+											.ref(openRepositoryButtonRef)
+											.attr("type", "button")
+											.class(
+												"shell-button",
+												"shell-button-primary",
+												"empty-shell-cta",
+											)
+											.disabled(model.openingFolder)
+											.on(
+												"click",
+												RepositoryShellMessage.RequestedOpenRepository(),
+											)
+											.on(
+												"focus",
+												RepositoryShellMessage.FocusedOpenRepository(),
+											)
+											.children("Open Repository\u2026"),
+										h.p
+											.class("empty-shell-shortcut")
+											.children(
+												"Press ",
+												h.kbd.children("\u2318O"),
+												" to open a repository",
+											),
+									)
+							: View.text(""),
+					),
+			);
+	}
+
+	if (activeTab.status === "notFound") {
+		return h.main.class("tab-workspace", "tab-workspace-centered").children(
+			h.section
+				.class("not-found-panel")
+				.attrs({
+					id: tabPanelId(activeTab.id),
+					role: "tabpanel",
+					"aria-label": activeTab.name,
+				})
+				.children(
+					h.div
+						.class("not-found-header")
+						.children(
+							warningIcon(h, "not-found-icon"),
+							h.h2("Repository not found"),
+						),
+					h.p.class("not-found-reason").children(activeTab.reason),
+					h.p.class("not-found-path").children(activeTab.path),
+					h.div.class("not-found-actions").children(
+						h.button
+							.attr("type", "button")
+							.class("shell-button", "shell-button-secondary")
+							.on(
+								"click",
+								RepositoryShellMessage.ClickedCloseTab({
+									tabId: activeTab.id,
+								}),
+							)
+							.children("Close tab"),
+					),
+				),
+		);
+	}
+
+	return h.main.class("tab-workspace").children(
+		h.section
+			.class("repository-body")
+			.attrs({
+				id: tabPanelId(activeTab.id),
+				role: "tabpanel",
+				"aria-label": activeTab.repository.name,
+				"data-repository-id": activeTab.repository.id,
+			})
+			.children(
+				GraphView(h, {
+					key: activeTab.repository.id,
+					props: {
+						repositoryId: activeTab.repository.id,
+						repositoryName: activeTab.repository.name,
+					},
+					onEmit: {
+						WorktreeActivated: ({ repositoryId, worktree }) =>
+							RepositoryShellMessage.ActivatedWorktree({
+								repositoryId,
+								worktree,
+							}),
+					},
+				}),
+			),
+	);
+}

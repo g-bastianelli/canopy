@@ -6,6 +6,7 @@ pub mod environment;
 pub mod graph;
 pub mod repositories;
 pub mod stashes;
+pub mod sync;
 pub mod tabs;
 pub mod working_copy;
 pub mod worktrees;

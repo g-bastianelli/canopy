@@ -1,12 +1,22 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
+import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Story } from "effect/ui/testing";
+import { readCompletedOperationRevision } from "../components";
+import { EMPTY_SYNC_STATE, SyncStateKey } from "../sync";
+import { StashDetailPanel } from "../working-copy";
 import {
+	OperationStateKey,
 	OperationStateMessage,
 	OperationStateProvider,
 	readOperationGate,
 } from "./operation-gate";
-import { readCompletedOperationRevision } from "../components";
+import {
+	LoadEnvironment,
+	RepositoryShellNoDeps,
+	RestoreTabs,
+} from "./repository-shell";
+import { RepositoryShellMessage } from "./repository-shell-model";
 import { OperationLifecycleEvent } from "./tabs-ipc";
 
 describe("OperationStateProvider Story", () => {
@@ -113,6 +123,99 @@ describe("OperationStateProvider Story", () => {
 					busy: false,
 					operation: null,
 				});
+			}),
+	);
+
+	it.effect(
+		"gates Fetch and Stash controls in a tab while commit runs and leaves other tabs unaffected (AC-071)",
+		() =>
+			Effect.gen(function* () {
+				const shellScene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				shellScene
+					.shared(OperationStateKey, {
+						runningByRepository: { "repo-1": "commit" },
+					})
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: {
+								git: "/usr/bin/git",
+								gh: null,
+								paradev: null,
+								pathSource: "loginShell",
+							},
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: {
+								tabs: [
+									{
+										status: "open",
+										id: "tab-1",
+										repository: { id: "repo-1", name: "canopy" },
+									},
+									{
+										status: "open",
+										id: "tab-2",
+										repository: { id: "repo-2", name: "other" },
+									},
+								],
+								activeTabId: "tab-1",
+								revision: 1,
+							},
+						}),
+					)
+					.expect(HtmlLocator.role("button", { name: "Fetch" }))
+					.toBeDisabled();
+
+				const stashScene = yield* HtmlScene.make(StashDetailPanel, {
+					repositoryId: "repo-1",
+					stash: {
+						hash: "3333333333333333333333333333333333333333",
+						baseCommit: "1111111111111111111111111111111111111111",
+						message: "WIP on main: wip",
+						timestamp: 1_733_600_100,
+						selector: "refs/stash@{0}",
+					},
+					hasBaseCommit: true,
+				});
+				stashScene
+					.shared(OperationStateKey, {
+						runningByRepository: { "repo-1": "commit" },
+					})
+					.expect(HtmlLocator.role("button", { name: "Apply" }))
+					.toBeDisabled()
+					.expect(HtmlLocator.role("button", { name: "Pop" }))
+					.toBeDisabled()
+					.expect(HtmlLocator.role("button", { name: /^Drop/u }))
+					.toBeDisabled();
+
+				const otherTabStashScene = yield* HtmlScene.make(StashDetailPanel, {
+					repositoryId: "repo-2",
+					stash: {
+						hash: "4444444444444444444444444444444444444444",
+						baseCommit: "1111111111111111111111111111111111111111",
+						message: "WIP on other: wip",
+						timestamp: 1_733_600_100,
+						selector: "refs/stash@{0}",
+					},
+					hasBaseCommit: true,
+				});
+				otherTabStashScene
+					.shared(OperationStateKey, {
+						runningByRepository: { "repo-1": "commit" },
+					})
+					.expect(HtmlLocator.role("button", { name: "Apply" }))
+					.toBeDisabled(false)
+					.expect(HtmlLocator.role("button", { name: "Pop" }))
+					.toBeDisabled(false)
+					.expect(HtmlLocator.role("button", { name: /^Drop/u }))
+					.toBeDisabled(false);
 			}),
 	);
 });

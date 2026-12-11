@@ -1,0 +1,391 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::git::fetch;
+use crate::git::runner::{CancellableGitOutcome, ProcessCancelToken, ProcessRunner};
+use crate::repositories::events::{
+    AutoFetchState, RepositoryChangedEvent, RepositoryEventSink, SyncTrigger,
+};
+use crate::repositories::registry::{RegistryState, RepositoryId};
+
+/// Default automatic fetch interval per open tab (D3, AC-039: 5 minutes).
+pub(crate) const DEFAULT_AUTO_FETCH_INTERVAL: Duration = Duration::from_mins(5);
+
+#[derive(Debug, Default)]
+struct CoordinatorInner {
+    active_mutations: usize,
+    fetch_in_flight: bool,
+    running_fetch: Option<Arc<ProcessCancelToken>>,
+    manual_fetch_completed_at: Option<Instant>,
+}
+
+/// Coordinates per-repository user mutating operations with background
+/// automatic fetch so user actions never wait on automatic fetch (D20, AC-071,
+/// AC-080) and automatic fetch waits while a user mutation is running.
+#[derive(Debug, Default)]
+pub(crate) struct AutoFetchCoordinator {
+    inner: Mutex<CoordinatorInner>,
+    cv: Condvar,
+}
+
+impl AutoFetchCoordinator {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers an active user mutation. If a background automatic fetch is
+    /// currently running, cancels it immediately via `SIGTERM` and waits for
+    /// the child git process to exit before allowing the mutation to proceed.
+    pub(crate) fn begin_user_mutation(self: &Arc<Self>) -> UserMutationGuard {
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.active_mutations += 1;
+
+        while guard.fetch_in_flight {
+            let token = guard.running_fetch.clone();
+            if let Some(cancel_token) = token {
+                drop(guard);
+                cancel_token.cancel();
+                guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            }
+            if guard.fetch_in_flight {
+                guard = self.cv.wait(guard).unwrap_or_else(PoisonError::into_inner);
+            }
+        }
+
+        UserMutationGuard {
+            coordinator: Arc::clone(self),
+            record_manual_fetch: false,
+        }
+    }
+
+    pub(crate) fn notify_all(&self) {
+        self.cv.notify_all();
+    }
+}
+
+/// RAII guard held for the lifetime of a user mutating operation.
+pub(crate) struct UserMutationGuard {
+    coordinator: Arc<AutoFetchCoordinator>,
+    record_manual_fetch: bool,
+}
+
+impl UserMutationGuard {
+    pub(crate) fn mark_manual_fetch(&mut self) {
+        self.record_manual_fetch = true;
+    }
+}
+
+impl Drop for UserMutationGuard {
+    fn drop(&mut self) {
+        let mut guard = self
+            .coordinator
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.active_mutations = guard.active_mutations.saturating_sub(1);
+        if self.record_manual_fetch {
+            guard.manual_fetch_completed_at = Some(Instant::now());
+        }
+        self.coordinator.cv.notify_all();
+    }
+}
+
+struct FetchInFlightGuard {
+    coordinator: Arc<AutoFetchCoordinator>,
+    worker_cancel: Arc<Mutex<Option<Arc<ProcessCancelToken>>>>,
+}
+
+impl Drop for FetchInFlightGuard {
+    fn drop(&mut self) {
+        *self
+            .worker_cancel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        let mut guard = self
+            .coordinator
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.fetch_in_flight = false;
+        guard.running_fetch = None;
+        self.coordinator.cv.notify_all();
+    }
+}
+
+/// Background periodic fetcher owned by an open repository tab. Dropping it
+/// stops the loop and cancels any in-flight automatic fetch (AC-004).
+pub(crate) struct AutoFetchWorker {
+    stopped: Arc<AtomicBool>,
+    emit_lock: Arc<Mutex<()>>,
+    worker_cancel: Arc<Mutex<Option<Arc<ProcessCancelToken>>>>,
+    coordinator: Arc<AutoFetchCoordinator>,
+}
+
+impl std::fmt::Debug for AutoFetchWorker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AutoFetchWorker").finish_non_exhaustive()
+    }
+}
+
+impl AutoFetchWorker {
+    pub(super) fn start(
+        repository_id: &RepositoryId,
+        repo_path: PathBuf,
+        runner: Arc<ProcessRunner>,
+        coordinator: Arc<AutoFetchCoordinator>,
+        registry_state: Arc<Mutex<RegistryState>>,
+        event_sink: Arc<dyn RepositoryEventSink>,
+        interval: Duration,
+    ) -> Result<Self, std::io::Error> {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let emit_lock = Arc::new(Mutex::new(()));
+        let worker_cancel = Arc::new(Mutex::new(None));
+
+        let context = WorkerContext {
+            repository_id: repository_id.clone(),
+            repo_path,
+            runner,
+            coordinator: Arc::clone(&coordinator),
+            registry_state,
+            event_sink,
+            stopped: Arc::clone(&stopped),
+            emit_lock: Arc::clone(&emit_lock),
+            worker_cancel: Arc::clone(&worker_cancel),
+            interval,
+        };
+
+        thread::Builder::new()
+            .name(format!("canopy-autofetch-{}", repository_id.as_str()))
+            .spawn(move || {
+                run_auto_fetch_loop(&context);
+            })?;
+
+        Ok(Self {
+            stopped,
+            emit_lock,
+            worker_cancel,
+            coordinator,
+        })
+    }
+}
+
+impl Drop for AutoFetchWorker {
+    fn drop(&mut self) {
+        // Set stopped and wait briefly for any active event emission to finish
+        // so zero auto-fetch events fire after tab close returns (AC-004).
+        self.stopped.store(true, Ordering::SeqCst);
+        {
+            let _emit_guard = self
+                .emit_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        // Synchronize with `acquire_fetch_slot` via `coordinator.inner` so a
+        // newly created token or a `cv.wait*` call cannot miss the stop signal.
+        let active_token = {
+            let _coord_guard = self
+                .coordinator
+                .inner
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let token = self
+                .worker_cancel
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            self.coordinator.notify_all();
+            token
+        };
+        if let Some(token) = active_token {
+            token.cancel();
+        }
+    }
+}
+
+struct WorkerContext {
+    repository_id: RepositoryId,
+    repo_path: PathBuf,
+    runner: Arc<ProcessRunner>,
+    coordinator: Arc<AutoFetchCoordinator>,
+    registry_state: Arc<Mutex<RegistryState>>,
+    event_sink: Arc<dyn RepositoryEventSink>,
+    stopped: Arc<AtomicBool>,
+    emit_lock: Arc<Mutex<()>>,
+    worker_cancel: Arc<Mutex<Option<Arc<ProcessCancelToken>>>>,
+    interval: Duration,
+}
+
+impl WorkerContext {
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+
+    fn publish_status(&self, status: AutoFetchState) {
+        let _emit_guard = self
+            .emit_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.is_stopped() {
+            return;
+        }
+        let event = {
+            let mut guard = self
+                .registry_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !guard.has_repository(&self.repository_id) {
+                return;
+            }
+            guard.record_auto_fetch_status(&self.repository_id, status)
+        };
+        self.event_sink.emit_auto_fetch_status(&event);
+    }
+
+    fn publish_success(&self) {
+        let _emit_guard = self
+            .emit_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.is_stopped() {
+            return;
+        }
+        let (status_event, sync_event) = {
+            let mut guard = self
+                .registry_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !guard.has_repository(&self.repository_id) {
+                return;
+            }
+            let status_event =
+                guard.record_auto_fetch_status(&self.repository_id, AutoFetchState::Idle);
+            let sync_event = guard.record_sync_trigger(&self.repository_id, SyncTrigger::AutoFetch);
+            (status_event, sync_event)
+        };
+        self.event_sink.emit_auto_fetch_status(&status_event);
+        self.event_sink
+            .emit_repository_changed(&RepositoryChangedEvent {
+                repository_id: self.repository_id.clone(),
+            });
+        self.event_sink.emit_sync_triggered(&sync_event);
+    }
+
+    fn publish_failure(&self, error: crate::git::error::CommandError) {
+        let _emit_guard = self
+            .emit_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.is_stopped() {
+            return;
+        }
+        let (status_event, sync_event) = {
+            let mut guard = self
+                .registry_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !guard.has_repository(&self.repository_id) {
+                return;
+            }
+            let status_event = guard
+                .record_auto_fetch_status(&self.repository_id, AutoFetchState::Failed { error });
+            let sync_event = guard.record_sync_trigger(&self.repository_id, SyncTrigger::AutoFetch);
+            (status_event, sync_event)
+        };
+        self.event_sink.emit_auto_fetch_status(&status_event);
+        self.event_sink.emit_sync_triggered(&sync_event);
+    }
+}
+
+fn acquire_fetch_slot(
+    ctx: &WorkerContext,
+    last_fetch_at: &mut Instant,
+) -> Option<Arc<ProcessCancelToken>> {
+    let mut next_due = *last_fetch_at + ctx.interval;
+    let mut guard = ctx
+        .coordinator
+        .inner
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+
+    loop {
+        if ctx.is_stopped() {
+            return None;
+        }
+
+        if let Some(manual_at) = guard.manual_fetch_completed_at
+            && manual_at > *last_fetch_at
+        {
+            *last_fetch_at = manual_at;
+            next_due = *last_fetch_at + ctx.interval;
+        }
+
+        let now = Instant::now();
+        if now < next_due {
+            let remaining = next_due.saturating_duration_since(now);
+            let (next_guard, _) = ctx
+                .coordinator
+                .cv
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            guard = next_guard;
+            continue;
+        }
+
+        if guard.active_mutations > 0 || guard.fetch_in_flight {
+            guard = ctx
+                .coordinator
+                .cv
+                .wait(guard)
+                .unwrap_or_else(PoisonError::into_inner);
+            continue;
+        }
+
+        if ctx.is_stopped() {
+            return None;
+        }
+        let cancel_token = Arc::new(ProcessCancelToken::new());
+        guard.fetch_in_flight = true;
+        guard.running_fetch = Some(Arc::clone(&cancel_token));
+        *ctx.worker_cancel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&cancel_token));
+        return Some(cancel_token);
+    }
+}
+
+fn run_auto_fetch_loop(ctx: &WorkerContext) {
+    let mut last_fetch_at = Instant::now();
+
+    while let Some(cancel_token) = acquire_fetch_slot(ctx, &mut last_fetch_at) {
+        let in_flight_guard = FetchInFlightGuard {
+            coordinator: Arc::clone(&ctx.coordinator),
+            worker_cancel: Arc::clone(&ctx.worker_cancel),
+        };
+
+        ctx.publish_status(AutoFetchState::Running);
+        let outcome = fetch::run_cancellable_fetch(&ctx.runner, &ctx.repo_path, &cancel_token);
+        drop(in_flight_guard);
+
+        last_fetch_at = Instant::now();
+        if ctx.is_stopped() {
+            break;
+        }
+
+        match outcome {
+            CancellableGitOutcome::Cancelled => {
+                // Preempted by a user mutating action (AC-080): emit no failure
+                // and schedule the next fetch for the next interval.
+                ctx.publish_status(AutoFetchState::Idle);
+            }
+            CancellableGitOutcome::Completed(Ok(_)) => {
+                ctx.publish_success();
+            }
+            CancellableGitOutcome::Completed(Err(error)) => {
+                ctx.publish_failure(error);
+            }
+        }
+    }
+}

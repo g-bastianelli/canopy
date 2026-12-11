@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Layer, Schema } from "effect";
 import { Component } from "effect/ui";
 import { Html } from "effect/ui/html";
 import {
@@ -6,6 +6,7 @@ import {
 	RepositoryShell,
 	RepositoryTabsIpc,
 } from "./repository-tabs";
+import { SyncIpc, SyncStateProvider } from "./sync";
 import { UpdateBanner } from "./updater";
 
 export const App = Html.component({
@@ -19,9 +20,16 @@ export const App = Html.component({
 		view: (h) =>
 			OperationStateProvider(h, {
 				view: () =>
-					h.div
-						.class("app-root")
-						.children(UpdateBanner(h, {}), RepositoryShell(h, {})),
+					SyncStateProvider(h, {
+						view: () =>
+							h.div
+								.class("app-root")
+								.children(UpdateBanner(h, {}), RepositoryShell(h, {})),
+					}),
 			}),
 	})
-	.pipe(Component.provide(RepositoryTabsIpc.layerTauri));
+	.pipe(
+		Component.provide(
+			Layer.mergeAll(RepositoryTabsIpc.layerTauri, SyncIpc.layerTauri),
+		),
+	);

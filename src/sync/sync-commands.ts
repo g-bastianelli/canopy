@@ -1,0 +1,21 @@
+import { Effect, Schema } from "effect";
+import { Command } from "effect/ui";
+import { SyncIpc } from "./sync-ipc";
+import { CommandErrorSchema, FetchResultSchema } from "./sync-ipc-schemas";
+
+export class FetchAllRemotes extends Command.Service<FetchAllRemotes>()(
+	"sync/FetchAllRemotes",
+	{
+		args: { repositoryId: Schema.String },
+		success: FetchResultSchema,
+		error: CommandErrorSchema,
+	},
+) {
+	static readonly layer = this.toLayer(
+		Effect.gen(function* () {
+			const ipc = yield* SyncIpc;
+			return (args: { readonly repositoryId: string }) =>
+				ipc.fetchAll(args.repositoryId);
+		}),
+	);
+}
