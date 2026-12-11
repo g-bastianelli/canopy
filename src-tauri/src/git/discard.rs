@@ -75,7 +75,11 @@ pub(crate) fn discard_unstaged_changes(
         } else if entry.side == WorkingCopySide::Unstaged {
             if entry.change_type == WorkingCopyChangeType::Untracked {
                 untracked.insert(entry.path_bytes.clone());
-            } else {
+            } else if !matches!(
+                entry.change_type,
+                WorkingCopyChangeType::Renamed | WorkingCopyChangeType::Copied
+            ) && entry.old_path_bytes.is_none()
+            {
                 tracked_unstaged.insert(entry.path_bytes.clone());
             }
         }
@@ -114,15 +118,13 @@ pub(crate) fn discard_unstaged_changes(
         }
     }
 
-    if !tracked_to_restore.is_empty() {
-        run_git_path_chunks(
-            runner,
-            repo_path,
-            &["--literal-pathspecs", "restore", "--worktree", "--"],
-            &tracked_to_restore,
-        )?;
-    }
+    // Check all safety guards before mutating anything on disk.
+    ensure_no_untracked_directory_targets(repo_path, &untracked_to_delete)?;
+    ensure_no_gitlink_targets(runner, repo_path, &tracked_to_restore)?;
+    ensure_no_restore_path_collisions(repo_path, &tracked_to_restore)?;
 
+    // Clean confirmed untracked files before restoring tracked files (such as
+    // `.gitignore`) so restoring ignore rules cannot hide confirmed targets.
     if !untracked_to_delete.is_empty() {
         run_git_path_chunks(
             runner,
@@ -133,6 +135,22 @@ pub(crate) fn discard_unstaged_changes(
         for path_bytes in &untracked_to_delete {
             remove_empty_parent_dirs(repo_path, Path::new(OsStr::from_bytes(path_bytes)))?;
         }
+    }
+
+    if !tracked_to_restore.is_empty() {
+        run_git_path_chunks(
+            runner,
+            repo_path,
+            &[
+                "-c",
+                "submodule.recurse=false",
+                "--literal-pathspecs",
+                "restore",
+                "--worktree",
+                "--",
+            ],
+            &tracked_to_restore,
+        )?;
     }
 
     Ok(DiscardUnstagedResult {
@@ -177,6 +195,12 @@ fn validate_relative_repo_path(path_bytes: &[u8]) -> Result<(), CommandError> {
             "Discard target path cannot contain NUL bytes.",
         ));
     }
+    if path_bytes.ends_with(b"/") {
+        return Err(CommandError::internal(format!(
+            "Directory or embedded repository `{}` cannot be discarded.",
+            String::from_utf8_lossy(path_bytes)
+        )));
+    }
 
     let path = Path::new(OsStr::from_bytes(path_bytes));
     let mut components = path.components();
@@ -205,6 +229,134 @@ fn validate_relative_repo_path(path_bytes: &[u8]) -> Result<(), CommandError> {
         }
     }
 
+    Ok(())
+}
+
+fn ensure_no_untracked_directory_targets(
+    repo_path: &Path,
+    paths: &[Vec<u8>],
+) -> Result<(), CommandError> {
+    for path_bytes in paths {
+        let rel_path = Path::new(OsStr::from_bytes(path_bytes));
+        let full_path = repo_path.join(rel_path);
+        match fs::symlink_metadata(&full_path) {
+            Ok(meta) if meta.file_type().is_dir() => {
+                return Err(CommandError::internal(format!(
+                    "Cannot discard directory or embedded repository `{}`.",
+                    String::from_utf8_lossy(path_bytes)
+                )));
+            }
+            Ok(_) => {}
+            Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Err(err) => {
+                return Err(CommandError::internal(format!(
+                    "Failed to inspect `{}` before discard: {err}",
+                    full_path.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn ensure_no_restore_path_collisions(
+    repo_path: &Path,
+    paths: &[Vec<u8>],
+) -> Result<(), CommandError> {
+    for path_bytes in paths {
+        let rel_path = Path::new(OsStr::from_bytes(path_bytes));
+        let full_path = repo_path.join(rel_path);
+        match fs::symlink_metadata(&full_path) {
+            Ok(meta) if meta.file_type().is_dir() => {
+                return Err(CommandError::internal(format!(
+                    "Cannot restore `{}` because a directory exists at that path.",
+                    String::from_utf8_lossy(path_bytes)
+                )));
+            }
+            Ok(_) => {}
+            Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Err(err) => {
+                return Err(CommandError::internal(format!(
+                    "Failed to inspect `{}` before restore: {err}",
+                    full_path.display()
+                )));
+            }
+        }
+
+        let mut ancestor = rel_path.parent();
+        while let Some(rel_dir) = ancestor {
+            if rel_dir.as_os_str().is_empty() {
+                break;
+            }
+            let full_dir = repo_path.join(rel_dir);
+            match fs::symlink_metadata(&full_dir) {
+                Ok(meta) if !meta.file_type().is_dir() => {
+                    return Err(CommandError::internal(format!(
+                        "Cannot restore `{}` because `{}` is not a directory.",
+                        String::from_utf8_lossy(path_bytes),
+                        rel_dir.display()
+                    )));
+                }
+                Ok(_) => {}
+                Err(err)
+                    if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+                Err(err) => {
+                    return Err(CommandError::internal(format!(
+                        "Failed to inspect `{}` before restore: {err}",
+                        full_dir.display()
+                    )));
+                }
+            }
+            ancestor = rel_dir.parent();
+        }
+    }
+    Ok(())
+}
+
+fn ensure_no_gitlink_targets(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    paths: &[Vec<u8>],
+) -> Result<(), CommandError> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut idx = 0usize;
+    while idx < paths.len() {
+        let mut chunk_bytes = 0usize;
+        let mut args = vec![
+            OsString::from("--literal-pathspecs"),
+            OsString::from("ls-files"),
+            OsString::from("--stage"),
+            OsString::from("-z"),
+            OsString::from("--"),
+        ];
+        while idx < paths.len() {
+            let next_len = paths[idx].len();
+            if args.len() > 5 && chunk_bytes + next_len > MAX_ARG_CHUNK_BYTES {
+                break;
+            }
+            chunk_bytes += next_len;
+            args.push(OsStr::from_bytes(&paths[idx]).to_os_string());
+            idx += 1;
+        }
+        let output = runner.run_git(repo_path, GitRunMode::Read, args)?;
+        for record in output.stdout.split(|&byte| byte == b'\0') {
+            if record.is_empty() {
+                continue;
+            }
+            if record.starts_with(b"160000 ") {
+                let path_part = record
+                    .splitn(2, |&byte| byte == b'\t')
+                    .nth(1)
+                    .unwrap_or(record);
+                return Err(CommandError::internal(format!(
+                    "Submodule `{}` cannot be discarded from Canopy.",
+                    String::from_utf8_lossy(path_part)
+                )));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -617,5 +769,139 @@ mod tests {
             "dirty\n"
         );
         assert!(repo_dir.join("untracked.txt").exists());
+    }
+
+    #[test]
+    fn rejects_directory_and_ancestor_collisions_before_restore() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("repo");
+        init_repo(&runner, &repo_dir);
+
+        commit_file(
+            &runner,
+            &repo_dir,
+            "file_to_dir.txt",
+            "orig\n",
+            "add file_to_dir",
+        );
+        commit_file(
+            &runner,
+            &repo_dir,
+            "dir/child.txt",
+            "child\n",
+            "add dir child",
+        );
+
+        // 1. Tracked file replaced by a directory containing an ignored/unselected file -> refused.
+        fs::remove_file(repo_dir.join("file_to_dir.txt")).expect("remove file_to_dir");
+        fs::create_dir_all(repo_dir.join("file_to_dir.txt")).expect("mkdir file_to_dir");
+        fs::write(
+            repo_dir.join("file_to_dir.txt/keep.ignored"),
+            "do not lose\n",
+        )
+        .expect("write inside replacement dir");
+        let dir_err = discard_unstaged_changes(
+            &runner,
+            &repo_dir,
+            &[target("file_to_dir.txt", DiscardEntryKind::Tracked)],
+        )
+        .expect_err("directory collision must fail");
+        assert!(dir_err.message.contains("directory exists"));
+        assert!(repo_dir.join("file_to_dir.txt/keep.ignored").exists());
+
+        // 2. Ancestor directory replaced by a regular file -> refused.
+        fs::remove_dir_all(repo_dir.join("dir")).expect("remove dir");
+        fs::write(repo_dir.join("dir"), "unselected file\n").expect("write file over dir");
+        let anc_err = discard_unstaged_changes(
+            &runner,
+            &repo_dir,
+            &[target("dir/child.txt", DiscardEntryKind::Tracked)],
+        )
+        .expect_err("non-directory ancestor must fail");
+        assert!(anc_err.message.contains("is not a directory"));
+        assert_eq!(
+            fs::read_to_string(repo_dir.join("dir")).expect("read dir file"),
+            "unselected file\n"
+        );
+    }
+
+    #[test]
+    fn cleans_confirmed_untracked_files_before_restoring_gitignore() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("repo");
+        init_repo(&runner, &repo_dir);
+
+        commit_file(&runner, &repo_dir, ".gitignore", "*.ignored\n", "gitignore");
+        fs::write(repo_dir.join(".gitignore"), "").expect("clear gitignore");
+        fs::write(repo_dir.join("temp.ignored"), "should be deleted\n").expect("write temp");
+
+        let batch_res = discard_unstaged_changes(
+            &runner,
+            &repo_dir,
+            &[
+                target(".gitignore", DiscardEntryKind::Tracked),
+                target("temp.ignored", DiscardEntryKind::Untracked),
+            ],
+        )
+        .expect("batch discard succeeds");
+        assert_eq!(
+            batch_res,
+            DiscardUnstagedResult {
+                restored_tracked_count: 1,
+                deleted_untracked_count: 1,
+                skipped_conflicted_count: 0,
+            }
+        );
+        assert!(!repo_dir.join("temp.ignored").exists());
+        assert_eq!(
+            fs::read_to_string(repo_dir.join(".gitignore")).expect("read gitignore"),
+            "*.ignored\n"
+        );
+    }
+
+    #[test]
+    fn rejects_embedded_repos_and_submodules() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("repo");
+        init_repo(&runner, &repo_dir);
+        commit_file(&runner, &repo_dir, "root.txt", "root\n", "root");
+
+        // Embedded repository directory cannot be discarded.
+        let embedded_dir = repo_dir.join("nested_repo");
+        init_repo(&runner, &embedded_dir);
+        let embed_err = discard_unstaged_changes(
+            &runner,
+            &repo_dir,
+            &[target("nested_repo/", DiscardEntryKind::Untracked)],
+        )
+        .expect_err("embedded repo trailing slash must fail");
+        assert!(embed_err.message.contains("embedded repository"));
+        assert!(embedded_dir.join(".git").exists());
+
+        // Gitlink / submodule target is rejected before restore.
+        commit_file(&runner, &embedded_dir, "README.md", "sub\n", "sub init");
+        let sub_commit = git_run(&runner, &embedded_dir, ["rev-parse", "HEAD"]);
+        git_run(
+            &runner,
+            &repo_dir,
+            [
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{sub_commit},nested_repo"),
+            ],
+        );
+        git_run(&runner, &repo_dir, ["commit", "-m", "add gitlink"]);
+        commit_file(&runner, &embedded_dir, "second.txt", "2\n", "sub second");
+        let sub_err = discard_unstaged_changes(
+            &runner,
+            &repo_dir,
+            &[target("nested_repo", DiscardEntryKind::Tracked)],
+        )
+        .expect_err("gitlink must be rejected");
+        assert!(sub_err.message.contains("Submodule"));
     }
 }

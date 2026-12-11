@@ -58,7 +58,6 @@ export type WorkingCopyPanelMessage = typeof WorkingCopyPanelMessage.Type;
 export const WorkingCopyPanelEvents = UiSchema.TaggedEnum({
 	SelectedEntry: { entryKey: Schema.String },
 	RequestedClose: {},
-	RequestedRefresh: {},
 	DialogOpenChanged: { open: Schema.Boolean },
 });
 export type WorkingCopyPanelEvents = typeof WorkingCopyPanelEvents.Type;

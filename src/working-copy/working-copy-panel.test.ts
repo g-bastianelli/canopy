@@ -354,7 +354,7 @@ describe("WorkingCopyPanel Scene", () => {
 							},
 						}),
 					)
-					.emitted(WorkingCopyPanelEvents.RequestedRefresh());
+					.expectNone();
 			}),
 	);
 
@@ -365,6 +365,11 @@ describe("WorkingCopyPanel Scene", () => {
 				const total = WORKING_COPY_SECTION_PAGE_SIZE + 5;
 				const entries = [
 					makeEntry("conflict.txt", "unstaged", "conflicted"),
+					makeEntry("nested-repo/", "unstaged", "untracked"),
+					makeEntry("moved.ts", "unstaged", "renamed", {
+						oldPath: "old-moved.ts",
+						oldPathBytes: Array.from(new TextEncoder().encode("old-moved.ts")),
+					}),
 					makeEntry("staged-only.ts", "staged", "added"),
 					...Array.from({ length: total }, (_, idx) =>
 						makeEntry(
@@ -385,7 +390,7 @@ describe("WorkingCopyPanel Scene", () => {
 					selectedEntryKey: null,
 				});
 
-				// Conflicted and staged entries must have no Discard button or selection checkbox.
+				// Conflicted, embedded repo, unstaged rename, and staged entries have no Discard controls.
 				scene
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.expect(HtmlLocator.role("button", { name: "Discard conflict.txt" }))
@@ -395,6 +400,10 @@ describe("WorkingCopyPanel Scene", () => {
 							name: "Select conflict.txt for discard",
 						}),
 					)
+					.toBeAbsent()
+					.expect(HtmlLocator.role("button", { name: "Discard nested-repo/" }))
+					.toBeAbsent()
+					.expect(HtmlLocator.role("button", { name: "Discard moved.ts" }))
 					.toBeAbsent()
 					.expect(
 						HtmlLocator.role("button", { name: "Discard staged-only.ts" }),
@@ -431,12 +440,12 @@ describe("WorkingCopyPanel Scene", () => {
 							targets: [
 								{
 									path: "file-0000.ts",
-									pathBytes: entries[2]!.pathBytes,
+									pathBytes: entries[4]!.pathBytes,
 									kind: "tracked",
 								},
 								{
 									path: "file-0001.ts",
-									pathBytes: entries[3]!.pathBytes,
+									pathBytes: entries[5]!.pathBytes,
 									kind: "untracked",
 								},
 							],
@@ -452,12 +461,12 @@ describe("WorkingCopyPanel Scene", () => {
 							},
 						}),
 					)
-					.emitted(WorkingCopyPanelEvents.RequestedRefresh())
+					.expectNone()
 					.expect(box0)
 					.toBeChecked(false);
 
 				// Discard all must cover every non-conflicted unstaged entry (beyond page limit) and exclude conflicted.
-				const expectedAllTargets = entries.slice(2).map((entry) => ({
+				const expectedAllTargets = entries.slice(4).map((entry) => ({
 					path: entry.path,
 					pathBytes: entry.pathBytes,
 					kind:
@@ -499,7 +508,7 @@ describe("WorkingCopyPanel Scene", () => {
 							},
 						}),
 					)
-					.emitted(WorkingCopyPanelEvents.RequestedRefresh());
+					.expectNone();
 			}),
 	);
 
@@ -616,7 +625,6 @@ describe("WorkingCopyPanel Scene", () => {
 						DiscardUnstagedChanges,
 						WorkingCopyPanelMessage.FailedDiscard({ error: lockError }),
 					)
-					.emitted(WorkingCopyPanelEvents.RequestedRefresh())
 					.expectNone()
 					.expect(HtmlLocator.role("alert"))
 					.toHaveText(/Discard unstaged changes failed/u)

@@ -3216,7 +3216,7 @@ describe("GraphView HtmlScene", () => {
 	);
 
 	it.effect(
-		"reloads graph on WorkingCopyPanel RequestedRefresh and suppresses Escape while working-copy dialog is open",
+		"reloads graph once on operation completion after discard and suppresses Escape while working-copy dialog is open",
 		() =>
 			Effect.gen(function* () {
 				const commits = makeChainCommits(3, 0);
@@ -3267,11 +3267,10 @@ describe("GraphView HtmlScene", () => {
 						"repo-wc-discard:working-copy",
 						WorkingCopyPanelEvents.DialogOpenChanged({ open: false }),
 					)
-					.childEmit(
-						WorkingCopyPanel,
-						"repo-wc-discard:working-copy",
-						WorkingCopyPanelEvents.RequestedRefresh(),
-					)
+					.shared(OperationStateKey, {
+						runningByRepository: {},
+						completedRevisionByRepository: { "repo-wc-discard": 2 },
+					})
 					.expectExact(
 						ReloadGraphPages.make({
 							repositoryId: "repo-wc-discard",
@@ -3289,6 +3288,7 @@ describe("GraphView HtmlScene", () => {
 							generation: 2,
 						}),
 					)
+					.expectNone()
 					.expect(wcRow)
 					.toBeAbsent();
 

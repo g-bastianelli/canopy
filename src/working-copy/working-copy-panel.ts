@@ -279,12 +279,12 @@ export const WorkingCopyPanelNoDeps = Html.component({
 			$.evolve({
 				discarding: false,
 				selectedForDiscardKeys: [],
-			}).emit(WorkingCopyPanelEvents.RequestedRefresh()),
+			}),
 		FailedDiscard: ($, { error }) =>
 			$.evolve({
 				discarding: false,
 				discardError: error,
-			}).emit(WorkingCopyPanelEvents.RequestedRefresh()),
+			}),
 		DismissedDiscardError: ($) => $.evolve({ discardError: null }),
 	},
 	view: (h, model) =>
