@@ -8,6 +8,7 @@ use crate::git::branches::{
 };
 use crate::git::commit_detail::{ChangedFile, CommitDetail, FileChangeStatus};
 use crate::git::diff::{DiffHunk, DiffLine, DiffLineKind, FileDiff};
+use crate::git::discard::{DiscardEntryKind, DiscardTarget, DiscardUnstagedResult};
 use crate::git::error::{CommandError, FailureClass};
 use crate::git::graph::GraphSnapshot;
 use crate::git::history::{DEFAULT_HISTORY_PAGE_SIZE, GraphCommit, HistoryPage};
@@ -99,6 +100,9 @@ pub fn render_typescript_bindings() -> String {
         WorkingCopyEntry::decl(&cfg),
         RepositoryOperation::decl(&cfg),
         WorkingCopyStatus::decl(&cfg),
+        DiscardEntryKind::decl(&cfg),
+        DiscardTarget::decl(&cfg),
+        DiscardUnstagedResult::decl(&cfg),
         ParadevWorkspace::decl(&cfg),
         OpenWorktreeResult::decl(&cfg),
         BranchNameValidation::decl(&cfg),
@@ -168,6 +172,9 @@ mod tests {
             "export type WorkingCopyEntry =",
             "export type RepositoryOperation =",
             "export type WorkingCopyStatus =",
+            "export type DiscardEntryKind =",
+            "export type DiscardTarget =",
+            "export type DiscardUnstagedResult =",
             "export type ParadevWorkspace =",
             "export type OpenWorktreeResult =",
             "export type BranchNameValidation =",

@@ -69,6 +69,14 @@ export function workingCopyEntryKey(entry: WorkingCopyEntry): string {
 	return `${entry.side}:${entry.pathBytes.join(",")}`;
 }
 
+export function isDiscardableUnstagedEntry(entry: WorkingCopyEntry): boolean {
+	return (
+		entry.side === "unstaged" &&
+		!entry.conflicted &&
+		entry.changeType !== "conflicted"
+	);
+}
+
 export function partitionWorkingCopyEntries(
 	entries: ReadonlyArray<WorkingCopyEntry>,
 ): {

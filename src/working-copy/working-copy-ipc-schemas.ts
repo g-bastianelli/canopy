@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import type {
+	DiscardUnstagedResult,
 	RepositoryOperation,
 	WorkingCopyChangeType,
 	WorkingCopyEntry,
@@ -86,3 +87,17 @@ function isWorkingCopyStatus(value: unknown): value is WorkingCopyStatus {
 
 export const WorkingCopyStatusSchema =
 	Schema.declare<WorkingCopyStatus>(isWorkingCopyStatus);
+
+function isDiscardUnstagedResult(
+	value: unknown,
+): value is DiscardUnstagedResult {
+	return (
+		isRecord(value) &&
+		isNonNegativeInt(value["restoredTrackedCount"]) &&
+		isNonNegativeInt(value["deletedUntrackedCount"]) &&
+		isNonNegativeInt(value["skippedConflictedCount"])
+	);
+}
+
+export const DiscardUnstagedResultSchema =
+	Schema.declare<DiscardUnstagedResult>(isDiscardUnstagedResult);

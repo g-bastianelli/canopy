@@ -1,6 +1,7 @@
 pub mod branches;
 pub mod commit_detail;
 pub mod diff;
+pub mod discard;
 pub mod error;
 pub mod graph;
 pub mod history;

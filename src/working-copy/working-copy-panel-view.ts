@@ -1,9 +1,11 @@
 import { View } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { renderCloseIcon, renderSplitFilePath } from "../components";
+import { renderCloseIcon, renderCommandErrorNotice } from "../components";
 import type { WorkingCopyEntry, WorkingCopyStatus } from "../ipc/bindings";
+import { renderDiscardConfirmDialog } from "./discard-dialog";
+import { renderWorkingCopyEntryRow } from "./working-copy-entry-row";
 import {
-	describeWorkingCopyChangeType,
+	isDiscardableUnstagedEntry,
 	partitionWorkingCopyEntries,
 	workingCopyEntryKey,
 } from "./working-copy-node";
@@ -21,12 +23,6 @@ export const revealedStagedEntryRef = Html.ref("RevealedStagedEntry", "button");
 
 function formatFileCountSummary(count: number): string {
 	return count === 1 ? "1 changed file" : `${count} changed files`;
-}
-
-function formatDiffTitle(path: string, oldPath: string | null): string {
-	return oldPath !== null && oldPath !== path
-		? `${oldPath} \u2192 ${path}`
-		: path;
 }
 
 function renderPanelHeader(
@@ -53,61 +49,40 @@ function renderPanelHeader(
 		);
 }
 
-function renderEntryRow(
+function renderUnstagedDiscardActions(
 	h: Html.H<WorkingCopyPanelMessage>,
-	entry: WorkingCopyEntry,
-	selectedKey: string | null,
-	focusRef: ReturnType<typeof Html.ref<"button">> | null,
+	discardableCount: number,
+	selectedDiscardableCount: number,
+	busy: boolean,
 ) {
-	const key = workingCopyEntryKey(entry);
-	const isSelected = key === selectedKey;
-	const descriptor = describeWorkingCopyChangeType(
-		entry.conflicted ? "conflicted" : entry.changeType,
-	);
-	const displayPath = formatDiffTitle(entry.path, entry.oldPath);
-	const labelText = entry.conflicted ? "Conflicted" : descriptor.label;
-
-	const baseButton = h.button
-		.attr("type", "button")
-		.class(
-			"working-copy-file-button",
-			...(isSelected ? ["working-copy-file-button-selected"] : []),
-		)
-		.attrs({
-			"aria-pressed": `${isSelected}`,
-			"data-file-path": entry.path,
-			"data-change-type": entry.changeType,
-			"data-side": entry.side,
-			...(entry.conflicted ? { "data-conflicted": "true" } : {}),
-			title: `${displayPath} (${labelText})`,
-		})
-		.on("click", WorkingCopyPanelMessage.ClickedEntry({ entryKey: key }));
-	const buttonWithRef =
-		focusRef !== null ? baseButton.ref(focusRef) : baseButton;
-
-	return h.li
-		.key(key)
-		.class("working-copy-file-item")
+	if (discardableCount === 0) {
+		return View.text("");
+	}
+	return h.div
+		.class("working-copy-section-actions")
 		.children(
-			buttonWithRef.children(
-				h.span
-					.class("file-status-badge", descriptor.badgeClass)
-					.attrs({
-						"aria-label": descriptor.label,
-						title: descriptor.label,
-					})
-					.children(descriptor.code),
-				h.span
-					.class("working-copy-file-path")
-					.children(...renderSplitFilePath(h, entry.path, entry.oldPath)),
-				h.span
-					.class(
-						entry.conflicted
-							? "working-copy-conflicted-chip"
-							: "working-copy-change-label",
-					)
-					.children(labelText),
-			),
+			selectedDiscardableCount > 0
+				? h.button
+						.attr("type", "button")
+						.class(
+							"shell-button",
+							"shell-button-danger",
+							"working-copy-section-action",
+						)
+						.disabled(busy)
+						.on("click", WorkingCopyPanelMessage.RequestedDiscardSelected())
+						.children(`Discard selected (${selectedDiscardableCount})`)
+				: View.text(""),
+			h.button
+				.attr("type", "button")
+				.class(
+					"shell-button",
+					"shell-button-danger",
+					"working-copy-section-action",
+				)
+				.disabled(busy)
+				.on("click", WorkingCopyPanelMessage.RequestedDiscardAll())
+				.children("Discard all"),
 		);
 }
 
@@ -122,6 +97,10 @@ function renderChangeSection(
 		readonly selectedKey: string | null;
 		readonly focusIndex: number | null;
 		readonly focusRef: ReturnType<typeof Html.ref<"button">>;
+		readonly selectedForDiscard: ReadonlySet<string>;
+		readonly discardableCount: number;
+		readonly selectedDiscardableCount: number;
+		readonly busy: boolean;
 	},
 ) {
 	const selectedIndex =
@@ -147,10 +126,24 @@ function renderChangeSection(
 			h.div
 				.class("working-copy-section-header")
 				.children(
-					h.span.class("working-copy-section-title").children(options.title),
-					h.span
-						.class("working-copy-section-count")
-						.children(String(options.entries.length)),
+					h.div
+						.class("working-copy-section-heading")
+						.children(
+							h.span
+								.class("working-copy-section-title")
+								.children(options.title),
+							h.span
+								.class("working-copy-section-count")
+								.children(String(options.entries.length)),
+						),
+					options.sectionId === "unstaged"
+						? renderUnstagedDiscardActions(
+								h,
+								options.discardableCount,
+								options.selectedDiscardableCount,
+								options.busy,
+							)
+						: View.text(""),
 				),
 			options.entries.length === 0
 				? h.p.class("working-copy-files-empty").children(options.emptyMessage)
@@ -158,11 +151,13 @@ function renderChangeSection(
 						.class("working-copy-files-list")
 						.children(
 							visibleEntries.map((entry, idx) =>
-								renderEntryRow(
+								renderWorkingCopyEntryRow(
 									h,
 									entry,
 									options.selectedKey,
 									options.focusIndex === idx ? options.focusRef : null,
+									options.selectedForDiscard,
+									options.busy,
 								),
 							),
 						),
@@ -190,8 +185,21 @@ export function renderWorkingCopyPanel(
 	status: WorkingCopyStatus,
 	selectedEntryKey: string | null,
 	model: WorkingCopyPanelModel,
+	busy: boolean,
 ): View.Content<WorkingCopyPanelMessage> {
 	const { unstaged, staged } = partitionWorkingCopyEntries(status.entries);
+	const selectedForDiscard = new Set(model.selectedForDiscardKeys);
+	let discardableCount = 0;
+	let selectedDiscardableCount = 0;
+	for (const entry of unstaged) {
+		if (!isDiscardableUnstagedEntry(entry)) {
+			continue;
+		}
+		discardableCount += 1;
+		if (selectedForDiscard.has(workingCopyEntryKey(entry))) {
+			selectedDiscardableCount += 1;
+		}
+	}
 
 	return h.aside
 		.class("working-copy-panel")
@@ -202,6 +210,15 @@ export function renderWorkingCopyPanel(
 		})
 		.children(
 			renderPanelHeader(h, status.changedFileCount),
+			model.discardError !== null
+				? h.div.class("working-copy-discard-error").children(
+						renderCommandErrorNotice(h, {
+							action: "Discard unstaged changes",
+							error: model.discardError,
+							onDismiss: WorkingCopyPanelMessage.DismissedDiscardError(),
+						}),
+					)
+				: View.text(""),
 			h.div.class("working-copy-body").children(
 				renderChangeSection(h, {
 					title: "Unstaged files",
@@ -213,6 +230,10 @@ export function renderWorkingCopyPanel(
 					focusIndex:
 						model.focusSection === "unstaged" ? model.focusIndex : null,
 					focusRef: revealedUnstagedEntryRef,
+					selectedForDiscard,
+					discardableCount,
+					selectedDiscardableCount,
+					busy,
 				}),
 				renderChangeSection(h, {
 					title: "Staged files",
@@ -223,7 +244,17 @@ export function renderWorkingCopyPanel(
 					selectedKey: selectedEntryKey,
 					focusIndex: model.focusSection === "staged" ? model.focusIndex : null,
 					focusRef: revealedStagedEntryRef,
+					selectedForDiscard,
+					discardableCount: 0,
+					selectedDiscardableCount: 0,
+					busy,
 				}),
 			),
+			model.pendingDiscard !== null
+				? renderDiscardConfirmDialog(h, model.pendingDiscard, busy, {
+						onConfirm: WorkingCopyPanelMessage.ConfirmedDiscard(),
+						onCancel: WorkingCopyPanelMessage.CancelledDiscard(),
+					})
+				: View.text(""),
 		);
 }

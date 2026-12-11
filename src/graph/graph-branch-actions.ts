@@ -183,7 +183,7 @@ export function requestDeleteBranchPatch(
 }
 
 function resolveEscapeMessage(model: GraphViewModel): GraphViewMessage | null {
-	if (model.branchDialog !== null) {
+	if (model.branchDialog !== null || model.workingCopyDialogOpen) {
 		return null;
 	}
 	if (model.contextMenu !== null) {

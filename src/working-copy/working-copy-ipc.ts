@@ -2,11 +2,16 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { Context, Effect, Layer, Schema } from "effect";
 import type {
 	CommandError,
+	DiscardTarget,
+	DiscardUnstagedResult,
 	RepositoryId,
 	WorkingCopyStatus,
 } from "../ipc/bindings";
 import { toCommandError } from "../ipc/command-error";
-import { WorkingCopyStatusSchema } from "./working-copy-ipc-schemas";
+import {
+	DiscardUnstagedResultSchema,
+	WorkingCopyStatusSchema,
+} from "./working-copy-ipc-schemas";
 
 export interface WorkingCopyTransport {
 	readonly invoke: (
@@ -19,6 +24,10 @@ export interface WorkingCopyService {
 	readonly getWorkingCopyStatus: (
 		repositoryId: RepositoryId,
 	) => Effect.Effect<WorkingCopyStatus, CommandError>;
+	readonly discardUnstagedChanges: (
+		repositoryId: RepositoryId,
+		targets: ReadonlyArray<DiscardTarget>,
+	) => Effect.Effect<DiscardUnstagedResult, CommandError>;
 }
 
 export function makeWorkingCopyService(
@@ -56,6 +65,13 @@ export function makeWorkingCopyService(
 				WorkingCopyStatusSchema,
 				"Failed to load working-copy status.",
 				{ repositoryId },
+			),
+		discardUnstagedChanges: (repositoryId, targets) =>
+			invokeAndDecode(
+				"discard_unstaged_changes",
+				DiscardUnstagedResultSchema,
+				"Failed to discard unstaged changes.",
+				{ repositoryId, targets },
 			),
 	};
 }

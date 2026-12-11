@@ -22,10 +22,12 @@ import type {
 import { OperationStateKey } from "../components";
 import {
 	EMPTY_WORKING_COPY_STATUS,
+	WORKING_COPY_ROW_ID,
 	workingCopyEntryKey,
 	WorkingCopyPanel,
 	WorkingCopyPanelEvents,
 } from "../working-copy";
+import { graphSubscriptions } from "./graph-branch-actions";
 import {
 	CreateBranch,
 	DeleteLocalBranch,
@@ -35,7 +37,7 @@ import {
 	LoadNextHistoryPage,
 	ReloadGraphPages,
 } from "./graph-view";
-import { GraphViewMessage } from "./graph-view-model";
+import { createInitialGraphModel, GraphViewMessage } from "./graph-view-model";
 import { ObserveViewportHeight } from "./graph-viewport-mount";
 
 function makeCommit(
@@ -3210,6 +3212,142 @@ describe("GraphView HtmlScene", () => {
 				expect(JSON.stringify(scene.view)).toContain(
 					`"selectedEntryKey":"${keyA}"`,
 				);
+			}),
+	);
+
+	it.effect(
+		"reloads graph on WorkingCopyPanel RequestedRefresh and suppresses Escape while working-copy dialog is open",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(3, 0);
+				const entryA = makeTestWorkingCopyEntry(
+					"src/a.ts",
+					"unstaged",
+					"modified",
+				);
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-wc-discard",
+					repositoryName: "canopy",
+				});
+				const wcRow = Locator.attr("data-row-kind", "working-copy");
+
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-wc-discard",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits),
+							workingCopy: {
+								entries: [entryA],
+								changedFileCount: 1,
+								operation: "none",
+							},
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.click(wcRow)
+					.childEmit(
+						WorkingCopyPanel,
+						"repo-wc-discard:working-copy",
+						WorkingCopyPanelEvents.DialogOpenChanged({ open: true }),
+					)
+					.expect(wcRow)
+					.toHaveAttribute("aria-selected", "true")
+					.childEmit(
+						WorkingCopyPanel,
+						"repo-wc-discard:working-copy",
+						WorkingCopyPanelEvents.DialogOpenChanged({ open: false }),
+					)
+					.childEmit(
+						WorkingCopyPanel,
+						"repo-wc-discard:working-copy",
+						WorkingCopyPanelEvents.RequestedRefresh(),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-wc-discard",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits),
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 2,
+						}),
+					)
+					.expect(wcRow)
+					.toBeAbsent();
+
+				const openSubs = graphSubscriptions({
+					...createInitialGraphModel(),
+					selectedRowId: WORKING_COPY_ROW_ID,
+					workingCopyDialogOpen: true,
+				});
+				expect(openSubs[1]).toBe(false);
+				const closedSubs = graphSubscriptions({
+					...createInitialGraphModel(),
+					selectedRowId: WORKING_COPY_ROW_ID,
+					workingCopyDialogOpen: false,
+				});
+				expect(closedSubs[1]).not.toBe(false);
+
+				// Verify Escape shortcut resumes once working-copy dialog closes.
+				const escapeScene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-wc-escape",
+					repositoryName: "canopy",
+				});
+				escapeScene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-wc-escape",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits),
+							workingCopy: {
+								entries: [entryA],
+								changedFileCount: 1,
+								operation: "none",
+							},
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.click(wcRow)
+					.childEmit(
+						WorkingCopyPanel,
+						"repo-wc-escape:working-copy",
+						WorkingCopyPanelEvents.DialogOpenChanged({ open: true }),
+					)
+					.expect(wcRow)
+					.toHaveAttribute("aria-selected", "true")
+					.childEmit(
+						WorkingCopyPanel,
+						"repo-wc-escape:working-copy",
+						WorkingCopyPanelEvents.DialogOpenChanged({ open: false }),
+					)
+					.fireDocument("keydown", { key: "Escape" })
+					.expect(wcRow)
+					.toHaveAttribute("aria-selected", "false");
 			}),
 	);
 });
