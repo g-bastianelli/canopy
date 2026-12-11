@@ -340,6 +340,56 @@ describe("buildRefLabelsByCommit", () => {
 			["localBranch", "f\uFFFDo", false],
 		]);
 	});
+
+	it("excludes lossy local and HEAD names when marking remote branches as having a local branch", () => {
+		const labels =
+			buildRefLabelsByCommit({
+				head: {
+					kind: "branch",
+					name: "f\uFFFDo",
+					refName: "refs/heads/f\uFFFDo",
+					commit: "c1",
+					isLossyName: true,
+				},
+				localBranches: [
+					{
+						name: "other\uFFFD",
+						refName: "refs/heads/other\uFFFD",
+						target: "c1",
+						upstream: null,
+						isLossyName: true,
+					},
+				],
+				remoteBranches: [
+					{
+						name: "origin/f\uFFFDo",
+						refName: "refs/remotes/origin/f\uFFFDo",
+						remote: "origin",
+						branch: "f\uFFFDo",
+						target: "c2",
+						isDefault: false,
+						isLossyName: false,
+					},
+					{
+						name: "origin/other\uFFFD",
+						refName: "refs/remotes/origin/other\uFFFD",
+						remote: "origin",
+						branch: "other\uFFFD",
+						target: "c2",
+						isDefault: false,
+						isLossyName: false,
+					},
+				],
+				tags: [],
+			}).get("c2") ?? [];
+
+		expect(labels).toHaveLength(2);
+		expect(
+			labels.map((label) =>
+				label.kind === "remoteBranch" ? label.hasLocalBranch : null,
+			),
+		).toEqual([false, false]);
+	});
 });
 
 describe("formatAuthorInitials", () => {

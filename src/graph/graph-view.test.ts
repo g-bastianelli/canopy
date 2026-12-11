@@ -5023,6 +5023,8 @@ describe("GraphView HtmlScene", () => {
 						}),
 					)
 					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/Post-checkout hook failed/u)
+					.expect(HtmlLocator.role("alert"))
 					.toHaveText(/Switched to feat\/blocked/u)
 					.expect(HtmlLocator.role("alert"))
 					.toHaveText(/hook boom/u);

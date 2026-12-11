@@ -128,9 +128,9 @@ export function applyCheckoutSuccess(
 		model: {
 			...next.model,
 			branchError: {
-				action: `Checkout ${formatCheckoutTargetLabel(args.target)}`,
+				action: "Post-checkout hook",
 				error: args.result.hookError,
-				note: null,
+				note: `Switched to ${args.result.branch}, though the post-checkout hook exited with an error.`,
 			},
 		},
 		action: next.action,
@@ -184,13 +184,13 @@ export function applyStashAndSwitchResult(
 			}
 			const stashNote =
 				args.result.stash !== null
-					? `Switched to ${args.result.branch}, and your previous changes are saved in stash "${args.result.stash.message}" (${args.result.stash.hash.slice(0, 7)}).`
-					: `Switched to ${args.result.branch}.`;
+					? `Switched to ${args.result.branch} (your previous changes are saved in stash "${args.result.stash.message}" (${args.result.stash.hash.slice(0, 7)})), though the post-checkout hook exited with an error.`
+					: `Switched to ${args.result.branch}, though the post-checkout hook exited with an error.`;
 			return {
 				model: {
 					...next.model,
 					branchError: {
-						action: `Stash and switch to ${formatCheckoutTargetLabel(args.target)}`,
+						action: "Post-checkout hook",
 						error: args.result.hookError,
 						note: stashNote,
 					},

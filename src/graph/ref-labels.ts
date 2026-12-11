@@ -230,9 +230,11 @@ export function buildRefLabelsByCommit(
 ): ReadonlyMap<string, ReadonlyArray<GraphRefLabel>> {
 	const buckets = new Map<string, CommitRefBucket>();
 	const localBranchNames = new Set(
-		refs.localBranches.map((branch) => branch.name),
+		refs.localBranches
+			.filter((branch) => !branch.isLossyName)
+			.map((branch) => branch.name),
 	);
-	if (refs.head.kind === "branch") {
+	if (refs.head.kind === "branch" && !refs.head.isLossyName) {
 		localBranchNames.add(refs.head.name);
 	}
 

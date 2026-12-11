@@ -1,11 +1,15 @@
-use std::collections::BTreeSet;
+use std::cell::OnceCell;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
+use std::fs;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::git::branches::{BranchNameValidation, validate_new_local_branch_name};
 use crate::git::error::{CommandError, FailureClass};
 use crate::git::history::is_valid_commit_oid;
 use crate::git::runner::{GitRunMode, ProcessRunner};
@@ -153,27 +157,20 @@ fn collect_changed_paths_and_ancestors(
 fn diff_hits_any_path(
     runner: &ProcessRunner,
     repo_path: &Path,
-    head_commit: Option<&str>,
+    head_commit: &str,
     target_commit: &str,
     pathspecs: &[Vec<u8>],
     exact_filter: Option<&BTreeSet<Vec<u8>>>,
 ) -> bool {
     for chunk in pathspecs.chunks(PATHSPEC_CHUNK_SIZE) {
-        let mut args: Vec<OsString> = Vec::with_capacity(8 + chunk.len());
+        let mut args: Vec<OsString> = Vec::with_capacity(9 + chunk.len());
         args.push("--literal-pathspecs".into());
-        if let Some(head) = head_commit {
-            args.push("diff".into());
-            args.push("--name-only".into());
-            args.push("-z".into());
-            args.push(head.into());
-            args.push(target_commit.into());
-        } else {
-            args.push("ls-tree".into());
-            args.push("-r".into());
-            args.push("--name-only".into());
-            args.push("-z".into());
-            args.push(target_commit.into());
-        }
+        args.push("diff".into());
+        args.push("--no-renames".into());
+        args.push("--name-only".into());
+        args.push("-z".into());
+        args.push(head_commit.into());
+        args.push(target_commit.into());
         args.push("--".into());
         for path in chunk {
             args.push(OsStr::from_bytes(path).to_os_string());
@@ -205,22 +202,124 @@ fn diff_hits_any_path(
     false
 }
 
-fn path_bytes_eq(a: &[u8], b: &[u8], ignore_case: bool) -> bool {
-    if !ignore_case {
-        return a == b;
+/// Folds path bytes for case-insensitive lookup; chaining `to_uppercase()` -> `to_lowercase()`
+/// unifies Unicode full case-folding forms such as `Σ`, `σ`, and `ς`.
+fn fold_path_ignore_case(path: &[u8]) -> Vec<u8> {
+    if path.is_ascii() {
+        return path.iter().map(u8::to_ascii_lowercase).collect();
     }
-    match (std::str::from_utf8(a), std::str::from_utf8(b)) {
-        (Ok(a_str), Ok(b_str)) => a_str.to_lowercase() == b_str.to_lowercase(),
-        _ => a.eq_ignore_ascii_case(b),
+    let Ok(text) = std::str::from_utf8(path) else {
+        return path.iter().map(u8::to_ascii_lowercase).collect();
+    };
+    let mut folded = String::with_capacity(text.len());
+    for ch in text.chars() {
+        for upper in ch.to_uppercase() {
+            for lower in upper.to_lowercase() {
+                folded.push(lower);
+            }
+        }
     }
+    folded.into_bytes()
 }
 
-fn has_path_prefix(path: &[u8], prefix: &[u8], ignore_case: bool) -> bool {
-    let prefix_len = prefix.len();
-    if path.len() <= prefix_len || path[prefix_len] != b'/' {
-        return false;
+type InodePair = (u64, u64);
+
+fn path_inode(repo_path: &Path, relative_bytes: &[u8]) -> Option<InodePair> {
+    let meta = fs::symlink_metadata(repo_path.join(OsStr::from_bytes(relative_bytes))).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+struct IgnoreCaseChangedIndex<'a> {
+    repo_path: &'a Path,
+    raw_paths: &'a [Vec<u8>],
+    raw_ancestors: &'a BTreeSet<Vec<u8>>,
+    folded_exact: HashSet<Vec<u8>>,
+    folded_ancestors: HashSet<Vec<u8>>,
+    inodes: OnceCell<(HashSet<InodePair>, HashSet<InodePair>)>,
+}
+
+impl<'a> IgnoreCaseChangedIndex<'a> {
+    fn new(
+        repo_path: &'a Path,
+        raw_paths: &'a [Vec<u8>],
+        raw_ancestors: &'a BTreeSet<Vec<u8>>,
+    ) -> Self {
+        let folded_exact = raw_paths
+            .iter()
+            .map(|path| fold_path_ignore_case(path))
+            .collect();
+        let folded_ancestors = raw_ancestors
+            .iter()
+            .map(|ancestor| fold_path_ignore_case(ancestor))
+            .collect();
+        Self {
+            repo_path,
+            raw_paths,
+            raw_ancestors,
+            folded_exact,
+            folded_ancestors,
+            inodes: OnceCell::new(),
+        }
     }
-    path_bytes_eq(&path[..prefix_len], prefix, ignore_case)
+
+    fn matches_folded(&self, target_path: &[u8]) -> bool {
+        let folded = fold_path_ignore_case(target_path);
+        if self.folded_exact.contains(&folded) || self.folded_ancestors.contains(&folded) {
+            return true;
+        }
+        let mut slice = folded.as_slice();
+        while let Some(slash_idx) = slice.iter().rposition(|&byte| byte == b'/') {
+            slice = &slice[..slash_idx];
+            if !slice.is_empty() && self.folded_exact.contains(slice) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn inode_sets(&self) -> &(HashSet<InodePair>, HashSet<InodePair>) {
+        self.inodes.get_or_init(|| {
+            let exact = self
+                .raw_paths
+                .iter()
+                .filter_map(|path| path_inode(self.repo_path, path))
+                .collect();
+            let ancestors = self
+                .raw_ancestors
+                .iter()
+                .filter_map(|ancestor| path_inode(self.repo_path, ancestor))
+                .collect();
+            (exact, ancestors)
+        })
+    }
+
+    fn matches_filesystem(&self, target_path: &[u8]) -> bool {
+        // Pure-ASCII target paths cannot hit non-ASCII APFS equivalents (e.g. NFC/NFD).
+        if target_path.is_ascii() {
+            return false;
+        }
+        let (exact_inodes, ancestor_inodes) = self.inode_sets();
+        if let Some(inode) = path_inode(self.repo_path, target_path)
+            && (exact_inodes.contains(&inode) || ancestor_inodes.contains(&inode))
+        {
+            return true;
+        }
+        let mut slice = target_path;
+        while let Some(slash_idx) = slice.iter().rposition(|&byte| byte == b'/') {
+            slice = &slice[..slash_idx];
+            if !slice.is_empty()
+                && let Some(inode) = path_inode(self.repo_path, slice)
+                && exact_inodes.contains(&inode)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn conflicts_with(&self, target_path: &[u8]) -> bool {
+        self.matches_folded(target_path) || self.matches_filesystem(target_path)
+    }
 }
 
 fn is_repo_ignore_case(runner: &ProcessRunner, repo_path: &Path) -> bool {
@@ -236,29 +335,22 @@ fn is_repo_ignore_case(runner: &ProcessRunner, repo_path: &Path) -> bool {
 fn diff_hits_any_path_ignore_case(
     runner: &ProcessRunner,
     repo_path: &Path,
-    head_commit: Option<&str>,
+    head_commit: &str,
     target_commit: &str,
-    changed_paths: &[Vec<u8>],
+    index: &IgnoreCaseChangedIndex<'_>,
 ) -> bool {
-    let args: Vec<OsString> = if let Some(head) = head_commit {
-        vec![
-            "diff".into(),
-            "--name-only".into(),
-            "-z".into(),
-            head.into(),
-            target_commit.into(),
-        ]
-    } else {
-        vec![
-            "ls-tree".into(),
-            "-r".into(),
-            "--name-only".into(),
-            "-z".into(),
-            target_commit.into(),
-        ]
-    };
-
-    let Ok(output) = runner.run_git_output(repo_path, GitRunMode::Read, &args) else {
+    let Ok(output) = runner.run_git_output(
+        repo_path,
+        GitRunMode::Read,
+        [
+            "diff",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            head_commit,
+            target_commit,
+        ],
+    ) else {
         return false;
     };
     if !output.success || output.stdout.is_empty() {
@@ -270,12 +362,56 @@ fn diff_hits_any_path_ignore_case(
         .split(|&b| b == b'\0')
         .map(trim_trailing_slashes)
         .filter(|target_path| !target_path.is_empty())
+        .any(|target_path| index.conflicts_with(target_path))
+}
+
+fn target_tree_hits_dirty_path(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    target_commit: &str,
+    changed_paths: &[Vec<u8>],
+    ancestors: &BTreeSet<Vec<u8>>,
+    ignore_case: bool,
+) -> bool {
+    let Ok(output) = runner.run_git_output(
+        repo_path,
+        GitRunMode::Read,
+        ["ls-tree", "-r", "--name-only", "-z", target_commit],
+    ) else {
+        return false;
+    };
+    if !output.success || output.stdout.is_empty() {
+        return false;
+    }
+
+    if ignore_case {
+        let index = IgnoreCaseChangedIndex::new(repo_path, changed_paths, ancestors);
+        return output
+            .stdout
+            .split(|&b| b == b'\0')
+            .map(trim_trailing_slashes)
+            .filter(|target_path| !target_path.is_empty())
+            .any(|target_path| index.conflicts_with(target_path));
+    }
+
+    let exact_set: BTreeSet<&[u8]> = changed_paths.iter().map(Vec::as_slice).collect();
+    output
+        .stdout
+        .split(|&b| b == b'\0')
+        .map(trim_trailing_slashes)
+        .filter(|target_path| !target_path.is_empty())
         .any(|target_path| {
-            changed_paths.iter().any(|changed| {
-                path_bytes_eq(target_path, changed, true)
-                    || has_path_prefix(target_path, changed, true)
-                    || has_path_prefix(changed, target_path, true)
-            })
+            if exact_set.contains(target_path) || ancestors.contains(target_path) {
+                return true;
+            }
+            let mut slice = target_path;
+            while let Some(slash_idx) = slice.iter().rposition(|&byte| byte == b'/') {
+                slice = &slice[..slash_idx];
+                if !slice.is_empty() && exact_set.contains(slice) {
+                    return true;
+                }
+            }
+            false
         })
 }
 
@@ -334,92 +470,158 @@ fn resolve_commit(runner: &ProcessRunner, repo_path: &Path, spec: &str) -> Optio
     is_valid_commit_oid(&oid).then_some(oid)
 }
 
+struct SwitchFailureDiagnosis {
+    failure_class: FailureClass,
+    message_override: Option<String>,
+}
+
+fn ensure_creatable_local_branch(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    branch: &str,
+) -> Result<(), CommandError> {
+    if let Some(lock_path) = runner.detect_index_lock(repo_path) {
+        let lock_path = lock_path.to_string_lossy().into_owned();
+        return Err(CommandError {
+            message: format!("Another git process is running (lock file: {lock_path})."),
+            output: String::new(),
+            command: None,
+            exit_code: None,
+            failure_class: FailureClass::IndexLocked { lock_path },
+        });
+    }
+    match validate_new_local_branch_name(runner, repo_path, branch)? {
+        BranchNameValidation::Valid { .. } => Ok(()),
+        BranchNameValidation::InvalidName { reason, .. }
+        | BranchNameValidation::AlreadyExists { reason, .. } => Err(CommandError::internal(reason)),
+    }
+}
+
+fn diagnose_dirty_switch_conflict(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    target_commit: &str,
+    status: &WorkingCopyStatus,
+) -> SwitchFailureDiagnosis {
+    let (changed_paths, ancestors) = collect_changed_paths_and_ancestors(status);
+    if changed_paths.is_empty() {
+        return SwitchFailureDiagnosis {
+            failure_class: FailureClass::Other,
+            message_override: None,
+        };
+    }
+
+    let ignore_case = is_repo_ignore_case(runner, repo_path);
+    let Some(head_commit) = resolve_commit(runner, repo_path, "HEAD^{commit}") else {
+        // Without an initial commit `git stash` always fails, so keep Git's reason visible
+        // and explain that blocking files must be moved, removed, or committed first.
+        let message_override = target_tree_hits_dirty_path(
+            runner,
+            repo_path,
+            target_commit,
+            &changed_paths,
+            &ancestors,
+            ignore_case,
+        )
+        .then(|| {
+            "Cannot stash uncommitted changes before the initial commit. Move, remove, or commit the blocking files and try again.".to_owned()
+        });
+        return SwitchFailureDiagnosis {
+            failure_class: FailureClass::Other,
+            message_override,
+        };
+    };
+
+    let blocked = if ignore_case {
+        let index = IgnoreCaseChangedIndex::new(repo_path, &changed_paths, &ancestors);
+        diff_hits_any_path_ignore_case(runner, repo_path, &head_commit, target_commit, &index)
+    } else if diff_hits_any_path(
+        runner,
+        repo_path,
+        &head_commit,
+        target_commit,
+        &changed_paths,
+        None,
+    ) {
+        true
+    } else if !ancestors.is_empty() {
+        let ancestor_list: Vec<Vec<u8>> = ancestors.iter().cloned().collect();
+        diff_hits_any_path(
+            runner,
+            repo_path,
+            &head_commit,
+            target_commit,
+            &ancestor_list,
+            Some(&ancestors),
+        )
+    } else {
+        false
+    };
+
+    SwitchFailureDiagnosis {
+        failure_class: if blocked {
+            FailureClass::CheckoutBlockedByLocalChanges
+        } else {
+            FailureClass::Other
+        },
+        message_override: None,
+    }
+}
+
 /// Classifies a non-zero `git switch` failure using repository state and git
 /// plumbing rather than localized error messages (Spec D8).
 fn classify_switch_failure(
     runner: &ProcessRunner,
     repo_path: &Path,
     target: &CheckoutTarget,
-) -> FailureClass {
+) -> SwitchFailureDiagnosis {
     if let Some(lock_path) = runner.detect_index_lock(repo_path) {
-        return FailureClass::IndexLocked {
-            lock_path: lock_path.to_string_lossy().into_owned(),
+        return SwitchFailureDiagnosis {
+            failure_class: FailureClass::IndexLocked {
+                lock_path: lock_path.to_string_lossy().into_owned(),
+            },
+            message_override: None,
         };
     }
 
-    match target {
-        CheckoutTarget::Remote { branch, .. } => {
-            if local_branch_exists(runner, repo_path, branch) {
-                return FailureClass::Other;
-            }
-        }
+    let blocked_by_ref_or_worktree = match target {
+        CheckoutTarget::Remote { branch, .. } => local_branch_exists(runner, repo_path, branch),
         CheckoutTarget::Local { branch } => {
-            if is_checked_out_in_other_worktree(runner, repo_path, branch) {
-                return FailureClass::Other;
-            }
+            is_checked_out_in_other_worktree(runner, repo_path, branch)
         }
+    };
+    if blocked_by_ref_or_worktree {
+        return SwitchFailureDiagnosis {
+            failure_class: FailureClass::Other,
+            message_override: None,
+        };
     }
 
     let Ok(status) = read_working_copy_status(runner, repo_path) else {
-        return FailureClass::Other;
+        return SwitchFailureDiagnosis {
+            failure_class: FailureClass::Other,
+            message_override: None,
+        };
     };
     if status.operation != RepositoryOperation::None
         || status.entries.is_empty()
         || status.entries.iter().any(|entry| entry.conflicted)
     {
-        return FailureClass::Other;
+        return SwitchFailureDiagnosis {
+            failure_class: FailureClass::Other,
+            message_override: None,
+        };
     }
 
     let Some(target_commit) = resolve_commit(runner, repo_path, &target.target_commit_spec())
     else {
-        return FailureClass::Other;
+        return SwitchFailureDiagnosis {
+            failure_class: FailureClass::Other,
+            message_override: None,
+        };
     };
 
-    let head_commit = resolve_commit(runner, repo_path, "HEAD^{commit}");
-    let (changed_paths, ancestors) = collect_changed_paths_and_ancestors(&status);
-    if changed_paths.is_empty() {
-        return FailureClass::Other;
-    }
-
-    if is_repo_ignore_case(runner, repo_path) {
-        if diff_hits_any_path_ignore_case(
-            runner,
-            repo_path,
-            head_commit.as_deref(),
-            &target_commit,
-            &changed_paths,
-        ) {
-            return FailureClass::CheckoutBlockedByLocalChanges;
-        }
-        return FailureClass::Other;
-    }
-
-    if diff_hits_any_path(
-        runner,
-        repo_path,
-        head_commit.as_deref(),
-        &target_commit,
-        &changed_paths,
-        None,
-    ) {
-        return FailureClass::CheckoutBlockedByLocalChanges;
-    }
-
-    if !ancestors.is_empty() {
-        let ancestor_list: Vec<Vec<u8>> = ancestors.iter().cloned().collect();
-        if diff_hits_any_path(
-            runner,
-            repo_path,
-            head_commit.as_deref(),
-            &target_commit,
-            &ancestor_list,
-            Some(&ancestors),
-        ) {
-            return FailureClass::CheckoutBlockedByLocalChanges;
-        }
-    }
-
-    FailureClass::Other
+    diagnose_dirty_switch_conflict(runner, repo_path, &target_commit, &status)
 }
 
 /// Switches the working copy to a local branch or creates and switches to a
@@ -430,6 +632,9 @@ pub(crate) fn checkout_branch(
     target: &CheckoutTarget,
 ) -> Result<CheckoutBranchResult, CommandError> {
     target.validate()?;
+    if let CheckoutTarget::Remote { branch, .. } = target {
+        ensure_creatable_local_branch(runner, repo_path, branch)?;
+    }
 
     let previous_head = read_current_head_raw_ref(runner, repo_path);
     let expected_head_ref = format!("refs/heads/{}", target.local_branch_name()).into_bytes();
@@ -483,14 +688,18 @@ pub(crate) fn checkout_branch(
         });
     }
 
-    let failure_class = classify_switch_failure(runner, repo_path, target);
-    Err(CommandError::from_git_failure(
+    let diagnosis = classify_switch_failure(runner, repo_path, target);
+    let mut error = CommandError::from_git_failure(
         output.command,
         output.exit_code,
         &output.stdout,
         &output.stderr,
-        failure_class,
-    ))
+        diagnosis.failure_class,
+    );
+    if let Some(message) = diagnosis.message_override {
+        error.message = message;
+    }
+    Err(error)
 }
 
 /// Stashes every uncommitted change (untracked files included) and then
@@ -501,6 +710,9 @@ pub(crate) fn stash_and_switch(
     target: &CheckoutTarget,
 ) -> Result<StashAndSwitchResult, CommandError> {
     target.validate()?;
+    if let CheckoutTarget::Remote { branch, .. } = target {
+        ensure_creatable_local_branch(runner, repo_path, branch)?;
+    }
 
     let stash_message = format!("Before switching to {}", target.display_label());
     let created_stash = match stashes::create_stash(runner, repo_path, Some(&stash_message))? {
@@ -759,6 +971,11 @@ mod tests {
             ["remote", "add", "origin", &remote_bare.to_string_lossy()],
         );
         git_run(runner, &seed_repo, ["push", "-u", "origin", "main"]);
+        git_run(
+            runner,
+            &remote_bare,
+            ["symbolic-ref", "HEAD", "refs/heads/main"],
+        );
 
         git_run(runner, &seed_repo, ["switch", "-c", remote_branch]);
         commit_file(runner, &seed_repo, "app.txt", "v2\n", "remote topic");
@@ -1002,22 +1219,162 @@ mod tests {
         );
         fs::remove_file(repo.join(".env")).expect("remove .env");
 
-        // 2. When `core.ignorecase` is true, `README` vs `readme` is classified as blocked.
-        git_run(&runner, &repo, ["config", "core.ignorecase", "true"]);
-        fs::write(repo.join("README"), "local readme\n").expect("write README");
-        let case_err = checkout_branch(
+        // 2. Test case-folded collision index deterministically regardless of host filesystem,
+        // and verify end-to-end checkout classification when the volume is case-insensitive.
+        let raw_paths = vec![
+            b"README".to_vec(),
+            "sub_\u{03C2}/item.txt".as_bytes().to_vec(),
+        ];
+        let ancestors = BTreeSet::from(["sub_\u{03C2}".as_bytes().to_vec()]);
+        let index = IgnoreCaseChangedIndex::new(&repo, &raw_paths, &ancestors);
+        assert!(index.conflicts_with(b"readme"));
+        assert!(index.conflicts_with("SUB_\u{03A3}".as_bytes()));
+        assert!(!index.conflicts_with("SUB_\u{03A3}/other.txt".as_bytes()));
+
+        fs::write(repo.join(".case-probe"), "1").expect("write case probe");
+        let volume_is_case_insensitive = repo.join(".CASE-PROBE").exists();
+        fs::remove_file(repo.join(".case-probe")).expect("remove case probe");
+
+        if volume_is_case_insensitive {
+            git_run(&runner, &repo, ["config", "core.ignorecase", "true"]);
+            fs::write(repo.join("README"), "local readme\n").expect("write README");
+            let case_err = checkout_branch(
+                &runner,
+                &repo,
+                &CheckoutTarget::Local {
+                    branch: "target".to_owned(),
+                },
+            )
+            .expect_err("case-folded collision blocks switch");
+            assert_eq!(
+                case_err.failure_class,
+                FailureClass::CheckoutBlockedByLocalChanges
+            );
+            assert_eq!(current_branch(&runner, &repo), "main");
+            fs::remove_file(repo.join("README")).expect("remove README");
+
+            // Greek sigma `Σ` vs `ς` also collides on APFS.
+            git_run(&runner, &repo, ["switch", "target"]);
+            commit_file(&runner, &repo, "\u{03A3}", "sigma\n", "add sigma");
+            git_run(&runner, &repo, ["switch", "main"]);
+            fs::write(repo.join("\u{03C2}"), "final sigma\n").expect("write final sigma");
+            let sigma_err = checkout_branch(
+                &runner,
+                &repo,
+                &CheckoutTarget::Local {
+                    branch: "target".to_owned(),
+                },
+            )
+            .expect_err("unicode case-folded collision blocks switch");
+            assert_eq!(
+                sigma_err.failure_class,
+                FailureClass::CheckoutBlockedByLocalChanges
+            );
+        }
+    }
+
+    #[test]
+    fn integration_validates_remote_tracking_namespace_and_rename_sources_and_unborn_head() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+
+        // 1. Existing local branch `release` rejects `origin/release/v2` before git switch
+        // can mutate index/worktree and before creating any stash.
+        let work_repo = setup_remote_and_clone(&runner, &temp, "release/v2");
+        git_run(&runner, &work_repo, ["branch", "release"]);
+        fs::write(work_repo.join("notes.txt"), "dirty\n").expect("write dirty");
+
+        let ns_err = checkout_branch(
             &runner,
-            &repo,
-            &CheckoutTarget::Local {
-                branch: "target".to_owned(),
+            &work_repo,
+            &CheckoutTarget::Remote {
+                remote: "origin".to_owned(),
+                branch: "release/v2".to_owned(),
             },
         )
-        .expect_err("case-folded collision blocks switch");
+        .expect_err("D/F branch conflict must fail cleanly");
+        assert_eq!(ns_err.failure_class, FailureClass::Other);
+        assert_eq!(current_branch(&runner, &work_repo), "main");
         assert_eq!(
-            case_err.failure_class,
+            git_run(&runner, &work_repo, ["diff", "--cached", "--name-only"]),
+            ""
+        );
+
+        let stash_ns_err = stash_and_switch(
+            &runner,
+            &work_repo,
+            &CheckoutTarget::Remote {
+                remote: "origin".to_owned(),
+                branch: "release/v2".to_owned(),
+            },
+        )
+        .expect_err("stash_and_switch must validate namespace before stashing");
+        assert_eq!(stash_ns_err.failure_class, FailureClass::Other);
+        assert_eq!(
+            read_stashes(&runner, &work_repo, true).expect("read stashes"),
+            vec![]
+        );
+        fs::remove_file(work_repo.join("notes.txt")).expect("remove notes.txt");
+
+        // 2. Rename `old.txt` -> `new.txt` with dirty `old.txt` under core.ignorecase=true
+        // still classifies as CheckoutBlockedByLocalChanges (--no-renames includes old.txt).
+        let rename_repo = temp.path().join("rename-repo");
+        init_repo(&runner, &rename_repo);
+        git_run(&runner, &rename_repo, ["config", "core.ignorecase", "true"]);
+        commit_file(&runner, &rename_repo, "old.txt", "same body\n", "add old");
+        git_run(&runner, &rename_repo, ["switch", "-c", "renamed"]);
+        git_run(&runner, &rename_repo, ["mv", "old.txt", "new.txt"]);
+        git_run(&runner, &rename_repo, ["commit", "-m", "rename to new"]);
+        git_run(&runner, &rename_repo, ["switch", "main"]);
+        fs::write(rename_repo.join("old.txt"), "local edit\n").expect("edit old.txt");
+
+        let rename_err = checkout_branch(
+            &runner,
+            &rename_repo,
+            &CheckoutTarget::Local {
+                branch: "renamed".to_owned(),
+            },
+        )
+        .expect_err("dirty rename source blocks switch");
+        assert_eq!(
+            rename_err.failure_class,
             FailureClass::CheckoutBlockedByLocalChanges
         );
-        assert_eq!(current_branch(&runner, &repo), "main");
+
+        // 3. Unborn HEAD blocked by an untracked file does not offer Stash and switch.
+        let unborn_repo = temp.path().join("unborn-repo");
+        init_repo(&runner, &unborn_repo);
+        let target_src = temp.path().join("target-src");
+        init_repo(&runner, &target_src);
+        commit_file(
+            &runner,
+            &target_src,
+            "untracked.txt",
+            "from target\n",
+            "init",
+        );
+        git_run(
+            &runner,
+            &unborn_repo,
+            [
+                "fetch",
+                &target_src.to_string_lossy(),
+                "refs/heads/main:refs/heads/incoming",
+            ],
+        );
+        fs::write(unborn_repo.join("untracked.txt"), "local\n").expect("write untracked");
+
+        let unborn_err = checkout_branch(
+            &runner,
+            &unborn_repo,
+            &CheckoutTarget::Local {
+                branch: "incoming".to_owned(),
+            },
+        )
+        .expect_err("unborn blocked checkout refuses");
+        assert_eq!(unborn_err.failure_class, FailureClass::Other);
+        assert!(unborn_err.message.contains("initial commit"));
+        assert_ne!(unborn_err.output, "");
     }
 
     #[test]
