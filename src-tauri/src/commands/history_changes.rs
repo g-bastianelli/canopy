@@ -683,16 +683,21 @@ mod tests {
 
             std::thread::sleep(Duration::from_millis(160));
             let during = test_sink.snapshot();
+            let started_idx = during
+                .iter()
+                .position(|ev| {
+                    ev == &RecordedEvent::OpStarted(
+                        session.id.clone(),
+                        "interactive rebase main".to_owned(),
+                    )
+                })
+                .expect("OpStarted event must be emitted while rebase runs");
             assert!(
-                !during
+                !during[started_idx + 1..]
                     .iter()
                     .any(|ev| matches!(ev, RecordedEvent::AutoFetch(_, AutoFetchState::Running))),
                 "auto-fetch must wait while interactive rebase is running"
             );
-            assert!(during.contains(&RecordedEvent::OpStarted(
-                session.id.clone(),
-                "interactive rebase main".to_owned(),
-            )));
 
             fs::write(&release_marker, b"go").expect("release hook");
             let rebase_res = rebase_handle

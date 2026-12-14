@@ -810,6 +810,44 @@ describe("GraphView history changes (NOT-1005)", () => {
 							generation: 3,
 						}),
 					);
+
+				// Two overlapping inspections: resolving the second first and failing the stale first leaves state untouched.
+				scene
+					.fire(Locator.attr("data-commit-hash", BASE_HASH), "contextmenu", {
+						x: 90,
+						y: 180,
+					})
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.click(
+						HtmlLocator.role("menuitem", {
+							name: `Interactive rebase from ${BASE_HASH.slice(0, 7)}\u2026`,
+						}),
+					)
+					.expectExact(InspectInteractiveRebase)
+					.keepPending(InspectInteractiveRebase)
+					.fire(Locator.attr("data-commit-hash", BASE_HASH), "contextmenu", {
+						x: 90,
+						y: 180,
+					})
+					.expectDefaultPrevented()
+					.resolve(HtmlCommand.Focus, { found: true })
+					.click(
+						HtmlLocator.role("menuitem", {
+							name: `Interactive rebase from ${BASE_HASH.slice(0, 7)}\u2026`,
+						}),
+					)
+					.fail(InspectInteractiveRebase, mergeRefusal)
+					.expect(Locator.text(mergeRefusal.message))
+					.toBeAbsent()
+					.resolve(InspectInteractiveRebase, interactivePlan)
+					.childEmit(
+						InteractiveRebaseDialog,
+						"interactive-rebase-dialog-2",
+						InteractiveRebaseDialogEvents.Closed(),
+					)
+					.expectNone();
 			}),
 	);
 });

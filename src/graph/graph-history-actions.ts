@@ -175,6 +175,7 @@ export function planConfirmedRebase(
 }
 
 export function planInspectInteractiveRebase(
+	model: GraphViewModel,
 	repositoryId: string,
 	operations: OperationStateValue,
 	args: {
@@ -191,8 +192,12 @@ export function planInspectInteractiveRebase(
 	) {
 		return { patch: { contextMenu: null }, cmd: null };
 	}
+	const generation = model.interactiveRebaseInspectGeneration + 1;
 	return {
-		patch: CLEARED_FEEDBACK,
+		patch: {
+			...CLEARED_FEEDBACK,
+			interactiveRebaseInspectGeneration: generation,
+		},
 		cmd: InspectInteractiveRebase.make({
 			repositoryId,
 			baseCommit: args.baseCommit,
@@ -201,11 +206,15 @@ export function planInspectInteractiveRebase(
 		}).pipe(
 			Command.match({
 				onSuccess: (plan: InteractiveRebasePlan) =>
-					GraphViewMessage.SucceededInspectInteractiveRebase({ plan }),
+					GraphViewMessage.SucceededInspectInteractiveRebase({
+						plan,
+						generation,
+					}),
 				onFailure: (error: CommandError) =>
 					GraphViewMessage.FailedInspectInteractiveRebase({
 						actionLabel: `Interactive rebase from ${args.baseLabel}`,
 						error,
+						generation,
 					}),
 			}),
 		),

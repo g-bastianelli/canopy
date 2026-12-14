@@ -8,7 +8,7 @@ use ts_rs::TS;
 use crate::git::error::{CommandError, FailureClass, combine_output};
 use crate::git::interactive_rebase::{
     CANOPY_REBASE_DIR_ENV, INTERACTIVE_REBASE_MESSAGE_EDITOR_CMD, active_interactive_rebase_dir,
-    ensure_resume_preserves_rebase_base,
+    ensure_resume_safe_for_canopy_rebase,
 };
 use crate::git::runner::{GitRunMode, ProcessOutput, ProcessRunner};
 use crate::git::status::{
@@ -460,7 +460,7 @@ fn run_rebase_or_operation_step(
     if operation == RepositoryOperation::Rebase
         && let Some(canopy_rebase_dir) = active_interactive_rebase_dir(runner, repo_path)
     {
-        ensure_resume_preserves_rebase_base(runner, repo_path, &canopy_rebase_dir, is_skip)?;
+        ensure_resume_safe_for_canopy_rebase(runner, repo_path, &canopy_rebase_dir, is_skip)?;
         let env_overrides: [(&str, &OsStr); 2] = [
             (CANOPY_REBASE_DIR_ENV, canopy_rebase_dir.as_os_str()),
             (

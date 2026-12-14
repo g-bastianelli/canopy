@@ -56,6 +56,7 @@ export function createInitialGraphModel(
 		rebaseDialogRevision: 0,
 		interactiveRebaseDialog: null,
 		interactiveRebaseDialogRevision: 0,
+		interactiveRebaseInspectGeneration: 0,
 		interactiveRebaseSubmitting: false,
 		interactiveRebaseError: null,
 		openConflictViewOnReload: false,

@@ -173,11 +173,100 @@ pub(crate) fn active_interactive_rebase_dir(
         .then_some(canopy_dir)
 }
 
-/// Checks whether skipping or dropping the stopped commit of a Canopy
-/// interactive rebase would leave `HEAD` at `onto` while a following `squash`
-/// or `fixup` remains in `git-rebase-todo`, which would amend the base commit
-/// outside the confirmed range.
-pub(crate) fn ensure_resume_preserves_rebase_base(
+/// Parses todo commands (`<cmd> <arg>`) from `git-rebase-todo` or `done`.
+fn parse_todo_commands(todo_text: &str) -> Vec<(&str, &str)> {
+    let mut commands = Vec::new();
+    for line in todo_text.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(cmd) = parts.next() else {
+            continue;
+        };
+        let Some(arg) = parts.next() else {
+            continue;
+        };
+        if matches!(
+            cmd,
+            "pick"
+                | "p"
+                | "reword"
+                | "r"
+                | "squash"
+                | "s"
+                | "fixup"
+                | "f"
+                | "drop"
+                | "d"
+                | "edit"
+                | "e"
+        ) {
+            commands.push((cmd, arg));
+        }
+    }
+    commands
+}
+
+fn read_last_done_command(rebase_merge_dir: &Path) -> Option<String> {
+    let done_bytes = fs::read(rebase_merge_dir.join("done")).ok()?;
+    let done_text = String::from_utf8_lossy(&done_bytes);
+    parse_todo_commands(&done_text)
+        .last()
+        .map(|(cmd, _)| (*cmd).to_owned())
+}
+
+fn ensure_resume_preserves_squash_anchor(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    rebase_merge_dir: &Path,
+    remaining: &[(&str, &str)],
+    is_skip: bool,
+) -> Result<(), CommandError> {
+    let stopped_is_anchor = matches!(
+        read_last_done_command(rebase_merge_dir).as_deref(),
+        Some("pick" | "p" | "reword" | "r")
+    );
+    let next_non_drop_is_combine = remaining
+        .iter()
+        .find(|(cmd, _)| !matches!(*cmd, "drop" | "d"))
+        .is_some_and(|(cmd, _)| matches!(*cmd, "squash" | "s" | "fixup" | "f"));
+    if !stopped_is_anchor || !next_non_drop_is_combine {
+        return Ok(());
+    }
+    let will_drop_anchor = if is_skip {
+        true
+    } else {
+        let staged_diff = runner.run_git_output(
+            repo_path,
+            GitRunMode::Read,
+            ["diff", "--cached", "--quiet", "--"],
+        )?;
+        staged_diff.exit_code != Some(1)
+    };
+    if !will_drop_anchor {
+        return Ok(());
+    }
+    let onto_oid = fs::read(rebase_merge_dir.join("onto"))
+        .ok()
+        .map(|b| String::from_utf8_lossy(&b).trim().to_owned());
+    let head_oid = resolve_commit(runner, repo_path, "HEAD")?;
+    let target_noun = if onto_oid.is_some() && head_oid == onto_oid {
+        "the base commit outside the rebase range"
+    } else {
+        "an earlier commit instead of its intended anchor"
+    };
+    let verb = if is_skip {
+        "skip this commit"
+    } else {
+        "continue with no changes"
+    };
+    Err(CommandError::internal(format!(
+        "Cannot {verb} while a following squash or fixup entry remains, because that would combine it into {target_noun}. Abort the rebase and adjust the list instead."
+    )))
+}
+
+/// Guards Canopy's interactive rebase `--continue` and `--skip` steps before
+/// invoking Git: protects squash/fixup anchors (both `onto` and earlier commits)
+/// and rechecks untracked/ignored collisions against remaining replay commits.
+pub(crate) fn ensure_resume_safe_for_canopy_rebase(
     runner: &ProcessRunner,
     repo_path: &Path,
     canopy_rebase_dir: &Path,
@@ -186,59 +275,53 @@ pub(crate) fn ensure_resume_preserves_rebase_base(
     let Some(rebase_merge_dir) = canopy_rebase_dir.parent() else {
         return Ok(());
     };
-    let Ok(onto_bytes) = fs::read(rebase_merge_dir.join("onto")) else {
-        return Ok(());
-    };
-    let onto_oid = String::from_utf8_lossy(&onto_bytes).trim().to_owned();
-    if onto_oid.is_empty() {
-        return Ok(());
-    }
-    let Some(head_oid) = resolve_commit(runner, repo_path, "HEAD")? else {
-        return Ok(());
-    };
-    if head_oid != onto_oid {
-        return Ok(());
-    }
-
     let Ok(todo_bytes) = fs::read(rebase_merge_dir.join("git-rebase-todo")) else {
         return Ok(());
     };
     let todo_text = String::from_utf8_lossy(&todo_bytes);
-    let next_non_drop_is_combine = todo_text.lines().find_map(|line| {
-        let trimmed = line.trim();
-        let cmd = trimmed.split_whitespace().next()?;
-        match cmd {
-            "squash" | "s" | "fixup" | "f" => Some(true),
-            "pick" | "p" | "reword" | "r" | "edit" | "e" | "exec" | "x" | "break" | "b"
-            | "label" | "l" | "reset" | "t" | "merge" | "m" | "update-ref" | "u" => Some(false),
-            // Skip `drop`, comments, and blank lines when looking for the next effective command.
-            _ => None,
-        }
-    });
-    if next_non_drop_is_combine != Some(true) {
-        return Ok(());
-    }
+    let remaining = parse_todo_commands(&todo_text);
 
-    if !is_skip {
-        // If there are staged changes relative to HEAD, Continue will create a
-        // new commit above `onto`, so the following squash/fixup combines into
-        // that commit rather than rewriting `onto`.
-        let staged_diff = runner.run_git_output(
+    ensure_resume_preserves_squash_anchor(
+        runner,
+        repo_path,
+        rebase_merge_dir,
+        &remaining,
+        is_skip,
+    )?;
+
+    let remaining_kept_oids: Vec<&str> = remaining
+        .iter()
+        .filter(|(cmd, oid)| !matches!(*cmd, "drop" | "d") && is_valid_commit_oid(oid))
+        .map(|(_, oid)| *oid)
+        .collect();
+    if !remaining_kept_oids.is_empty() {
+        let mut touched_paths = BTreeSet::new();
+        let mut log_args = vec![
+            "log",
+            "--no-walk=unsorted",
+            "--no-show-signature",
+            "--format=",
+            "--name-only",
+            "-z",
+        ];
+        log_args.extend_from_slice(&remaining_kept_oids);
+        log_args.push("--");
+        let log_paths = runner.run_git(repo_path, GitRunMode::Read, log_args)?;
+        collect_nul_paths(&log_paths.stdout, &mut touched_paths);
+        if let Some(colliding) = find_untracked_path_collision(runner, repo_path, &touched_paths)? {
+            return Err(CommandError::internal(format!(
+                "Cannot resume interactive rebase because untracked file `{colliding}` would be overwritten. Move or remove it first."
+            )));
+        }
+        ensure_no_ignored_collision(
+            runner,
             repo_path,
-            GitRunMode::Read,
-            ["diff", "--cached", "--quiet", "--"],
+            &touched_paths,
+            "resume interactive rebase",
         )?;
-        if staged_diff.exit_code == Some(1) {
-            return Ok(());
-        }
-        return Err(CommandError::internal(
-            "Cannot continue with no changes while a following squash or fixup entry remains, because that would rewrite the base commit outside the rebase range. Abort the rebase and adjust the list instead.",
-        ));
     }
 
-    Err(CommandError::internal(
-        "Cannot skip this commit while a following squash or fixup entry remains, because that would rewrite the base commit outside the rebase range. Abort the rebase and adjust the list instead.",
-    ))
+    Ok(())
 }
 
 fn short_oid(oid: &str) -> String {
@@ -305,42 +388,38 @@ fn validate_base_ancestor(
     Ok(base_oid)
 }
 
-/// Parses `git log --reverse --no-show-signature --format=%H%x1f%s%x1f%an%x1f%B%x1e`
-/// into oldest-first commits with their full commit messages.
+/// Parses `git log -z --reverse --no-show-signature --format=%H%x00%s%x00%an%x00%B`
+/// into oldest-first commits with their full commit messages. NUL framing avoids
+/// truncation when subjects, authors, or bodies contain ASCII control bytes (`0x1e`/`0x1f`).
 pub(crate) fn parse_interactive_rebase_commits(stdout: &[u8]) -> Vec<InteractiveRebaseCommit> {
-    let text = String::from_utf8_lossy(stdout);
+    let mut fields = stdout.split(|&byte| byte == b'\0');
     let mut commits = Vec::new();
-    for raw_record in text.split('\u{1e}') {
-        let record = raw_record.trim_start_matches('\n');
-        if record.is_empty() {
-            continue;
-        }
-        let mut fields = record.splitn(4, '\u{1f}');
-        let Some(oid) = fields.next().map(str::trim) else {
-            continue;
-        };
-        let Some(subject) = fields.next() else {
-            continue;
-        };
-        let Some(author_name) = fields.next() else {
-            continue;
-        };
-        let Some(raw_message) = fields.next() else {
-            continue;
-        };
+    while let Some(raw_oid) = fields.next() {
+        let oid = String::from_utf8_lossy(raw_oid).trim().to_owned();
         if oid.is_empty() {
             continue;
         }
-        let message = raw_message
+        let Some(raw_subject) = fields.next() else {
+            break;
+        };
+        let Some(raw_author) = fields.next() else {
+            break;
+        };
+        let Some(raw_message) = fields.next() else {
+            break;
+        };
+        let subject = String::from_utf8_lossy(raw_subject).into_owned();
+        let author_name = String::from_utf8_lossy(raw_author).into_owned();
+        let message = String::from_utf8_lossy(raw_message)
             .replace("\r\n", "\n")
             .trim_end_matches('\n')
             .to_owned();
         commits.push(InteractiveRebaseCommit {
-            short_oid: short_oid(oid),
-            oid: oid.to_owned(),
-            subject: subject.to_owned(),
+            short_oid: short_oid(&oid),
+            oid,
+            subject,
             message,
-            author_name: author_name.to_owned(),
+            author_name,
         });
     }
     commits
@@ -698,9 +777,10 @@ fn read_range_commits(
         GitRunMode::Read,
         [
             "log",
+            "-z",
             "--reverse",
             "--no-show-signature",
-            "--format=%H%x1f%s%x1f%an%x1f%B%x1e",
+            "--format=%H%x00%s%x00%an%x00%B",
             &range,
             "--",
         ],
@@ -1799,5 +1879,112 @@ mod tests {
             "café.txt".as_bytes(),
             true
         ));
+
+        // NUL-framed commit parser preserves literal 0x1e and 0x1f control bytes.
+        let mut raw = Vec::new();
+        raw.extend_from_slice("a".repeat(40).as_bytes());
+        raw.push(0);
+        raw.extend_from_slice(b"sub\x1fject");
+        raw.push(0);
+        raw.extend_from_slice(b"au\x1fthor");
+        raw.push(0);
+        raw.extend_from_slice(b"left\x1eright\n");
+        raw.push(0);
+        let parsed = parse_interactive_rebase_commits(&raw);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].subject, "sub\u{1f}ject");
+        assert_eq!(parsed[0].author_name, "au\u{1f}thor");
+        assert_eq!(parsed[0].message, "left\u{1e}right");
+    }
+
+    #[test]
+    fn integration_protects_earlier_anchor_and_rechecks_ignored_collisions_on_resume() {
+        use crate::git::operations::skip_operation;
+
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("repo");
+        init_repo(&runner, &repo_dir);
+
+        let base = commit_file(&runner, &repo_dir, ".gitignore", "later.txt\n", "base");
+        let c1 = commit_file(&runner, &repo_dir, "f.txt", "v1\n", "commit A");
+        let c2 = commit_file(&runner, &repo_dir, "f.txt", "v2\n", "commit B");
+        fs::write(repo_dir.join("later.txt"), "committed later\n").expect("write later");
+        git_run(&runner, &repo_dir, ["add", "-f", "later.txt"]);
+        git_run(&runner, &repo_dir, ["commit", "-m", "commit C"]);
+        let c3 = git_run(&runner, &repo_dir, ["rev-parse", "HEAD"]);
+
+        let started = start_interactive_rebase(
+            &runner,
+            &repo_dir,
+            &StartInteractiveRebaseArgs {
+                base_oid: &base,
+                expected_branch_ref: "refs/heads/main",
+                expected_head_oid: &c3,
+                expected_upstream_commit_count: 0,
+                entries: &[
+                    InteractiveRebaseEntry {
+                        oid: c2,
+                        action: InteractiveRebaseAction::Pick,
+                        message: None,
+                    },
+                    InteractiveRebaseEntry {
+                        oid: c1,
+                        action: InteractiveRebaseAction::Pick,
+                        message: None,
+                    },
+                    InteractiveRebaseEntry {
+                        oid: c3.clone(),
+                        action: InteractiveRebaseAction::Squash,
+                        message: Some("B+C combined".to_owned()),
+                    },
+                ],
+            },
+        )
+        .expect("start stops on c2 conflict");
+        assert!(matches!(
+            started.outcome,
+            OperationActionOutcome::StoppedWithConflicts { .. }
+        ));
+        fs::write(repo_dir.join("f.txt"), "resolved c2\n").expect("resolve c2");
+        git_run(&runner, &repo_dir, ["add", "f.txt"]);
+        let _ = continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase), None)
+            .expect("continue to c1 conflict");
+
+        // Resolve c1 empty (matching c2) -> HEAD != onto, yet empty Continue and Skip must refuse!
+        fs::write(repo_dir.join("f.txt"), "resolved c2\n").expect("resolve c1 empty");
+        git_run(&runner, &repo_dir, ["add", "f.txt"]);
+        assert!(
+            continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase), None)
+                .expect_err("refuse empty continue into earlier commit")
+                .message
+                .contains("earlier commit")
+        );
+        assert!(
+            skip_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase), None)
+                .expect_err("refuse skip into earlier commit")
+                .message
+                .contains("earlier commit")
+        );
+
+        // Stage real resolution for c1, create ignored `later.txt` -> Continue refuses and preserves file!
+        fs::write(repo_dir.join("f.txt"), "resolved c1\n").expect("resolve c1");
+        git_run(&runner, &repo_dir, ["add", "f.txt"]);
+        fs::write(repo_dir.join("later.txt"), "precious\n").expect("write later.txt");
+        assert!(
+            continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase), None)
+                .expect_err("refuse overwriting ignored file created during stop")
+                .message
+                .contains("later.txt")
+        );
+        assert_eq!(
+            fs::read_to_string(repo_dir.join("later.txt")).expect("later.txt preserved"),
+            "precious\n"
+        );
+
+        fs::remove_file(repo_dir.join("later.txt")).expect("remove local later.txt");
+        let done = continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase), None)
+            .expect("continue completes after moving colliding file");
+        assert_eq!(done.outcome, OperationActionOutcome::Completed);
     }
 }

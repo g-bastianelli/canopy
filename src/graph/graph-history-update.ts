@@ -107,6 +107,7 @@ export const historyUpdateHandlers = {
 		},
 	) => {
 		const next = historyActions.planInspectInteractiveRebase(
+			$.model,
 			$.props.repositoryId,
 			$.reads.operations,
 			args,
@@ -117,22 +118,36 @@ export const historyUpdateHandlers = {
 	},
 	SucceededInspectInteractiveRebase: (
 		$: GraphViewUpdateCtx,
-		{ plan }: { readonly plan: InteractiveRebasePlan },
+		{
+			plan,
+			generation,
+		}: { readonly plan: InteractiveRebasePlan; readonly generation: number },
 	) =>
-		$.evolve({
-			interactiveRebaseDialog: plan,
-			interactiveRebaseDialogRevision:
-				$.model.interactiveRebaseDialogRevision + 1,
-			interactiveRebaseSubmitting: false,
-			interactiveRebaseError: null,
-		}),
+		generation !== $.model.interactiveRebaseInspectGeneration ||
+		$.model.interactiveRebaseSubmitting
+			? $.model
+			: $.evolve({
+					interactiveRebaseDialog: plan,
+					interactiveRebaseDialogRevision:
+						$.model.interactiveRebaseDialogRevision + 1,
+					interactiveRebaseSubmitting: false,
+					interactiveRebaseError: null,
+				}),
 	FailedInspectInteractiveRebase: (
 		$: GraphViewUpdateCtx,
 		{
 			actionLabel,
 			error,
-		}: { readonly actionLabel: string; readonly error: CommandError },
-	) => $.evolve({ operationError: { action: actionLabel, error } }),
+			generation,
+		}: {
+			readonly actionLabel: string;
+			readonly error: CommandError;
+			readonly generation: number;
+		},
+	) =>
+		generation !== $.model.interactiveRebaseInspectGeneration
+			? $.model
+			: $.evolve({ operationError: { action: actionLabel, error } }),
 	ConfirmedInteractiveRebase: (
 		$: GraphViewUpdateCtx,
 		args: {
