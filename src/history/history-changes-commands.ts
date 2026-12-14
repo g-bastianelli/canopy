@@ -2,8 +2,13 @@ import { Effect, Layer, Schema } from "effect";
 import { Command } from "effect/ui";
 import { CommandErrorSchema } from "../ipc/command-error";
 import { HistoryChangesIpc } from "./history-changes-ipc";
-import { RebasePlanSchema } from "./history-changes-ipc-schemas";
+import {
+	InteractiveRebaseEntrySchema,
+	InteractiveRebasePlanSchema,
+	RebasePlanSchema,
+} from "./history-changes-ipc-schemas";
 import { OperationActionResultSchema } from "./operations-ipc-schemas";
+import type { InteractiveRebaseEntry } from "../ipc/bindings";
 
 export class MergeBranch extends Command.Service<MergeBranch>()(
 	"history/MergeBranch",
@@ -145,9 +150,81 @@ export class CherryPickCommit extends Command.Service<CherryPickCommit>()(
 	);
 }
 
+export class InspectInteractiveRebase extends Command.Service<InspectInteractiveRebase>()(
+	"history/InspectInteractiveRebase",
+	{
+		args: {
+			repositoryId: Schema.String,
+			baseCommit: Schema.String,
+			expectedHeadRef: Schema.String,
+			expectedHeadOid: Schema.String,
+		},
+		success: InteractiveRebasePlanSchema,
+		error: CommandErrorSchema,
+	},
+) {
+	static readonly layer = this.toLayer(
+		Effect.gen(function* () {
+			const ipc = yield* HistoryChangesIpc;
+			return (args: {
+				readonly repositoryId: string;
+				readonly baseCommit: string;
+				readonly expectedHeadRef: string;
+				readonly expectedHeadOid: string;
+			}) =>
+				ipc.inspectInteractiveRebase(
+					args.repositoryId,
+					args.baseCommit,
+					args.expectedHeadRef,
+					args.expectedHeadOid,
+				);
+		}),
+	);
+}
+
+export class StartInteractiveRebase extends Command.Service<StartInteractiveRebase>()(
+	"history/StartInteractiveRebase",
+	{
+		args: {
+			repositoryId: Schema.String,
+			baseOid: Schema.String,
+			expectedBranchRef: Schema.String,
+			expectedHeadOid: Schema.String,
+			expectedUpstreamCommitCount: Schema.Finite,
+			entries: Schema.Array(InteractiveRebaseEntrySchema),
+		},
+		success: OperationActionResultSchema,
+		error: CommandErrorSchema,
+	},
+) {
+	static readonly layer = this.toLayer(
+		Effect.gen(function* () {
+			const ipc = yield* HistoryChangesIpc;
+			return (args: {
+				readonly repositoryId: string;
+				readonly baseOid: string;
+				readonly expectedBranchRef: string;
+				readonly expectedHeadOid: string;
+				readonly expectedUpstreamCommitCount: number;
+				readonly entries: ReadonlyArray<InteractiveRebaseEntry>;
+			}) =>
+				ipc.startInteractiveRebase(
+					args.repositoryId,
+					args.baseOid,
+					args.expectedBranchRef,
+					args.expectedHeadOid,
+					args.expectedUpstreamCommitCount,
+					args.entries,
+				);
+		}),
+	);
+}
+
 export const historyChangeCommandLayers = Layer.mergeAll(
 	MergeBranch.layer,
 	InspectRebase.layer,
 	RebaseCurrentBranch.layer,
 	CherryPickCommit.layer,
+	InspectInteractiveRebase.layer,
+	StartInteractiveRebase.layer,
 ).pipe(Layer.provideMerge(HistoryChangesIpc.layerTauri));

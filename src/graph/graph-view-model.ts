@@ -16,7 +16,7 @@ import {
 	CachedConflictDraftSchema,
 	TextConflictDraftSchema,
 } from "../conflicts";
-import { OperationActionResultSchema, RebasePlanSchema } from "../history";
+import { OperationActionResultSchema } from "../history";
 import { CommandErrorSchema } from "../ipc/command-error";
 import type { PullRequestStateKey } from "../pull-requests";
 import {
@@ -35,7 +35,10 @@ import {
 	BranchErrorSchema,
 } from "./graph-branch-state";
 import { GraphDataSchema } from "./graph-data";
-import { historyViewMessages } from "./graph-history-messages";
+import {
+	historyViewMessages,
+	historyViewModelFields,
+} from "./graph-history-messages";
 import { GraphSnapshotSchema, HistoryPageSchema } from "./graph-ipc-schemas";
 import {
 	OperationDialogState,
@@ -110,8 +113,7 @@ export const GraphViewModel = Schema.Struct({
 	operationDialogRevision: Schema.Finite,
 	operationError: Schema.NullOr(OperationErrorSchema),
 	operationNotice: Schema.NullOr(OperationNoticeSchema),
-	rebaseDialog: Schema.NullOr(RebasePlanSchema),
-	rebaseDialogRevision: Schema.Finite,
+	...historyViewModelFields,
 	openConflictViewOnReload: Schema.Boolean,
 	autoOpenConflictArmed: Schema.Boolean,
 	reloadingFromCompletedRevision: Schema.NullOr(Schema.Finite),

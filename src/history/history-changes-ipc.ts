@@ -2,12 +2,17 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { Context, Effect, Layer, Schema } from "effect";
 import type {
 	CommandError,
+	InteractiveRebaseEntry,
+	InteractiveRebasePlan,
 	OperationActionResult,
 	RebasePlan,
 	RepositoryId,
 } from "../ipc/bindings";
 import { toCommandError } from "../ipc/command-error";
-import { RebasePlanSchema } from "./history-changes-ipc-schemas";
+import {
+	InteractiveRebasePlanSchema,
+	RebasePlanSchema,
+} from "./history-changes-ipc-schemas";
 import { OperationActionResultSchema } from "./operations-ipc-schemas";
 
 interface HistoryChangesTransport {
@@ -45,6 +50,20 @@ interface HistoryChangesService {
 		commit: string,
 		expectedHeadRef: string | null,
 		expectedHeadOid: string,
+	) => Effect.Effect<OperationActionResult, CommandError>;
+	readonly inspectInteractiveRebase: (
+		repositoryId: RepositoryId,
+		baseCommit: string,
+		expectedHeadRef: string,
+		expectedHeadOid: string,
+	) => Effect.Effect<InteractiveRebasePlan, CommandError>;
+	readonly startInteractiveRebase: (
+		repositoryId: RepositoryId,
+		baseOid: string,
+		expectedBranchRef: string,
+		expectedHeadOid: string,
+		expectedUpstreamCommitCount: number,
+		entries: ReadonlyArray<InteractiveRebaseEntry>,
 	) => Effect.Effect<OperationActionResult, CommandError>;
 }
 
@@ -145,6 +164,39 @@ export function makeHistoryChangesService(
 				"cherry_pick_commit",
 				"Failed to cherry-pick commit.",
 				{ repositoryId, commit, expectedHeadRef, expectedHeadOid },
+			),
+		inspectInteractiveRebase: (
+			repositoryId,
+			baseCommit,
+			expectedHeadRef,
+			expectedHeadOid,
+		) =>
+			invokeDecoded(
+				InteractiveRebasePlanSchema,
+				"inspect_interactive_rebase",
+				"Failed to inspect interactive rebase.",
+				{ repositoryId, baseCommit, expectedHeadRef, expectedHeadOid },
+			),
+		startInteractiveRebase: (
+			repositoryId,
+			baseOid,
+			expectedBranchRef,
+			expectedHeadOid,
+			expectedUpstreamCommitCount,
+			entries,
+		) =>
+			invokeDecoded(
+				OperationActionResultSchema,
+				"start_interactive_rebase",
+				"Failed to run interactive rebase.",
+				{
+					repositoryId,
+					baseOid,
+					expectedBranchRef,
+					expectedHeadOid,
+					expectedUpstreamCommitCount,
+					entries,
+				},
 			),
 	};
 }

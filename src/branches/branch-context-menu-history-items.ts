@@ -12,6 +12,7 @@ import {
 } from "./branch-context-menu-items";
 import {
 	branchContextMenuCherryPickItemRef,
+	branchContextMenuInteractiveRebaseItemRef,
 	branchContextMenuMergeItemRef,
 	branchContextMenuRebaseItemRef,
 	BranchContextMenuFocusTarget,
@@ -153,6 +154,47 @@ export function renderBranchHistoryItems<Msg>(
 			options,
 		),
 	];
+}
+
+export function canInteractiveRebaseTarget(
+	history: BranchContextMenuHistoryContext,
+): boolean {
+	return (
+		history.targetIsHeadAncestor &&
+		branchHistoryBlocker(history, false) === null
+	);
+}
+
+/** "Interactive rebase from …" for an ancestor of HEAD (AC-058, AC-071). */
+export function renderInteractiveRebaseItem<Msg>(
+	h: Html.H<Msg>,
+	target: {
+		readonly baseCommit: string;
+		readonly baseLabel: string;
+	},
+	options: HistoryItemOptions<Msg>,
+): View.Content<Msg> {
+	if (!options.history.targetIsHeadAncestor) {
+		return View.text("");
+	}
+	return renderHistoryItem(
+		h,
+		{
+			ref: branchContextMenuInteractiveRebaseItemRef,
+			action: "interactive-rebase",
+			focusTarget: BranchContextMenuFocusTarget.InteractiveRebase(),
+			icon: menuIconRebase(h),
+			label: `Interactive rebase from ${target.baseLabel}\u2026`,
+			blocker: branchHistoryBlocker(options.history, false),
+			onClick: options.handlers.onInteractiveRebase(
+				target.baseCommit,
+				target.baseLabel,
+				options.history.currentBranchRef ?? "",
+				options.history.headCommit ?? "",
+			),
+		},
+		options,
+	);
 }
 
 export function canCherryPickCommit(

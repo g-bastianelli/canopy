@@ -23,6 +23,7 @@ function focusTargetKey(target: BranchContextMenuFocusTarget): string {
 		DeleteRemote: ({ index }) => `delete-remote:${index}`,
 		Merge: () => "merge",
 		Rebase: () => "rebase",
+		InteractiveRebase: () => "interactive-rebase",
 		CherryPick: () => "cherry-pick",
 	});
 }

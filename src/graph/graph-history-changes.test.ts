@@ -6,16 +6,21 @@ import { Locator } from "effect/ui/testing";
 import { OperationStateKey } from "../components";
 import {
 	CherryPickCommit,
+	InspectInteractiveRebase,
 	InspectRebase,
+	InteractiveRebaseDialog,
+	InteractiveRebaseDialogEvents,
 	MergeBranch,
 	RebaseConfirmDialog,
 	RebaseConfirmDialogEvents,
 	RebaseCurrentBranch,
+	StartInteractiveRebase,
 } from "../history";
 import type {
 	CommandError,
 	GraphCommit,
 	GraphSnapshot,
+	InteractiveRebasePlan,
 	RebasePlan,
 	WorkingCopyStatus,
 } from "../ipc/bindings";
@@ -604,6 +609,161 @@ describe("GraphView history changes (NOT-1005)", () => {
 					.expect(Locator.text(gitError.message))
 					.toExist()
 					.expectNone();
+			}),
+	);
+
+	it.effect(
+		"starts an interactive rebase from an ancestor of HEAD, opens the editor, runs on confirm, and surfaces merge-commit refusals without retrying (AC-058, AC-059, AC-060, AC-071, AC-093)",
+		() =>
+			Effect.gen(function* () {
+				const snapshot = makeSnapshot();
+				const scene = yield* loadGraphScene("repo-irebase", snapshot);
+
+				// Non-ancestor commit (TOPIC_HASH) does NOT offer interactive rebase.
+				scene
+					.fire(Locator.attr("data-commit-hash", TOPIC_HASH), "contextmenu", {
+						x: 90,
+						y: 120,
+					})
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(Locator.attr("data-branch-action", "interactive-rebase"))
+					.toBeAbsent()
+					.fireDocument("keydown", { key: "Escape" })
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true });
+
+				// Ancestor commit (BASE_HASH) offers Interactive rebase; disabled while another operation runs (AC-071).
+				scene
+					.shared(OperationStateKey, {
+						runningByRepository: { "repo-irebase": "commit" },
+					})
+					.fire(Locator.attr("data-commit-hash", BASE_HASH), "contextmenu", {
+						x: 90,
+						y: 180,
+					})
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(
+						HtmlLocator.role("menuitem", {
+							name: `Interactive rebase from ${BASE_HASH.slice(0, 7)}\u2026`,
+						}),
+					)
+					.toBeDisabled()
+					.fireDocument("keydown", { key: "Escape" })
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true });
+
+				// Clear gate -> click Interactive rebase -> inspect refuses merge commit -> shown in error surface, not retried (AC-060, AC-093).
+				const mergeRefusal: CommandError = {
+					message:
+						"Cannot interactively rebase from 1111111 because the range contains 1 merge commit, and Canopy does not support rebasing across merge commits.",
+					output: "",
+					command: null,
+					exitCode: null,
+					failureClass: { kind: "Other" },
+				};
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.fire(Locator.attr("data-commit-hash", BASE_HASH), "contextmenu", {
+						x: 90,
+						y: 180,
+					})
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.click(
+						HtmlLocator.role("menuitem", {
+							name: `Interactive rebase from ${BASE_HASH.slice(0, 7)}\u2026`,
+						}),
+					)
+					.expectExact(InspectInteractiveRebase)
+					.fail(InspectInteractiveRebase, mergeRefusal)
+					.expect(Locator.text(mergeRefusal.message))
+					.toExist()
+					.expectNone();
+
+				// Inspect succeeds -> InteractiveRebaseDialog opens -> confirm runs StartInteractiveRebase and reloads.
+				const interactivePlan: InteractiveRebasePlan = {
+					branch: "main",
+					branchRef: "refs/heads/main",
+					headOid: MAIN_HASH,
+					baseOid: BASE_HASH,
+					baseShortOid: BASE_HASH.slice(0, 7),
+					baseSubject: "Initial commit",
+					commits: [
+						{
+							oid: MAIN_HASH,
+							shortOid: MAIN_HASH.slice(0, 7),
+							subject: "Main work",
+							message: "Main work",
+							authorName: "Ada Lovelace",
+						},
+					],
+					upstream: "origin/main",
+					upstreamCommitCount: 1,
+				};
+				scene
+					.fire(Locator.attr("data-commit-hash", BASE_HASH), "contextmenu", {
+						x: 90,
+						y: 180,
+					})
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.click(
+						HtmlLocator.role("menuitem", {
+							name: `Interactive rebase from ${BASE_HASH.slice(0, 7)}\u2026`,
+						}),
+					)
+					.expectExact(InspectInteractiveRebase)
+					.resolve(InspectInteractiveRebase, interactivePlan)
+					.expectNone()
+					.childEmit(
+						InteractiveRebaseDialog,
+						"interactive-rebase-dialog-1",
+						InteractiveRebaseDialogEvents.Confirmed({
+							baseOid: BASE_HASH,
+							expectedBranchRef: "refs/heads/main",
+							expectedHeadOid: MAIN_HASH,
+							expectedUpstreamCommitCount: 1,
+							entries: [
+								{
+									oid: MAIN_HASH,
+									action: "reword",
+									message: "Reworded main work",
+								},
+							],
+						}),
+					)
+					.expectExact(StartInteractiveRebase)
+					.resolve(StartInteractiveRebase, {
+						operation: "rebase",
+						command: `git rebase -i --no-autosquash --no-rebase-merges --no-update-refs --end-of-options ${BASE_HASH}`,
+						outcome: { kind: "completed" },
+						notice: null,
+					})
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-irebase",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot,
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 2,
+						}),
+					);
 			}),
 	);
 });

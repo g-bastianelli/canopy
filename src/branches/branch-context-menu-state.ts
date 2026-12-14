@@ -29,6 +29,10 @@ export const branchContextMenuCherryPickItemRef = Html.ref(
 	"BranchContextMenuCherryPickItem",
 	"button",
 );
+export const branchContextMenuInteractiveRebaseItemRef = Html.ref(
+	"BranchContextMenuInteractiveRebaseItem",
+	"button",
+);
 
 export function branchContextMenuDeleteRemoteItemRef(index: number) {
 	return Html.ref(`BranchContextMenuDeleteRemoteItem:${index}`, "button");
@@ -41,6 +45,7 @@ export const BranchContextMenuFocusTarget = UiSchema.TaggedEnum({
 	DeleteRemote: { index: Schema.Finite },
 	Merge: {},
 	Rebase: {},
+	InteractiveRebase: {},
 	CherryPick: {},
 });
 export type BranchContextMenuFocusTarget =
@@ -130,9 +135,15 @@ export interface BranchContextMenuHandlers<Msg> {
 		expectedHeadRef: string | null,
 		expectedHeadOid: string,
 	) => Msg;
+	readonly onInteractiveRebase: (
+		baseCommit: string,
+		baseLabel: string,
+		expectedHeadRef: string,
+		expectedHeadOid: string,
+	) => Msg;
 }
 
-/** Repository state the merge, rebase and cherry-pick entries depend on. */
+/** Repository state the merge, rebase, interactive rebase and cherry-pick entries depend on. */
 export interface BranchContextMenuHistoryContext {
 	readonly currentBranch: string | null;
 	readonly currentBranchRef: string | null;
@@ -140,6 +151,7 @@ export interface BranchContextMenuHistoryContext {
 	readonly headIsLossyBranch: boolean;
 	readonly operationInProgress: string | null;
 	readonly targetIsMergeCommit: boolean;
+	readonly targetIsHeadAncestor: boolean;
 }
 
 export function focusBranchContextMenuCommand(
@@ -180,6 +192,7 @@ export function focusBranchContextMenuItemCommand(
 		DeleteRemote: ({ index }) => branchContextMenuDeleteRemoteItemRef(index),
 		Merge: () => branchContextMenuMergeItemRef,
 		Rebase: () => branchContextMenuRebaseItemRef,
+		InteractiveRebase: () => branchContextMenuInteractiveRebaseItemRef,
 		CherryPick: () => branchContextMenuCherryPickItemRef,
 	});
 	return HtmlCommand.Focus.make({ ref }).pipe(Command.asNoop);

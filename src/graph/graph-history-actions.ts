@@ -2,13 +2,17 @@ import { Command } from "effect/ui";
 import { type OperationStateValue, readOperationGate } from "../components";
 import {
 	CherryPickCommit,
+	InspectInteractiveRebase,
 	InspectRebase,
 	MergeBranch,
 	RebaseCurrentBranch,
 	rebaseNeedsConfirmation,
+	StartInteractiveRebase,
 } from "../history";
 import type {
 	CommandError,
+	InteractiveRebaseEntry,
+	InteractiveRebasePlan,
 	OperationActionResult,
 	RebasePlan,
 } from "../ipc/bindings";
@@ -168,6 +172,68 @@ export function planConfirmedRebase(
 		return null;
 	}
 	return rebaseCommand(repositoryId, args);
+}
+
+export function planInspectInteractiveRebase(
+	repositoryId: string,
+	operations: OperationStateValue,
+	args: {
+		readonly baseCommit: string;
+		readonly baseLabel: string;
+		readonly expectedHeadRef: string;
+		readonly expectedHeadOid: string;
+	},
+) {
+	if (
+		readOperationGate(operations, repositoryId).busy ||
+		args.expectedHeadRef.length === 0 ||
+		args.expectedHeadOid.length === 0
+	) {
+		return { patch: { contextMenu: null }, cmd: null };
+	}
+	return {
+		patch: CLEARED_FEEDBACK,
+		cmd: InspectInteractiveRebase.make({
+			repositoryId,
+			baseCommit: args.baseCommit,
+			expectedHeadRef: args.expectedHeadRef,
+			expectedHeadOid: args.expectedHeadOid,
+		}).pipe(
+			Command.match({
+				onSuccess: (plan: InteractiveRebasePlan) =>
+					GraphViewMessage.SucceededInspectInteractiveRebase({ plan }),
+				onFailure: (error: CommandError) =>
+					GraphViewMessage.FailedInspectInteractiveRebase({
+						actionLabel: `Interactive rebase from ${args.baseLabel}`,
+						error,
+					}),
+			}),
+		),
+	};
+}
+
+export function planConfirmedInteractiveRebase(
+	repositoryId: string,
+	operations: OperationStateValue,
+	args: {
+		readonly baseOid: string;
+		readonly expectedBranchRef: string;
+		readonly expectedHeadOid: string;
+		readonly expectedUpstreamCommitCount: number;
+		readonly entries: ReadonlyArray<InteractiveRebaseEntry>;
+	},
+) {
+	if (readOperationGate(operations, repositoryId).busy) {
+		return null;
+	}
+	return StartInteractiveRebase.make({
+		repositoryId,
+		baseOid: args.baseOid,
+		expectedBranchRef: args.expectedBranchRef,
+		expectedHeadOid: args.expectedHeadOid,
+		expectedUpstreamCommitCount: args.expectedUpstreamCommitCount,
+		entries: args.entries,
+	}).pipe(matchOperationResult("Interactive rebase"));
 }
 
 export function planCherryPick(

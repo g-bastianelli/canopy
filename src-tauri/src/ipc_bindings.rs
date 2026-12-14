@@ -20,6 +20,9 @@ use crate::git::fetch::FetchResult;
 use crate::git::graph::GraphSnapshot;
 use crate::git::history::{DEFAULT_HISTORY_PAGE_SIZE, GraphCommit, HistoryPage};
 use crate::git::history_changes::RebasePlan;
+use crate::git::interactive_rebase::{
+    InteractiveRebaseAction, InteractiveRebaseCommit, InteractiveRebaseEntry, InteractiveRebasePlan,
+};
 use crate::git::operations::{OperationActionOutcome, OperationActionResult};
 use crate::git::patch::DiffLineRef;
 use crate::git::pull::{
@@ -168,6 +171,10 @@ pub fn render_typescript_bindings() -> String {
         OperationActionOutcome::decl(&cfg),
         OperationActionResult::decl(&cfg),
         RebasePlan::decl(&cfg),
+        InteractiveRebaseAction::decl(&cfg),
+        InteractiveRebaseCommit::decl(&cfg),
+        InteractiveRebasePlan::decl(&cfg),
+        InteractiveRebaseEntry::decl(&cfg),
         DiscardEntryKind::decl(&cfg),
         DiscardTarget::decl(&cfg),
         DiscardUnstagedResult::decl(&cfg),
@@ -269,6 +276,10 @@ mod tests {
         "export type OperationActionOutcome =",
         "export type OperationActionResult =",
         "export type RebasePlan =",
+        "export type InteractiveRebaseAction =",
+        "export type InteractiveRebaseCommit =",
+        "export type InteractiveRebasePlan =",
+        "export type InteractiveRebaseEntry =",
         "export type DiscardEntryKind =",
         "export type DiscardTarget =",
         "export type DiscardUnstagedResult =",

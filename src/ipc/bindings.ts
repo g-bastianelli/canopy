@@ -115,6 +115,14 @@ export type OperationActionResult = { operation: RepositoryOperation, command: s
 
 export type RebasePlan = { branch: string, branchRef: string, onto: string, ontoRef: string, headOid: string, ontoOid: string, replayedCommitCount: number, mergeCommitCount: number, skippedCommitCount: number, upstream: string | null, upstreamCommitCount: number, };
 
+export type InteractiveRebaseAction = "pick" | "reword" | "squash" | "fixup" | "drop";
+
+export type InteractiveRebaseCommit = { oid: string, shortOid: string, subject: string, message: string, authorName: string, };
+
+export type InteractiveRebasePlan = { branch: string, branchRef: string, headOid: string, baseOid: string, baseShortOid: string, baseSubject: string, commits: Array<InteractiveRebaseCommit>, upstream: string | null, upstreamCommitCount: number, };
+
+export type InteractiveRebaseEntry = { oid: string, action: InteractiveRebaseAction, message: string | null, };
+
 export type DiscardEntryKind = "tracked" | "untracked";
 
 export type DiscardTarget = { pathBytes: Array<number>, kind: DiscardEntryKind, };

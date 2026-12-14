@@ -1,4 +1,9 @@
-import type { CommandError, RebasePlan } from "../ipc/bindings";
+import type {
+	CommandError,
+	InteractiveRebaseEntry,
+	InteractiveRebasePlan,
+	RebasePlan,
+} from "../ipc/bindings";
 import * as historyActions from "./graph-history-actions";
 import type { GraphViewUpdateCtx } from "./graph-view-model";
 
@@ -88,6 +93,65 @@ export const historyUpdateHandlers = {
 	},
 	ClosedRebaseDialog: ($: GraphViewUpdateCtx) =>
 		$.evolve({ rebaseDialog: null }),
+	RequestedInteractiveRebase: (
+		$: GraphViewUpdateCtx,
+		args: {
+			readonly baseCommit: string;
+			readonly baseLabel: string;
+			readonly expectedHeadRef: string;
+			readonly expectedHeadOid: string;
+		},
+	) => {
+		const next = historyActions.planInspectInteractiveRebase(
+			$.props.repositoryId,
+			$.reads.operations,
+			args,
+		);
+		return next.cmd === null
+			? $.evolve(next.patch)
+			: $.evolve(next.patch).run(next.cmd);
+	},
+	SucceededInspectInteractiveRebase: (
+		$: GraphViewUpdateCtx,
+		{ plan }: { readonly plan: InteractiveRebasePlan },
+	) =>
+		$.evolve({
+			interactiveRebaseDialog: plan,
+			interactiveRebaseDialogRevision:
+				$.model.interactiveRebaseDialogRevision + 1,
+		}),
+	FailedInspectInteractiveRebase: (
+		$: GraphViewUpdateCtx,
+		{
+			actionLabel,
+			error,
+		}: { readonly actionLabel: string; readonly error: CommandError },
+	) => $.evolve({ operationError: { action: actionLabel, error } }),
+	ConfirmedInteractiveRebase: (
+		$: GraphViewUpdateCtx,
+		args: {
+			readonly baseOid: string;
+			readonly expectedBranchRef: string;
+			readonly expectedHeadOid: string;
+			readonly expectedUpstreamCommitCount: number;
+			readonly entries: ReadonlyArray<InteractiveRebaseEntry>;
+		},
+	) => {
+		const cmd = historyActions.planConfirmedInteractiveRebase(
+			$.props.repositoryId,
+			$.reads.operations,
+			args,
+		);
+		return cmd === null
+			? $.model
+			: $.evolve({
+					interactiveRebaseDialog: null,
+					operationError: null,
+					operationNotice: null,
+				}).run(cmd);
+	},
+	ClosedInteractiveRebaseDialog: ($: GraphViewUpdateCtx) =>
+		$.evolve({ interactiveRebaseDialog: null }),
 	RequestedCherryPick: (
 		$: GraphViewUpdateCtx,
 		args: {

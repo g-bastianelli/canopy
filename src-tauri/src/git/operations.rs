@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 
@@ -5,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::git::error::{CommandError, FailureClass, combine_output};
+use crate::git::interactive_rebase::{
+    CANOPY_REBASE_DIR_ENV, INTERACTIVE_REBASE_MESSAGE_EDITOR_CMD, active_interactive_rebase_dir,
+};
 use crate::git::runner::{GitRunMode, ProcessOutput, ProcessRunner};
 use crate::git::status::{
     RepositoryOperation, WorkingCopyStatus, read_working_copy_status, resolve_git_dir,
@@ -385,7 +389,7 @@ pub(crate) fn continue_operation(
     };
 
     let stash_state = capture_pre_continue_stash_state(runner, repo_path, operation);
-    let output = runner.run_git_output(repo_path, GitRunMode::Mutation, args)?;
+    let output = run_rebase_or_operation_step(runner, repo_path, operation, args)?;
     classify_step_outcome(
         runner,
         repo_path,
@@ -430,7 +434,7 @@ pub(crate) fn skip_operation(
         )));
     }
 
-    let output = runner.run_git_output(repo_path, GitRunMode::Mutation, args)?;
+    let output = run_rebase_or_operation_step(runner, repo_path, operation, args)?;
     classify_step_outcome(
         runner,
         repo_path,
@@ -439,6 +443,35 @@ pub(crate) fn skip_operation(
         &PreContinueStashState::default(),
         output,
     )
+}
+
+/// Runs a `--continue` or `--skip` step, wiring Canopy's interactive-rebase
+/// message editor when continuing or skipping an interactive rebase started by
+/// Canopy so reword and squash messages are preserved (AC-078, D8).
+fn run_rebase_or_operation_step(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    operation: RepositoryOperation,
+    args: [&str; 2],
+) -> Result<ProcessOutput, CommandError> {
+    if operation == RepositoryOperation::Rebase
+        && let Some(canopy_rebase_dir) = active_interactive_rebase_dir(runner, repo_path)
+    {
+        let env_overrides: [(&str, &OsStr); 2] = [
+            (CANOPY_REBASE_DIR_ENV, canopy_rebase_dir.as_os_str()),
+            (
+                "GIT_EDITOR",
+                OsStr::new(INTERACTIVE_REBASE_MESSAGE_EDITOR_CMD),
+            ),
+        ];
+        return runner.run_git_output_with_env(
+            repo_path,
+            GitRunMode::Mutation,
+            args,
+            env_overrides,
+        );
+    }
+    runner.run_git_output(repo_path, GitRunMode::Mutation, args)
 }
 
 /// Aborts an active merge, rebase, or cherry-pick, restoring the repository to

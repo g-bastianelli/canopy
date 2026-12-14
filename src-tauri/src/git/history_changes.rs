@@ -15,7 +15,7 @@ use crate::git::status::{
 
 const LOCAL_BRANCH_PREFIX: &str = "refs/heads/";
 const REMOTE_BRANCH_PREFIX: &str = "refs/remotes/";
-const EMPTY_TREE_OID: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+pub(super) const EMPTY_TREE_OID: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 /// What a plain rebase of the current branch would replay, read before it
 /// starts so the UI can warn first (AC-056, AC-091, AC-061).
@@ -68,10 +68,10 @@ pub(crate) struct CherryPickArgs<'a> {
     pub(crate) expected_head_oid: &'a str,
 }
 
-struct CurrentBranch {
-    ref_name: String,
-    name: String,
-    head_oid: String,
+pub(super) struct CurrentBranch {
+    pub(super) ref_name: String,
+    pub(super) name: String,
+    pub(super) head_oid: String,
 }
 
 struct BranchTarget {
@@ -90,11 +90,11 @@ fn git_failure(output: ProcessOutput) -> CommandError {
     )
 }
 
-fn trimmed_stdout(output: &ProcessOutput) -> String {
+pub(super) fn trimmed_stdout(output: &ProcessOutput) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
-fn resolve_commit(
+pub(super) fn resolve_commit(
     runner: &ProcessRunner,
     repo_path: &Path,
     rev: &str,
@@ -122,7 +122,7 @@ fn resolve_commit(
     Err(git_failure(output))
 }
 
-fn ensure_no_operation_in_progress(
+pub(super) fn ensure_no_operation_in_progress(
     runner: &ProcessRunner,
     repo_path: &Path,
 ) -> Result<(), CommandError> {
@@ -157,7 +157,7 @@ fn read_symbolic_head(
     Err(git_failure(symref))
 }
 
-fn read_current_branch(
+pub(super) fn read_current_branch(
     runner: &ProcessRunner,
     repo_path: &Path,
     action: &str,
@@ -183,7 +183,7 @@ fn read_current_branch(
     })
 }
 
-fn ensure_current_branch_matches(
+pub(super) fn ensure_current_branch_matches(
     current: &CurrentBranch,
     expected_branch_ref: &str,
     expected_head_oid: &str,
@@ -207,7 +207,7 @@ fn ensure_current_branch_matches(
     Ok(())
 }
 
-fn is_ancestor(
+pub(super) fn is_ancestor(
     runner: &ProcessRunner,
     repo_path: &Path,
     ancestor: &str,
@@ -276,7 +276,7 @@ fn ensure_target_unchanged(target: &BranchTarget, expected_oid: &str) -> Result<
     )))
 }
 
-fn collect_nul_paths(stdout: &[u8], out: &mut BTreeSet<Vec<u8>>) {
+pub(super) fn collect_nul_paths(stdout: &[u8], out: &mut BTreeSet<Vec<u8>>) {
     for path in stdout.split(|&byte| byte == b'\0') {
         if !path.is_empty() {
             out.insert(path.to_vec());
@@ -284,7 +284,7 @@ fn collect_nul_paths(stdout: &[u8], out: &mut BTreeSet<Vec<u8>>) {
     }
 }
 
-fn collect_diff_paths(
+pub(super) fn collect_diff_paths(
     runner: &ProcessRunner,
     repo_path: &Path,
     from_oid: &str,
@@ -305,7 +305,7 @@ fn collect_diff_paths(
 /// (including conflict paths), without touching the index or working tree.
 /// Returns `Ok(Some((result_tree, has_conflicts)))`, or `Ok(None)` when
 /// `merge-tree` cannot compute a 3-way merge (e.g. unrelated histories).
-fn collect_merge_tree_paths(
+pub(super) fn collect_merge_tree_paths(
     runner: &ProcessRunner,
     repo_path: &Path,
     merge_base: Option<&str>,
@@ -366,7 +366,7 @@ fn is_originally_empty_commit(
     Err(git_failure(output))
 }
 
-fn read_rev_list_oids(
+pub(super) fn read_rev_list_oids(
     runner: &ProcessRunner,
     repo_path: &Path,
     revisions: &[&str],
@@ -383,7 +383,7 @@ fn read_rev_list_oids(
         .collect())
 }
 
-fn ensure_no_ignored_collision(
+pub(super) fn ensure_no_ignored_collision(
     runner: &ProcessRunner,
     repo_path: &Path,
     paths: &BTreeSet<Vec<u8>>,
@@ -398,7 +398,7 @@ fn ensure_no_ignored_collision(
     Ok(())
 }
 
-fn count_commits(
+pub(super) fn count_commits(
     runner: &ProcessRunner,
     repo_path: &Path,
     revisions: &[&str],
@@ -412,7 +412,7 @@ fn count_commits(
     })
 }
 
-fn read_upstream(
+pub(super) fn read_upstream(
     runner: &ProcessRunner,
     repo_path: &Path,
 ) -> Result<Option<(String, String)>, CommandError> {
@@ -430,7 +430,7 @@ fn read_upstream(
 /// Counts the commits of `onto..head` that the upstream already contains:
 /// those are the ancestors of the merge bases of `head` and the upstream that
 /// `onto` does not contain.
-fn count_replayed_commits_on_upstream(
+pub(super) fn count_replayed_commits_on_upstream(
     runner: &ProcessRunner,
     repo_path: &Path,
     head_oid: &str,
