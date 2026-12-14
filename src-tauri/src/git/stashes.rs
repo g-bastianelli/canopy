@@ -331,7 +331,7 @@ fn parse_nul_path_list(bytes: &[u8], out: &mut BTreeSet<Vec<u8>>) {
     }
 }
 
-fn find_ignored_path_collision(
+pub(crate) fn find_ignored_path_collision(
     runner: &ProcessRunner,
     repo_path: &Path,
     target_paths: &[Vec<u8>],

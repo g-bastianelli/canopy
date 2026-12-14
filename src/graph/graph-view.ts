@@ -3,7 +3,10 @@ import { Command, Component } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { focusBranchContextMenuItemCommand } from "../branches";
 import { OperationStateKey } from "../components";
-import { historyOperationCommandLayers } from "../history";
+import {
+	historyChangeCommandLayers,
+	historyOperationCommandLayers,
+} from "../history";
 import {
 	OpenPullRequestUrl,
 	PullRequestsIpc,
@@ -49,6 +52,7 @@ import { graphStashCommandLayers } from "./graph-stash-commands";
 import { reloadOnCompletedOperation } from "./graph-operation-reload";
 import { operationUpdateHandlers } from "./graph-operation-update";
 import { stashUpdateHandlers } from "./graph-stash-update";
+import { historyUpdateHandlers } from "./graph-history-update";
 import { createInitialGraphModel } from "./graph-initial-model";
 import {
 	GraphViewEvents,
@@ -241,6 +245,7 @@ export const GraphViewNoDeps = Html.component({
 		...checkoutUpdateHandlers,
 		...stashUpdateHandlers,
 		...operationUpdateHandlers,
+		...historyUpdateHandlers,
 		OpenedConflictView: ($) => {
 			const patch = openConflictViewPatch($.model);
 			return patch !== null ? $.evolve(patch) : $.model;
@@ -284,6 +289,7 @@ export const GraphView = GraphViewNoDeps.pipe(
 			graphCheckoutCommandLayers,
 			graphStashCommandLayers,
 			historyOperationCommandLayers,
+			historyChangeCommandLayers,
 			OpenPullRequestUrl.layer.pipe(
 				Layer.provideMerge(PullRequestsIpc.layerTauri),
 			),

@@ -21,6 +21,9 @@ function focusTargetKey(target: BranchContextMenuFocusTarget): string {
 		Create: () => "create",
 		DeleteLocal: () => "delete-local",
 		DeleteRemote: ({ index }) => `delete-remote:${index}`,
+		Merge: () => "merge",
+		Rebase: () => "rebase",
+		CherryPick: () => "cherry-pick",
 	});
 }
 

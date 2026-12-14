@@ -50,22 +50,10 @@ fn handle_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent) {
     }
 }
 
-/// Starts the Canopy desktop app and blocks until it exits.
-///
-/// # Panics
-///
-/// Panics if the Tauri runtime fails to start, for example when the
-/// window system is unavailable.
-#[expect(
-    clippy::expect_used,
-    reason = "fatal startup failure when the Tauri runtime cannot initialize"
-)]
-pub fn run() {
-    let mut context = tauri::generate_context!();
-    configure_worktree_profile(&mut context);
-
-    let backend = commands::BackendState::new_pending();
-
+fn configure_base_builder(
+    context: &tauri::Context<tauri::Wry>,
+    backend: commands::BackendState,
+) -> tauri::Builder<tauri::Wry> {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -87,8 +75,37 @@ pub fn run() {
         .setup(|app| {
             setup_backend_state(app);
             Ok(())
-        })
-        .invoke_handler(tauri::generate_handler![
+        });
+
+    let builder = if updater::is_plugin_configured(context.config().plugins.0.get("updater")) {
+        builder.plugin(tauri_plugin_updater::Builder::new().build())
+    } else {
+        builder
+    };
+
+    #[cfg(all(feature = "macos-smoke", target_os = "macos", debug_assertions))]
+    let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
+
+    builder
+}
+
+/// Starts the Canopy desktop app and blocks until it exits.
+///
+/// # Panics
+///
+/// Panics if the Tauri runtime fails to start, for example when the
+/// window system is unavailable.
+#[expect(
+    clippy::expect_used,
+    reason = "fatal startup failure when the Tauri runtime cannot initialize"
+)]
+pub fn run() {
+    let mut context = tauri::generate_context!();
+    configure_worktree_profile(&mut context);
+
+    let backend = commands::BackendState::new_pending();
+    let builder =
+        configure_base_builder(&context, backend).invoke_handler(tauri::generate_handler![
             updater::get_update_status,
             updater::check_for_update,
             updater::install_update,
@@ -123,6 +140,10 @@ pub fn run() {
             commands::operations::continue_operation,
             commands::operations::skip_operation,
             commands::operations::abort_operation,
+            commands::history_changes::merge_branch,
+            commands::history_changes::inspect_rebase,
+            commands::history_changes::rebase_current_branch,
+            commands::history_changes::cherry_pick_commit,
             commands::worktrees::open_worktree,
             commands::branches::validate_new_branch_name,
             commands::branches::create_branch,
@@ -145,15 +166,6 @@ pub fn run() {
             commands::sync::get_latest_sync_triggers,
             commands::pull_requests::get_pull_requests,
         ]);
-
-    let builder = if updater::is_plugin_configured(context.config().plugins.0.get("updater")) {
-        builder.plugin(tauri_plugin_updater::Builder::new().build())
-    } else {
-        builder
-    };
-
-    #[cfg(all(feature = "macos-smoke", target_os = "macos", debug_assertions))]
-    let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
 
     let app = builder
         .build(context)

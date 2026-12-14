@@ -17,6 +17,19 @@ export const branchContextMenuCreateItemRef = Html.ref(
 	"button",
 );
 
+export const branchContextMenuMergeItemRef = Html.ref(
+	"BranchContextMenuMergeItem",
+	"button",
+);
+export const branchContextMenuRebaseItemRef = Html.ref(
+	"BranchContextMenuRebaseItem",
+	"button",
+);
+export const branchContextMenuCherryPickItemRef = Html.ref(
+	"BranchContextMenuCherryPickItem",
+	"button",
+);
+
 export function branchContextMenuDeleteRemoteItemRef(index: number) {
 	return Html.ref(`BranchContextMenuDeleteRemoteItem:${index}`, "button");
 }
@@ -26,6 +39,9 @@ export const BranchContextMenuFocusTarget = UiSchema.TaggedEnum({
 	Create: {},
 	DeleteLocal: {},
 	DeleteRemote: { index: Schema.Finite },
+	Merge: {},
+	Rebase: {},
+	CherryPick: {},
 });
 export type BranchContextMenuFocusTarget =
 	typeof BranchContextMenuFocusTarget.Type;
@@ -95,6 +111,35 @@ export interface BranchContextMenuHandlers<Msg> {
 		branch: string,
 		isLossyName: boolean,
 	) => Msg;
+	readonly onMerge: (
+		branchRef: string,
+		displayName: string,
+		commitHash: string,
+		expectedHeadRef: string,
+		expectedHeadOid: string,
+	) => Msg;
+	readonly onRebase: (
+		branchRef: string,
+		displayName: string,
+		commitHash: string,
+		expectedHeadRef: string,
+		expectedHeadOid: string,
+	) => Msg;
+	readonly onCherryPick: (
+		commitHash: string,
+		expectedHeadRef: string | null,
+		expectedHeadOid: string,
+	) => Msg;
+}
+
+/** Repository state the merge, rebase and cherry-pick entries depend on. */
+export interface BranchContextMenuHistoryContext {
+	readonly currentBranch: string | null;
+	readonly currentBranchRef: string | null;
+	readonly headCommit: string | null;
+	readonly headIsLossyBranch: boolean;
+	readonly operationInProgress: string | null;
+	readonly targetIsMergeCommit: boolean;
 }
 
 export function focusBranchContextMenuCommand(
@@ -133,6 +178,9 @@ export function focusBranchContextMenuItemCommand(
 		Create: () => branchContextMenuCreateItemRef,
 		DeleteLocal: () => branchContextMenuDeleteItemRef,
 		DeleteRemote: ({ index }) => branchContextMenuDeleteRemoteItemRef(index),
+		Merge: () => branchContextMenuMergeItemRef,
+		Rebase: () => branchContextMenuRebaseItemRef,
+		CherryPick: () => branchContextMenuCherryPickItemRef,
 	});
 	return HtmlCommand.Focus.make({ ref }).pipe(Command.asNoop);
 }
