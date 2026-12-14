@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { OperationStateKey, readOperationGate } from "../components";
+import { CommandErrorSchema } from "../ipc/command-error";
 import {
 	InteractiveRebaseEntrySchema,
 	InteractiveRebasePlanSchema,
@@ -36,6 +37,7 @@ const InteractiveRebaseDialogMessage = UiSchema.TaggedEnum({
 		anchorOid: Schema.String,
 		value: Schema.String,
 	},
+	ClickedDismissError: {},
 	ClickedStart: {},
 	ClickedCancel: {},
 });
@@ -48,6 +50,7 @@ export const InteractiveRebaseDialogEvents = UiSchema.TaggedEnum({
 		expectedUpstreamCommitCount: Schema.Finite,
 		entries: Schema.Array(InteractiveRebaseEntrySchema),
 	},
+	DismissedError: {},
 	Closed: {},
 });
 export type InteractiveRebaseDialogEvents =
@@ -59,6 +62,8 @@ export const InteractiveRebaseDialog = Html.component({
 	props: Schema.Struct({
 		repositoryId: Schema.String,
 		plan: InteractiveRebasePlanSchema,
+		submitting: Schema.Boolean,
+		submitError: Schema.NullOr(CommandErrorSchema),
 	}),
 	model: InteractiveRebaseListStateSchema,
 	message: InteractiveRebaseDialogMessage,
@@ -68,11 +73,13 @@ export const InteractiveRebaseDialog = Html.component({
 	init: ($) => createInteractiveRebaseList($.props.plan.commits),
 	update: {
 		MovedRow: ($, { index, direction }) =>
+			$.props.submitting ||
 			readOperationGate($.reads.operations, $.props.repositoryId).busy
 				? $.model
 				: $.set(moveInteractiveRebaseRow($.model, index, direction)),
 		ChangedAction: ($, { oid, rawAction }) => {
 			if (
+				$.props.submitting ||
 				readOperationGate($.reads.operations, $.props.repositoryId).busy ||
 				!isInteractiveRebaseAction(rawAction)
 			) {
@@ -81,15 +88,22 @@ export const InteractiveRebaseDialog = Html.component({
 			return $.set(setInteractiveRebaseAction($.model, oid, rawAction));
 		},
 		UpdatedRewordMessage: ($, { oid, value }) =>
+			$.props.submitting ||
 			readOperationGate($.reads.operations, $.props.repositoryId).busy
 				? $.model
 				: $.set(setRewordMessage($.model, oid, value)),
 		UpdatedSquashMessage: ($, { anchorOid, value }) =>
+			$.props.submitting ||
 			readOperationGate($.reads.operations, $.props.repositoryId).busy
 				? $.model
 				: $.set(setSquashMessage($.model, anchorOid, value)),
+		ClickedDismissError: ($) =>
+			$.emit(InteractiveRebaseDialogEvents.DismissedError()),
 		ClickedStart: ($) => {
-			if (readOperationGate($.reads.operations, $.props.repositoryId).busy) {
+			if (
+				$.props.submitting ||
+				readOperationGate($.reads.operations, $.props.repositoryId).busy
+			) {
 				return $.model;
 			}
 			if (validateInteractiveRebaseList($.model) !== null) {
@@ -106,7 +120,10 @@ export const InteractiveRebaseDialog = Html.component({
 				}),
 			);
 		},
-		ClickedCancel: ($) => $.emit(InteractiveRebaseDialogEvents.Closed()),
+		ClickedCancel: ($) =>
+			$.props.submitting
+				? $.model
+				: $.emit(InteractiveRebaseDialogEvents.Closed()),
 	},
 	view: (h, model) =>
 		renderInteractiveRebaseDialog(
@@ -114,6 +131,8 @@ export const InteractiveRebaseDialog = Html.component({
 			h.props.plan,
 			model,
 			readOperationGate(h.reads.operations, h.props.repositoryId),
+			h.props.submitting,
+			h.props.submitError,
 			{
 				onMoveUp: (index) =>
 					InteractiveRebaseDialogMessage.MovedRow({ index, direction: "up" }),
@@ -128,6 +147,7 @@ export const InteractiveRebaseDialog = Html.component({
 						anchorOid,
 						value,
 					}),
+				onDismissError: InteractiveRebaseDialogMessage.ClickedDismissError(),
 				onStart: InteractiveRebaseDialogMessage.ClickedStart(),
 				onCancel: InteractiveRebaseDialogMessage.ClickedCancel(),
 			},

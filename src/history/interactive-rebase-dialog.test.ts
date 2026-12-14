@@ -62,6 +62,8 @@ describe("InteractiveRebaseDialog", () => {
 				const scene = yield* HtmlScene.make(InteractiveRebaseDialog, {
 					repositoryId: "repo-1",
 					plan,
+					submitting: false,
+					submitError: null,
 				});
 
 				scene
@@ -116,6 +118,8 @@ describe("InteractiveRebaseDialog", () => {
 				const scene = yield* HtmlScene.make(InteractiveRebaseDialog, {
 					repositoryId: "repo-1",
 					plan: makePlan(),
+					submitting: false,
+					submitError: null,
 				});
 
 				scene
@@ -150,6 +154,8 @@ describe("InteractiveRebaseDialog", () => {
 						upstream: "origin/feature/rebase",
 						upstreamCommitCount: 2,
 					}),
+					submitting: false,
+					submitError: null,
 				});
 
 				scene

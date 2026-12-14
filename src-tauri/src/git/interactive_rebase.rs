@@ -26,16 +26,20 @@ use crate::git::status::{RepositoryOperation, resolve_git_dir};
 const CANOPY_REBASE_DIR_NAME: &str = "canopy-rebase";
 const CANOPY_REBASE_MESSAGES_DIR: &str = "messages";
 const CANOPY_REBASE_SRC_ENV: &str = "CANOPY_REBASE_SRC";
+const CANOPY_REBASE_EXPECTED_HEAD_ENV: &str = "CANOPY_REBASE_EXPECTED_HEAD";
+const CANOPY_REBASE_EXPECTED_BRANCH_ENV: &str = "CANOPY_REBASE_EXPECTED_BRANCH";
 pub(crate) const CANOPY_REBASE_DIR_ENV: &str = "CANOPY_REBASE_DIR";
 
 /// Constant POSIX shell command passed as `GIT_SEQUENCE_EDITOR` (D8).
-/// All paths enter via environment variables, never interpolated into shell text.
-const SEQUENCE_EDITOR_CMD: &str = "/bin/sh -c 'set -eu; d=\"$(dirname -- \"$1\")/canopy-rebase\"; rm -rf -- \"$d\"; mkdir -p -- \"$d\"; if [ -d \"$CANOPY_REBASE_SRC/messages\" ]; then cp -R -- \"$CANOPY_REBASE_SRC/messages\" \"$d/messages\"; fi; cp -f -- \"$CANOPY_REBASE_SRC/todo\" \"$1\"' _";
+/// Verifies Git's `orig-head` and `head-name` match the confirmed checkout
+/// before writing the staged todo so externally added commits are never dropped.
+const SEQUENCE_EDITOR_CMD: &str = "/bin/sh -c 'set -eu; rd=\"$(dirname -- \"$1\")\"; oh=\"$(cat -- \"$rd/orig-head\" 2>/dev/null || true)\"; hn=\"$(cat -- \"$rd/head-name\" 2>/dev/null || true)\"; if [ \"$oh\" != \"$CANOPY_REBASE_EXPECTED_HEAD\" ] || [ \"$hn\" != \"$CANOPY_REBASE_EXPECTED_BRANCH\" ]; then echo \"Branch or HEAD changed before interactive rebase started. Reload and try again.\" >&2; exit 1; fi; d=\"$rd/canopy-rebase\"; rm -rf -- \"$d\"; mkdir -p -- \"$d\"; if [ -d \"$CANOPY_REBASE_SRC/messages\" ]; then cp -R -- \"$CANOPY_REBASE_SRC/messages\" \"$d/messages\"; fi; cp -f -- \"$CANOPY_REBASE_SRC/todo\" \"$1\"' _";
 
 /// Constant POSIX shell command passed as `GIT_EDITOR` during interactive rebase
-/// and subsequent `--continue` / `--skip` steps (D8, AC-059, AC-078).
-/// Reads only plain message files written by Canopy; never executes repository files.
-pub(crate) const INTERACTIVE_REBASE_MESSAGE_EDITOR_CMD: &str = "/bin/sh -c 'set -eu; d=\"$CANOPY_REBASE_DIR/../done\"; [ -f \"$d\" ] || exit 0; o=\"\"; while IFS=\" \" read -r c h _r || [ -n \"$c\" ]; do case \"$c\" in pick|p|reword|r|squash|s|fixup|f|drop|d|edit|e) o=\"$h\" ;; esac; done < \"$d\"; case \"$o\" in \"\"|*[!0-9a-fA-F]*) exit 0 ;; esac; f=\"$CANOPY_REBASE_DIR/messages/$o.msg\"; if [ -f \"$f\" ]; then cp -f -- \"$f\" \"$1\"; fi' _";
+/// and subsequent `--continue` / `--skip` steps with `-c commit.cleanup=verbatim`
+/// (D8, AC-059, AC-078, AC-090). Canopy's prepared messages survive verbatim
+/// (including `#`-prefixed lines), while untouched Git templates strip comments.
+pub(crate) const INTERACTIVE_REBASE_MESSAGE_EDITOR_CMD: &str = "/bin/sh -c 'set -eu; d=\"$CANOPY_REBASE_DIR/../done\"; [ -f \"$d\" ] || exit 0; o=\"\"; while IFS=\" \" read -r c h _r || [ -n \"$c\" ]; do case \"$c\" in pick|p|reword|r|squash|s|fixup|f|drop|d|edit|e) o=\"$h\" ;; esac; done < \"$d\"; case \"$o\" in \"\"|*[!0-9a-fA-F]*) exit 0 ;; esac; f=\"$CANOPY_REBASE_DIR/messages/$o.msg\"; if [ -f \"$f\" ]; then cp -f -- \"$f\" \"$1\"; else git stripspace --strip-comments < \"$1\" > \"$1.canopy-tmp\" && mv -f -- \"$1.canopy-tmp\" \"$1\"; fi' _";
 
 /// Action applied to one commit in an interactive rebase todo list (AC-058).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -166,6 +170,74 @@ pub(crate) fn active_interactive_rebase_dir(
         .join(CANOPY_REBASE_MESSAGES_DIR)
         .is_dir()
         .then_some(canopy_dir)
+}
+
+/// Checks whether skipping or dropping the stopped commit of a Canopy
+/// interactive rebase would leave `HEAD` at `onto` while a following `squash`
+/// or `fixup` remains in `git-rebase-todo`, which would amend the base commit
+/// outside the confirmed range.
+pub(crate) fn ensure_resume_preserves_rebase_base(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    canopy_rebase_dir: &Path,
+    is_skip: bool,
+) -> Result<(), CommandError> {
+    let Some(rebase_merge_dir) = canopy_rebase_dir.parent() else {
+        return Ok(());
+    };
+    let Ok(onto_bytes) = fs::read(rebase_merge_dir.join("onto")) else {
+        return Ok(());
+    };
+    let onto_oid = String::from_utf8_lossy(&onto_bytes).trim().to_owned();
+    if onto_oid.is_empty() {
+        return Ok(());
+    }
+    let Some(head_oid) = resolve_commit(runner, repo_path, "HEAD")? else {
+        return Ok(());
+    };
+    if head_oid != onto_oid {
+        return Ok(());
+    }
+
+    let Ok(todo_bytes) = fs::read(rebase_merge_dir.join("git-rebase-todo")) else {
+        return Ok(());
+    };
+    let todo_text = String::from_utf8_lossy(&todo_bytes);
+    let next_non_drop_is_combine = todo_text.lines().find_map(|line| {
+        let trimmed = line.trim();
+        let cmd = trimmed.split_whitespace().next()?;
+        match cmd {
+            "squash" | "s" | "fixup" | "f" => Some(true),
+            "pick" | "p" | "reword" | "r" | "edit" | "e" | "exec" | "x" | "break" | "b"
+            | "label" | "l" | "reset" | "t" | "merge" | "m" | "update-ref" | "u" => Some(false),
+            // Skip `drop`, comments, and blank lines when looking for the next effective command.
+            _ => None,
+        }
+    });
+    if next_non_drop_is_combine != Some(true) {
+        return Ok(());
+    }
+
+    if !is_skip {
+        // If there are staged changes relative to HEAD, Continue will create a
+        // new commit above `onto`, so the following squash/fixup combines into
+        // that commit rather than rewriting `onto`.
+        let staged_diff = runner.run_git_output(
+            repo_path,
+            GitRunMode::Read,
+            ["diff", "--cached", "--quiet", "--"],
+        )?;
+        if staged_diff.exit_code == Some(1) {
+            return Ok(());
+        }
+        return Err(CommandError::internal(
+            "Cannot continue with no changes while a following squash or fixup entry remains, because that would rewrite the base commit outside the rebase range. Abort the rebase and adjust the list instead.",
+        ));
+    }
+
+    Err(CommandError::internal(
+        "Cannot skip this commit while a following squash or fixup entry remains, because that would rewrite the base commit outside the rebase range. Abort the rebase and adjust the list instead.",
+    ))
 }
 
 fn short_oid(oid: &str) -> String {
@@ -445,11 +517,75 @@ fn build_message_map(
     Ok(messages)
 }
 
-fn ensure_interactive_rebase_no_ignored_collision(
+fn is_repo_ignore_case(runner: &ProcessRunner, repo_path: &Path) -> bool {
+    runner
+        .run_git_output(
+            repo_path,
+            GitRunMode::Read,
+            ["config", "--bool", "--get", "core.ignorecase"],
+        )
+        .ok()
+        .filter(|output| output.success)
+        .is_some_and(|output| trimmed_stdout(&output).eq_ignore_ascii_case("true"))
+}
+
+fn path_bytes_eq(left: &[u8], right: &[u8], ignore_case: bool) -> bool {
+    if ignore_case {
+        left.eq_ignore_ascii_case(right)
+    } else {
+        left == right
+    }
+}
+
+fn has_path_prefix(path: &[u8], prefix: &[u8], ignore_case: bool) -> bool {
+    if path.len() <= prefix.len() || path.get(prefix.len()) != Some(&b'/') {
+        return false;
+    }
+    path_bytes_eq(&path[..prefix.len()], prefix, ignore_case)
+}
+
+fn find_untracked_path_collision(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    touched_paths: &BTreeSet<Vec<u8>>,
+) -> Result<Option<String>, CommandError> {
+    if touched_paths.is_empty() {
+        return Ok(None);
+    }
+    let ignore_case = is_repo_ignore_case(runner, repo_path);
+    let output = runner.run_git(
+        repo_path,
+        GitRunMode::Read,
+        [
+            "--literal-pathspecs",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ],
+    )?;
+    for untracked in output.stdout.split(|&byte| byte == b'\0') {
+        if untracked.is_empty() {
+            continue;
+        }
+        let collides = touched_paths.iter().any(|target| {
+            path_bytes_eq(untracked, target, ignore_case)
+                || has_path_prefix(untracked, target, ignore_case)
+                || has_path_prefix(target, untracked, ignore_case)
+        });
+        if collides {
+            return Ok(Some(String::from_utf8_lossy(untracked).into_owned()));
+        }
+    }
+    Ok(None)
+}
+
+fn ensure_interactive_rebase_no_path_collision(
     runner: &ProcessRunner,
     repo_path: &Path,
     head_oid: &str,
     base_oid: &str,
+    expected_oids: &[String],
     entries: &[InteractiveRebaseEntry],
 ) -> Result<(), CommandError> {
     let range = format!("{base_oid}..{head_oid}");
@@ -471,13 +607,24 @@ fn ensure_interactive_rebase_no_ignored_collision(
     )?;
     collect_nul_paths(&log_paths.stdout, &mut touched_paths);
 
-    // Simulate the reordered replay against `base_oid` to catch rename-adjusted
-    // ignored-file collisions along the exact todo order.
+    // For entries replayed in their original order on their original parent,
+    // `git log --name-only` already covers every touched path with zero extra
+    // subprocesses. Only simulate merges once order or drops diverge.
     let mut current_tree = base_oid.to_owned();
+    let mut orig_idx = 0_usize;
+    let mut diverged = false;
     for entry in entries {
         if entry.action == InteractiveRebaseAction::Drop {
+            diverged = true;
             continue;
         }
+        if !diverged && expected_oids.get(orig_idx).map(String::as_str) == Some(entry.oid.as_str())
+        {
+            current_tree.clone_from(&entry.oid);
+            orig_idx += 1;
+            continue;
+        }
+        diverged = true;
         let parent_spec = format!("{}^", entry.oid);
         let base = resolve_commit(runner, repo_path, &parent_spec)?
             .unwrap_or_else(|| EMPTY_TREE_OID.to_owned());
@@ -496,6 +643,11 @@ fn ensure_interactive_rebase_no_ignored_collision(
         if has_conflicts {
             break;
         }
+    }
+    if let Some(colliding) = find_untracked_path_collision(runner, repo_path, &touched_paths)? {
+        return Err(CommandError::internal(format!(
+            "Cannot interactively rebase because untracked file `{colliding}` would be overwritten. Move, commit, or remove it first."
+        )));
     }
     ensure_no_ignored_collision(runner, repo_path, &touched_paths, "interactively rebase")
 }
@@ -589,6 +741,36 @@ pub(crate) fn inspect_interactive_rebase(
     })
 }
 
+fn write_staged_rebase_files(
+    entries: &[InteractiveRebaseEntry],
+    message_files: &BTreeMap<String, String>,
+) -> Result<StagingDir, CommandError> {
+    let staging_dir = StagingDir::create().map_err(|error| {
+        CommandError::internal(format!(
+            "Failed to create temporary directory for interactive rebase: {error}"
+        ))
+    })?;
+    let todo = render_interactive_rebase_todo(entries);
+    fs::write(staging_dir.path().join("todo"), todo).map_err(|error| {
+        CommandError::internal(format!("Failed to write interactive rebase todo: {error}"))
+    })?;
+    let messages_dir = staging_dir.path().join(CANOPY_REBASE_MESSAGES_DIR);
+    fs::create_dir_all(&messages_dir).map_err(|error| {
+        CommandError::internal(format!(
+            "Failed to create interactive rebase messages directory: {error}"
+        ))
+    })?;
+    for (oid, content) in message_files {
+        fs::write(messages_dir.join(format!("{oid}.msg")), content).map_err(|error| {
+            CommandError::internal(format!(
+                "Failed to write commit message for {}: {error}",
+                short_oid(oid)
+            ))
+        })?;
+    }
+    Ok(staging_dir)
+}
+
 /// Runs `git rebase -i` using `GIT_SEQUENCE_EDITOR` and `GIT_EDITOR` from the
 /// process environment so the branch is rewritten exactly as the confirmed list
 /// describes without opening any external editor (AC-059, AC-060, AC-061, AC-078, D8).
@@ -633,44 +815,41 @@ pub(crate) fn start_interactive_rebase(
     let expected_oids = read_rev_list_oids(runner, repo_path, &["--reverse", &range])?;
     let message_files = validate_and_build_messages(&expected_oids, args.entries)?;
 
-    ensure_interactive_rebase_no_ignored_collision(
+    ensure_interactive_rebase_no_path_collision(
         runner,
         repo_path,
         &current.head_oid,
         &base_oid,
+        &expected_oids,
         args.entries,
     )?;
 
-    let staging_dir = StagingDir::create().map_err(|error| {
-        CommandError::internal(format!(
-            "Failed to create temporary directory for interactive rebase: {error}"
-        ))
-    })?;
-    let todo = render_interactive_rebase_todo(args.entries);
-    fs::write(staging_dir.path().join("todo"), todo).map_err(|error| {
-        CommandError::internal(format!("Failed to write interactive rebase todo: {error}"))
-    })?;
-    let messages_dir = staging_dir.path().join(CANOPY_REBASE_MESSAGES_DIR);
-    fs::create_dir_all(&messages_dir).map_err(|error| {
-        CommandError::internal(format!(
-            "Failed to create interactive rebase messages directory: {error}"
-        ))
-    })?;
-    for (oid, content) in &message_files {
-        fs::write(messages_dir.join(format!("{oid}.msg")), content).map_err(|error| {
-            CommandError::internal(format!(
-                "Failed to write commit message for {}: {error}",
-                short_oid(oid)
-            ))
-        })?;
-    }
+    // Revalidate branch and HEAD immediately before launching git, in addition
+    // to the atomic `orig-head` / `head-name` guard inside GIT_SEQUENCE_EDITOR.
+    let live_current = read_current_branch(runner, repo_path, "interactively rebase")?;
+    ensure_current_branch_matches(
+        &live_current,
+        args.expected_branch_ref,
+        args.expected_head_oid,
+        "since the interactive rebase was prepared",
+    )?;
+
+    let staging_dir = write_staged_rebase_files(args.entries, &message_files)?;
 
     let git_dir = resolve_git_dir(runner, repo_path)?;
     let canopy_rebase_dir = git_dir.join("rebase-merge").join(CANOPY_REBASE_DIR_NAME);
 
-    let env_overrides: [(&str, &OsStr); 4] = [
+    let env_overrides: [(&str, &OsStr); 6] = [
         (CANOPY_REBASE_SRC_ENV, staging_dir.path().as_os_str()),
         (CANOPY_REBASE_DIR_ENV, canopy_rebase_dir.as_os_str()),
+        (
+            CANOPY_REBASE_EXPECTED_HEAD_ENV,
+            OsStr::new(&live_current.head_oid),
+        ),
+        (
+            CANOPY_REBASE_EXPECTED_BRANCH_ENV,
+            OsStr::new(&live_current.ref_name),
+        ),
         ("GIT_SEQUENCE_EDITOR", OsStr::new(SEQUENCE_EDITOR_CMD)),
         (
             "GIT_EDITOR",
@@ -682,6 +861,8 @@ pub(crate) fn start_interactive_rebase(
         repo_path,
         GitRunMode::Mutation,
         [
+            "-c",
+            "commit.cleanup=verbatim",
             "rebase",
             "-i",
             "--no-autosquash",
@@ -1230,5 +1411,213 @@ mod tests {
             log_messages_reverse(&runner, &repo_dir, &base),
             vec!["second".to_owned(), "Third reworded cleanly".to_owned()]
         );
+    }
+
+    #[test]
+    fn integration_protects_untracked_file_that_becomes_ignored_during_replay() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("repo");
+        init_repo(&runner, &repo_dir);
+
+        let base = commit_file(
+            &runner,
+            &repo_dir,
+            ".gitignore",
+            "secret\n",
+            "ignore secret",
+        );
+        fs::write(repo_dir.join("secret"), "committed secret\n").expect("write secret");
+        git_run(&runner, &repo_dir, ["add", "-f", "secret"]);
+        git_run(&runner, &repo_dir, ["commit", "-m", "force add secret"]);
+        let c1 = git_run(&runner, &repo_dir, ["rev-parse", "HEAD"]);
+
+        git_run(&runner, &repo_dir, ["rm", "secret", ".gitignore"]);
+        git_run(
+            &runner,
+            &repo_dir,
+            ["commit", "-m", "remove secret and ignore"],
+        );
+        let c2 = git_run(&runner, &repo_dir, ["rev-parse", "HEAD"]);
+
+        // Now `secret` is untracked (not ignored at HEAD) and holds user data.
+        fs::write(repo_dir.join("secret"), "precious local work\n").expect("write untracked");
+
+        let err = start_interactive_rebase(
+            &runner,
+            &repo_dir,
+            &StartInteractiveRebaseArgs {
+                base_oid: &base,
+                expected_branch_ref: "refs/heads/main",
+                expected_head_oid: &c2,
+                expected_upstream_commit_count: 0,
+                entries: &[
+                    InteractiveRebaseEntry {
+                        oid: c1,
+                        action: InteractiveRebaseAction::Reword,
+                        message: Some("reworded".to_owned()),
+                    },
+                    InteractiveRebaseEntry {
+                        oid: c2.clone(),
+                        action: InteractiveRebaseAction::Pick,
+                        message: None,
+                    },
+                ],
+            },
+        )
+        .expect_err("must refuse overwriting untracked file that becomes ignored");
+        assert!(err.message.contains("untracked file `secret`"));
+        assert_eq!(
+            fs::read_to_string(repo_dir.join("secret")).expect("secret preserved"),
+            "precious local work\n"
+        );
+    }
+
+    #[test]
+    fn integration_preserves_hash_prefixed_lines_in_reword_and_squash_messages() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("repo");
+        init_repo(&runner, &repo_dir);
+
+        let base = commit_file(&runner, &repo_dir, "f.txt", "0\n", "base");
+        let c1 = commit_file(&runner, &repo_dir, "f.txt", "1\n", "one");
+        let c2 = commit_file(&runner, &repo_dir, "f.txt", "2\n", "two");
+        let c3 = commit_file(&runner, &repo_dir, "g.txt", "3\n", "three");
+
+        let started = start_interactive_rebase(
+            &runner,
+            &repo_dir,
+            &StartInteractiveRebaseArgs {
+                base_oid: &base,
+                expected_branch_ref: "refs/heads/main",
+                expected_head_oid: &c3,
+                expected_upstream_commit_count: 0,
+                entries: &[
+                    InteractiveRebaseEntry {
+                        oid: c2,
+                        action: InteractiveRebaseAction::Reword,
+                        message: Some("#123 fix something\n\n# details".to_owned()),
+                    },
+                    InteractiveRebaseEntry {
+                        oid: c1,
+                        action: InteractiveRebaseAction::Pick,
+                        message: None,
+                    },
+                    InteractiveRebaseEntry {
+                        oid: c3.clone(),
+                        action: InteractiveRebaseAction::Squash,
+                        message: Some("#456 combined".to_owned()),
+                    },
+                ],
+            },
+        )
+        .expect("start stops on c2 conflict");
+        assert_eq!(
+            started.outcome,
+            OperationActionOutcome::StoppedWithConflicts {
+                operation: RepositoryOperation::Rebase,
+                conflict_count: 1,
+            }
+        );
+
+        fs::write(repo_dir.join("f.txt"), "resolved 2\n").expect("resolve c2");
+        git_run(&runner, &repo_dir, ["add", "f.txt"]);
+        let cont1 = continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase), None)
+            .expect("continue after c2");
+        assert_eq!(
+            cont1.outcome,
+            OperationActionOutcome::StoppedWithConflicts {
+                operation: RepositoryOperation::Rebase,
+                conflict_count: 1,
+            }
+        );
+
+        fs::write(repo_dir.join("f.txt"), "resolved 1\n").expect("resolve c1");
+        git_run(&runner, &repo_dir, ["add", "f.txt"]);
+        let done = continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase), None)
+            .expect("continue finishes rebase");
+        assert_eq!(done.outcome, OperationActionOutcome::Completed);
+
+        assert_eq!(
+            log_messages_reverse(&runner, &repo_dir, &base),
+            vec![
+                "#123 fix something\n\n# details".to_owned(),
+                "#456 combined".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn integration_refuses_skip_or_empty_continue_that_would_amend_base_commit() {
+        use crate::git::operations::{abort_operation, skip_operation};
+
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("repo");
+        init_repo(&runner, &repo_dir);
+
+        let base = commit_file(&runner, &repo_dir, "f.txt", "base\n", "base commit");
+        let c1 = commit_file(&runner, &repo_dir, "f.txt", "c1\n", "first");
+        let c2 = commit_file(&runner, &repo_dir, "f.txt", "c2\n", "second");
+        let c3 = commit_file(&runner, &repo_dir, "g.txt", "c3\n", "third");
+
+        // drop c1, pick c2 (conflicts!), squash c3 -> if c2 is resolved empty,
+        // skipping or continuing would let squash c3 amend `base` outside the range.
+        let started = start_interactive_rebase(
+            &runner,
+            &repo_dir,
+            &StartInteractiveRebaseArgs {
+                base_oid: &base,
+                expected_branch_ref: "refs/heads/main",
+                expected_head_oid: &c3,
+                expected_upstream_commit_count: 0,
+                entries: &[
+                    InteractiveRebaseEntry {
+                        oid: c1,
+                        action: InteractiveRebaseAction::Drop,
+                        message: None,
+                    },
+                    InteractiveRebaseEntry {
+                        oid: c2.clone(),
+                        action: InteractiveRebaseAction::Pick,
+                        message: None,
+                    },
+                    InteractiveRebaseEntry {
+                        oid: c3.clone(),
+                        action: InteractiveRebaseAction::Squash,
+                        message: Some("combined".to_owned()),
+                    },
+                ],
+            },
+        )
+        .expect("start stops on c2 conflict");
+        assert_eq!(
+            started.outcome,
+            OperationActionOutcome::StoppedWithConflicts {
+                operation: RepositoryOperation::Rebase,
+                conflict_count: 1,
+            }
+        );
+
+        // Resolve c2 to match base -> staged diff is empty!
+        fs::write(repo_dir.join("f.txt"), "base\n").expect("resolve empty");
+        git_run(&runner, &repo_dir, ["add", "f.txt"]);
+
+        let cont_err =
+            continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase), None)
+                .expect_err("empty continue must refuse rewriting base");
+        assert!(cont_err.message.contains("base commit"));
+
+        let skip_err = skip_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase), None)
+            .expect_err("skip must refuse rewriting base");
+        assert!(skip_err.message.contains("base commit"));
+
+        // Base commit is completely untouched, and abort restores the original branch cleanly.
+        assert_eq!(git_run(&runner, &repo_dir, ["rev-parse", "HEAD"]), base);
+        let aborted = abort_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase), None)
+            .expect("abort succeeds");
+        assert_eq!(aborted.outcome, OperationActionOutcome::Completed);
+        assert_eq!(git_run(&runner, &repo_dir, ["rev-parse", "HEAD"]), c3);
     }
 }

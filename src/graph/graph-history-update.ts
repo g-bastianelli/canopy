@@ -2,10 +2,14 @@ import type {
 	CommandError,
 	InteractiveRebaseEntry,
 	InteractiveRebasePlan,
+	OperationActionResult,
 	RebasePlan,
 } from "../ipc/bindings";
+import { applyGraphPlan } from "./graph-commands";
 import * as historyActions from "./graph-history-actions";
+import { applyOperationActionSuccess } from "./graph-operation-reload";
 import type { GraphViewUpdateCtx } from "./graph-view-model";
+import { transitionRequestedReload } from "./graph-view-transitions";
 
 export const historyUpdateHandlers = {
 	RequestedMerge: (
@@ -119,6 +123,8 @@ export const historyUpdateHandlers = {
 			interactiveRebaseDialog: plan,
 			interactiveRebaseDialogRevision:
 				$.model.interactiveRebaseDialogRevision + 1,
+			interactiveRebaseSubmitting: false,
+			interactiveRebaseError: null,
 		}),
 	FailedInspectInteractiveRebase: (
 		$: GraphViewUpdateCtx,
@@ -137,21 +143,62 @@ export const historyUpdateHandlers = {
 			readonly entries: ReadonlyArray<InteractiveRebaseEntry>;
 		},
 	) => {
+		if ($.model.interactiveRebaseSubmitting) {
+			return $.model;
+		}
 		const cmd = historyActions.planConfirmedInteractiveRebase(
 			$.props.repositoryId,
 			$.reads.operations,
 			args,
 		);
+		// Keep the dialog mounted until git starts so the user's edited list survives a refusal.
 		return cmd === null
 			? $.model
 			: $.evolve({
-					interactiveRebaseDialog: null,
+					interactiveRebaseSubmitting: true,
+					interactiveRebaseError: null,
 					operationError: null,
 					operationNotice: null,
 				}).run(cmd);
 	},
+	SucceededStartInteractiveRebase: (
+		$: GraphViewUpdateCtx,
+		{ result }: { readonly result: OperationActionResult },
+	) =>
+		applyGraphPlan(
+			$,
+			applyOperationActionSuccess(
+				{
+					...$.model,
+					interactiveRebaseDialog: null,
+					interactiveRebaseSubmitting: false,
+					interactiveRebaseError: null,
+				},
+				$.reads.operations,
+				$.props.repositoryId,
+				result,
+			),
+		),
+	FailedStartInteractiveRebase: (
+		$: GraphViewUpdateCtx,
+		{ error }: { readonly error: CommandError },
+	) => {
+		const next = transitionRequestedReload({
+			...$.model,
+			interactiveRebaseSubmitting: false,
+			interactiveRebaseError: error,
+		});
+		return applyGraphPlan($, next);
+	},
+	DismissedInteractiveRebaseError: ($: GraphViewUpdateCtx) =>
+		$.evolve({ interactiveRebaseError: null }),
 	ClosedInteractiveRebaseDialog: ($: GraphViewUpdateCtx) =>
-		$.evolve({ interactiveRebaseDialog: null }),
+		$.model.interactiveRebaseSubmitting
+			? $.model
+			: $.evolve({
+					interactiveRebaseDialog: null,
+					interactiveRebaseError: null,
+				}),
 	RequestedCherryPick: (
 		$: GraphViewUpdateCtx,
 		args: {

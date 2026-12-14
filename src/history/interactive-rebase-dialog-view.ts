@@ -1,7 +1,8 @@
 import { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
-import type { OperationGate } from "../components";
+import { type OperationGate, renderCommandErrorNotice } from "../components";
 import type {
+	CommandError,
 	InteractiveRebaseAction,
 	InteractiveRebasePlan,
 } from "../ipc/bindings";
@@ -21,6 +22,7 @@ export interface InteractiveRebaseViewHandlers<Msg> {
 	readonly onChangeAction: (oid: string, rawAction: string) => Msg;
 	readonly onUpdateRewordMessage: (oid: string, value: string) => Msg;
 	readonly onUpdateSquashMessage: (anchorOid: string, value: string) => Msg;
+	readonly onDismissError: Msg;
 	readonly onStart: Msg;
 	readonly onCancel: Msg;
 }
@@ -213,13 +215,16 @@ export function renderInteractiveRebaseDialog<Msg>(
 	plan: InteractiveRebasePlan,
 	list: InteractiveRebaseListState,
 	gate: OperationGate,
+	submitting: boolean,
+	submitError: CommandError | null,
 	handlers: InteractiveRebaseViewHandlers<Msg>,
 ) {
 	const validationError = validateInteractiveRebaseList(list);
 	const metadata = describeRowCombineMetadata(list);
 	const resultingCount = countResultingCommits(list);
 	const upstream = plan.upstream ?? "the upstream";
-	const startDisabled = gate.busy || validationError !== null;
+	const controlsDisabled = gate.busy || submitting;
+	const startDisabled = controlsDisabled || validationError !== null;
 	const startTitle = gate.busy
 		? `Unavailable while ${gate.operation ?? "a git operation"} is running`
 		: (validationError ?? undefined);
@@ -276,11 +281,18 @@ export function renderInteractiveRebaseDialog<Msg>(
 								index,
 								list.rows.length,
 								metadata.get(row.oid),
-								gate.busy,
+								controlsDisabled,
 								handlers,
 							),
 						),
 					),
+				submitError !== null
+					? renderCommandErrorNotice(h, {
+							action: "Interactive rebase",
+							error: submitError,
+							onDismiss: handlers.onDismissError,
+						})
+					: View.text(""),
 				validationError !== null
 					? h.div
 							.class("branch-dialog-error", "interactive-rebase-validation")
@@ -306,15 +318,19 @@ export function renderInteractiveRebaseDialog<Msg>(
 						h.button
 							.attr("type", "button")
 							.class("shell-button", "shell-button-ghost")
+							.disabled(submitting)
 							.on("click", handlers.onCancel)
 							.children("Cancel"),
 						h.button
 							.attr("type", "button")
 							.class("shell-button", "shell-button-primary")
 							.disabled(startDisabled)
-							.attrs(startTitle !== undefined ? { title: startTitle } : {})
+							.attrs({
+								...(startTitle !== undefined ? { title: startTitle } : {}),
+								...(submitting ? { "aria-busy": "true" } : {}),
+							})
 							.on("click", handlers.onStart)
-							.children("Start rebase"),
+							.children(submitting ? "Starting rebase\u2026" : "Start rebase"),
 					),
 				),
 			),

@@ -2891,6 +2891,7 @@ body {
 
 .interactive-rebase-dialog {
 	width: min(740px, calc(100vw - 48px));
+	max-width: min(740px, calc(100vw - 48px));
 	max-height: min(82vh, 760px);
 	overflow: hidden;
 }

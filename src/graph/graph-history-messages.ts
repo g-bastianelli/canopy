@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import {
 	InteractiveRebaseEntrySchema,
 	InteractiveRebasePlanSchema,
+	OperationActionResultSchema,
 	RebasePlanSchema,
 } from "../history";
 import { CommandErrorSchema } from "../ipc/command-error";
@@ -11,6 +12,8 @@ export const historyViewModelFields = {
 	rebaseDialogRevision: Schema.Finite,
 	interactiveRebaseDialog: Schema.NullOr(InteractiveRebasePlanSchema),
 	interactiveRebaseDialogRevision: Schema.Finite,
+	interactiveRebaseSubmitting: Schema.Boolean,
+	interactiveRebaseError: Schema.NullOr(CommandErrorSchema),
 } as const;
 
 export const historyViewMessages = {
@@ -60,6 +63,9 @@ export const historyViewMessages = {
 		expectedUpstreamCommitCount: Schema.Finite,
 		entries: Schema.Array(InteractiveRebaseEntrySchema),
 	},
+	SucceededStartInteractiveRebase: { result: OperationActionResultSchema },
+	FailedStartInteractiveRebase: { error: CommandErrorSchema },
+	DismissedInteractiveRebaseError: {},
 	ClosedInteractiveRebaseDialog: {},
 	RequestedCherryPick: {
 		commitHash: Schema.String,

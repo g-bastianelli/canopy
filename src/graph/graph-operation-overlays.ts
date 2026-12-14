@@ -118,9 +118,15 @@ export function renderInteractiveRebaseDialogOverlay(
 	}
 	return InteractiveRebaseDialog(h, {
 		key: `interactive-rebase-dialog-${model.interactiveRebaseDialogRevision}`,
-		props: { repositoryId, plan: model.interactiveRebaseDialog },
+		props: {
+			repositoryId,
+			plan: model.interactiveRebaseDialog,
+			submitting: model.interactiveRebaseSubmitting,
+			submitError: model.interactiveRebaseError,
+		},
 		onEmit: {
 			Confirmed: (args) => GraphViewMessage.ConfirmedInteractiveRebase(args),
+			DismissedError: () => GraphViewMessage.DismissedInteractiveRebaseError(),
 			Closed: () => GraphViewMessage.ClosedInteractiveRebaseDialog(),
 		},
 	});

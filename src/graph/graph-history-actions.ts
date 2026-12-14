@@ -233,7 +233,14 @@ export function planConfirmedInteractiveRebase(
 		expectedHeadOid: args.expectedHeadOid,
 		expectedUpstreamCommitCount: args.expectedUpstreamCommitCount,
 		entries: args.entries,
-	}).pipe(matchOperationResult("Interactive rebase"));
+	}).pipe(
+		Command.match({
+			onSuccess: (result: OperationActionResult) =>
+				GraphViewMessage.SucceededStartInteractiveRebase({ result }),
+			onFailure: (error: CommandError) =>
+				GraphViewMessage.FailedStartInteractiveRebase({ error }),
+		}),
+	);
 }
 
 export function planCherryPick(

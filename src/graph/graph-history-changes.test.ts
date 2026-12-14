@@ -707,6 +707,14 @@ describe("GraphView history changes (NOT-1005)", () => {
 					upstream: "origin/main",
 					upstreamCommitCount: 1,
 				};
+				// Inspect succeeds -> InteractiveRebaseDialog opens -> failure retains dialog & shows error without retrying -> retry succeeds and closes.
+				const startFailure: CommandError = {
+					message: "error: cannot rebase: You have unstaged changes.",
+					output: "error: cannot rebase: You have unstaged changes.",
+					command: `git rebase -i ${BASE_HASH}`,
+					exitCode: 1,
+					failureClass: { kind: "Other" },
+				};
 				scene
 					.fire(Locator.attr("data-commit-hash", BASE_HASH), "contextmenu", {
 						x: 90,
@@ -741,12 +749,7 @@ describe("GraphView history changes (NOT-1005)", () => {
 						}),
 					)
 					.expectExact(StartInteractiveRebase)
-					.resolve(StartInteractiveRebase, {
-						operation: "rebase",
-						command: `git rebase -i --no-autosquash --no-rebase-merges --no-update-refs --end-of-options ${BASE_HASH}`,
-						outcome: { kind: "completed" },
-						notice: null,
-					})
+					.fail(StartInteractiveRebase, startFailure)
 					.expectExact(
 						ReloadGraphPages.make({
 							repositoryId: "repo-irebase",
@@ -762,6 +765,49 @@ describe("GraphView history changes (NOT-1005)", () => {
 							workingCopy: EMPTY_WORKING_COPY_STATUS,
 							workingCopyError: null,
 							generation: 2,
+						}),
+					)
+					.expectNone()
+					// Same dialog key stays mounted so the user's edited plan is retained; confirming again succeeds.
+					.childEmit(
+						InteractiveRebaseDialog,
+						"interactive-rebase-dialog-1",
+						InteractiveRebaseDialogEvents.Confirmed({
+							baseOid: BASE_HASH,
+							expectedBranchRef: "refs/heads/main",
+							expectedHeadOid: MAIN_HASH,
+							expectedUpstreamCommitCount: 1,
+							entries: [
+								{
+									oid: MAIN_HASH,
+									action: "reword",
+									message: "Reworded main work",
+								},
+							],
+						}),
+					)
+					.expectExact(StartInteractiveRebase)
+					.resolve(StartInteractiveRebase, {
+						operation: "rebase",
+						command: `git rebase -i --no-autosquash --no-rebase-merges --no-update-refs --end-of-options ${BASE_HASH}`,
+						outcome: { kind: "completed" },
+						notice: null,
+					})
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-irebase",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot,
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 3,
 						}),
 					);
 			}),
