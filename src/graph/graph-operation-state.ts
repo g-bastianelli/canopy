@@ -4,7 +4,7 @@ import {
 	ActiveRepositoryOperationSchema,
 	SkippableOperationSchema,
 } from "../history";
-import type { WorkingCopyStatus } from "../ipc/bindings";
+import type { HeadState, RebasePlan, WorkingCopyStatus } from "../ipc/bindings";
 import { CommandErrorSchema } from "../ipc/command-error";
 
 export const OperationErrorSchema = Schema.Struct({
@@ -42,7 +42,7 @@ export const OperationDialogState = UiSchema.TaggedEnum({
 });
 export type OperationDialogState = typeof OperationDialogState.Type;
 
-export function retainOperationDialog(
+function retainOperationDialog(
 	dialog: OperationDialogState | null,
 	workingCopy: WorkingCopyStatus,
 ): OperationDialogState | null {
@@ -60,4 +60,35 @@ export function retainOperationDialog(
 		ContinueEmptyRebase: () => workingCopy.canSkipOperation,
 	});
 	return validForWorkingCopy ? dialog : null;
+}
+
+export function retainOperationDialogs(
+	model: {
+		readonly operationDialog: OperationDialogState | null;
+		readonly rebaseDialog: RebasePlan | null;
+	},
+	head: HeadState,
+	workingCopy: WorkingCopyStatus,
+) {
+	return {
+		operationDialog: retainOperationDialog(model.operationDialog, workingCopy),
+		rebaseDialog: retainRebaseDialog(model.rebaseDialog, head, workingCopy),
+	};
+}
+
+function retainRebaseDialog(
+	dialog: RebasePlan | null,
+	head: HeadState,
+	workingCopy: WorkingCopyStatus,
+): RebasePlan | null {
+	if (
+		dialog === null ||
+		workingCopy.operation !== "none" ||
+		head.kind !== "branch" ||
+		head.refName !== dialog.branchRef ||
+		head.commit !== dialog.headOid
+	) {
+		return null;
+	}
+	return dialog;
 }

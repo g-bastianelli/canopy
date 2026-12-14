@@ -34,6 +34,7 @@ function rebaseCommand(
 	args: {
 		readonly ontoRef: string;
 		readonly onto: string;
+		readonly expectedBranchRef: string;
 		readonly expectedHeadOid: string;
 		readonly expectedOntoOid: string;
 		readonly expectedUpstreamCommitCount: number;
@@ -42,6 +43,7 @@ function rebaseCommand(
 	return RebaseCurrentBranch.make({
 		repositoryId,
 		ontoRef: args.ontoRef,
+		expectedBranchRef: args.expectedBranchRef,
 		expectedHeadOid: args.expectedHeadOid,
 		expectedOntoOid: args.expectedOntoOid,
 		expectedUpstreamCommitCount: args.expectedUpstreamCommitCount,
@@ -55,9 +57,15 @@ export function planMerge(
 		readonly branchRef: string;
 		readonly displayName: string;
 		readonly commitHash: string;
+		readonly expectedHeadRef: string;
+		readonly expectedHeadOid: string;
 	},
 ) {
-	if (readOperationGate(operations, repositoryId).busy) {
+	if (
+		readOperationGate(operations, repositoryId).busy ||
+		args.expectedHeadRef.length === 0 ||
+		args.expectedHeadOid.length === 0
+	) {
 		return { patch: { contextMenu: null }, cmd: null };
 	}
 	return {
@@ -66,6 +74,8 @@ export function planMerge(
 			repositoryId,
 			branchRef: args.branchRef,
 			expectedOid: args.commitHash,
+			expectedHeadRef: args.expectedHeadRef,
+			expectedHeadOid: args.expectedHeadOid,
 		}).pipe(matchOperationResult(`Merge ${args.displayName}`)),
 	};
 }
@@ -73,14 +83,30 @@ export function planMerge(
 export function planInspectRebase(
 	repositoryId: string,
 	operations: OperationStateValue,
-	args: { readonly branchRef: string; readonly displayName: string },
+	args: {
+		readonly branchRef: string;
+		readonly displayName: string;
+		readonly commitHash: string;
+		readonly expectedHeadRef: string;
+		readonly expectedHeadOid: string;
+	},
 ) {
-	if (readOperationGate(operations, repositoryId).busy) {
+	if (
+		readOperationGate(operations, repositoryId).busy ||
+		args.expectedHeadRef.length === 0 ||
+		args.expectedHeadOid.length === 0
+	) {
 		return { patch: { contextMenu: null }, cmd: null };
 	}
 	return {
 		patch: CLEARED_FEEDBACK,
-		cmd: InspectRebase.make({ repositoryId, ontoRef: args.branchRef }).pipe(
+		cmd: InspectRebase.make({
+			repositoryId,
+			ontoRef: args.branchRef,
+			expectedOntoOid: args.commitHash,
+			expectedHeadRef: args.expectedHeadRef,
+			expectedHeadOid: args.expectedHeadOid,
+		}).pipe(
 			Command.match({
 				onSuccess: (plan: RebasePlan) =>
 					GraphViewMessage.SucceededInspectRebase({ plan }),
@@ -118,6 +144,7 @@ export function planInspectedRebase(
 		cmd: rebaseCommand(repositoryId, {
 			ontoRef: plan.ontoRef,
 			onto: plan.onto,
+			expectedBranchRef: plan.branchRef,
 			expectedHeadOid: plan.headOid,
 			expectedOntoOid: plan.ontoOid,
 			expectedUpstreamCommitCount: plan.upstreamCommitCount,
@@ -131,6 +158,7 @@ export function planConfirmedRebase(
 	args: {
 		readonly ontoRef: string;
 		readonly onto: string;
+		readonly expectedBranchRef: string;
 		readonly expectedHeadOid: string;
 		readonly expectedOntoOid: string;
 		readonly expectedUpstreamCommitCount: number;
@@ -145,15 +173,25 @@ export function planConfirmedRebase(
 export function planCherryPick(
 	repositoryId: string,
 	operations: OperationStateValue,
-	commitHash: string,
+	args: {
+		readonly commitHash: string;
+		readonly expectedHeadRef: string | null;
+		readonly expectedHeadOid: string;
+	},
 ) {
-	if (readOperationGate(operations, repositoryId).busy) {
+	if (
+		readOperationGate(operations, repositoryId).busy ||
+		args.expectedHeadOid.length === 0
+	) {
 		return { patch: { contextMenu: null }, cmd: null };
 	}
 	return {
 		patch: CLEARED_FEEDBACK,
-		cmd: CherryPickCommit.make({ repositoryId, commit: commitHash }).pipe(
-			matchOperationResult(`Cherry-pick ${commitHash.slice(0, 7)}`),
-		),
+		cmd: CherryPickCommit.make({
+			repositoryId,
+			commit: args.commitHash,
+			expectedHeadRef: args.expectedHeadRef,
+			expectedHeadOid: args.expectedHeadOid,
+		}).pipe(matchOperationResult(`Cherry-pick ${args.commitHash.slice(0, 7)}`)),
 	};
 }

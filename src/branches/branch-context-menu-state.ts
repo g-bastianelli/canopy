@@ -115,14 +115,27 @@ export interface BranchContextMenuHandlers<Msg> {
 		branchRef: string,
 		displayName: string,
 		commitHash: string,
+		expectedHeadRef: string,
+		expectedHeadOid: string,
 	) => Msg;
-	readonly onRebase: (branchRef: string, displayName: string) => Msg;
-	readonly onCherryPick: (commitHash: string) => Msg;
+	readonly onRebase: (
+		branchRef: string,
+		displayName: string,
+		commitHash: string,
+		expectedHeadRef: string,
+		expectedHeadOid: string,
+	) => Msg;
+	readonly onCherryPick: (
+		commitHash: string,
+		expectedHeadRef: string | null,
+		expectedHeadOid: string,
+	) => Msg;
 }
 
 /** Repository state the merge, rebase and cherry-pick entries depend on. */
 export interface BranchContextMenuHistoryContext {
 	readonly currentBranch: string | null;
+	readonly currentBranchRef: string | null;
 	readonly headCommit: string | null;
 	readonly operationInProgress: string | null;
 	readonly targetIsMergeCommit: boolean;

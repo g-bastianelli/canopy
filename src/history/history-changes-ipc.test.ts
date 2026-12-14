@@ -10,12 +10,14 @@ import { rebaseNeedsConfirmation } from "./history-changes-ipc-schemas";
 
 const plan: RebasePlan = {
 	branch: "topic",
+	branchRef: "refs/heads/topic",
 	onto: "main",
 	ontoRef: "refs/heads/main",
 	headOid: "a".repeat(40),
 	ontoOid: "b".repeat(40),
 	replayedCommitCount: 3,
 	mergeCommitCount: 0,
+	skippedCommitCount: 0,
 	upstream: "origin/topic",
 	upstreamCommitCount: 0,
 };
@@ -44,19 +46,30 @@ describe("HistoryChangesIpc", () => {
 					"repo-1",
 					"refs/heads/topic",
 					"c".repeat(40),
+					"refs/heads/main",
+					"b".repeat(40),
 				);
 				const inspected = yield* service.inspectRebase(
 					"repo-1",
 					"refs/heads/main",
+					plan.ontoOid,
+					plan.branchRef,
+					plan.headOid,
 				);
 				yield* service.rebaseCurrentBranch(
 					"repo-1",
 					"refs/heads/main",
+					plan.branchRef,
 					plan.headOid,
 					plan.ontoOid,
 					plan.upstreamCommitCount,
 				);
-				yield* service.cherryPickCommit("repo-1", "d".repeat(40));
+				yield* service.cherryPickCommit(
+					"repo-1",
+					"d".repeat(40),
+					"refs/heads/main",
+					"b".repeat(40),
+				);
 
 				expect(merged).toEqual(completed);
 				expect(inspected).toEqual(plan);
@@ -67,17 +80,26 @@ describe("HistoryChangesIpc", () => {
 							repositoryId: "repo-1",
 							branchRef: "refs/heads/topic",
 							expectedOid: "c".repeat(40),
+							expectedHeadRef: "refs/heads/main",
+							expectedHeadOid: "b".repeat(40),
 						},
 					},
 					{
 						command: "inspect_rebase",
-						args: { repositoryId: "repo-1", ontoRef: "refs/heads/main" },
+						args: {
+							repositoryId: "repo-1",
+							ontoRef: "refs/heads/main",
+							expectedOntoOid: plan.ontoOid,
+							expectedHeadRef: plan.branchRef,
+							expectedHeadOid: plan.headOid,
+						},
 					},
 					{
 						command: "rebase_current_branch",
 						args: {
 							repositoryId: "repo-1",
 							ontoRef: "refs/heads/main",
+							expectedBranchRef: plan.branchRef,
 							expectedHeadOid: plan.headOid,
 							expectedOntoOid: plan.ontoOid,
 							expectedUpstreamCommitCount: 0,
@@ -85,7 +107,12 @@ describe("HistoryChangesIpc", () => {
 					},
 					{
 						command: "cherry_pick_commit",
-						args: { repositoryId: "repo-1", commit: "d".repeat(40) },
+						args: {
+							repositoryId: "repo-1",
+							commit: "d".repeat(40),
+							expectedHeadRef: "refs/heads/main",
+							expectedHeadOid: "b".repeat(40),
+						},
 					},
 				]);
 			}),
@@ -107,7 +134,12 @@ describe("HistoryChangesIpc", () => {
 					invoke: () => Promise.reject(refusal),
 				});
 				const error = yield* Effect.flip(
-					refusing.cherryPickCommit("repo-1", "e".repeat(40)),
+					refusing.cherryPickCommit(
+						"repo-1",
+						"e".repeat(40),
+						"refs/heads/main",
+						"b".repeat(40),
+					),
 				);
 				expect(error).toEqual(refusal);
 
@@ -115,15 +147,24 @@ describe("HistoryChangesIpc", () => {
 					invoke: async () => ({ ...plan, mergeCommitCount: -1 }),
 				});
 				const badPlan = yield* Effect.flip(
-					malformed.inspectRebase("repo-1", "refs/heads/main"),
+					malformed.inspectRebase(
+						"repo-1",
+						"refs/heads/main",
+						plan.ontoOid,
+						plan.branchRef,
+						plan.headOid,
+					),
 				);
 				expect(badPlan.message).toContain("Unexpected IPC response");
 			}),
 	);
 
-	it("asks for confirmation only when merge commits are dropped or pushed commits rewritten (AC-091, AC-061)", () => {
+	it("asks for confirmation when merges are dropped, commits skipped, or pushed commits rewritten (AC-091, AC-061)", () => {
 		expect(rebaseNeedsConfirmation(plan)).toBe(false);
 		expect(rebaseNeedsConfirmation({ ...plan, mergeCommitCount: 1 })).toBe(
+			true,
+		);
+		expect(rebaseNeedsConfirmation({ ...plan, skippedCommitCount: 1 })).toBe(
 			true,
 		);
 		expect(rebaseNeedsConfirmation({ ...plan, upstreamCommitCount: 2 })).toBe(

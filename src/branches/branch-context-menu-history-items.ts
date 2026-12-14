@@ -34,7 +34,11 @@ export function branchHistoryBlocker(
 	if (history.operationInProgress !== null) {
 		return `Finish or abort the ${history.operationInProgress} in progress first`;
 	}
-	if (history.currentBranch === null) {
+	if (
+		history.currentBranch === null ||
+		history.currentBranchRef === null ||
+		history.headCommit === null
+	) {
 		return "Check out a branch first";
 	}
 	if (isLossyName) {
@@ -104,6 +108,8 @@ export function renderBranchHistoryItems<Msg>(
 ): ReadonlyArray<View.Content<Msg>> {
 	const blocker = branchHistoryBlocker(options.history, target.isLossyName);
 	const current = options.history.currentBranch ?? "the current branch";
+	const expectedHeadRef = options.history.currentBranchRef ?? "";
+	const expectedHeadOid = options.history.headCommit ?? "";
 	return [
 		renderHistoryItem(
 			h,
@@ -118,6 +124,8 @@ export function renderBranchHistoryItems<Msg>(
 					target.branchRef,
 					target.displayName,
 					target.commitHash,
+					expectedHeadRef,
+					expectedHeadOid,
 				),
 			},
 			options,
@@ -134,6 +142,9 @@ export function renderBranchHistoryItems<Msg>(
 				onClick: options.handlers.onRebase(
 					target.branchRef,
 					target.displayName,
+					target.commitHash,
+					expectedHeadRef,
+					expectedHeadOid,
 				),
 			},
 			options,
@@ -181,7 +192,11 @@ export function renderCherryPickItem<Msg>(
 			icon: menuIconCherryPick(h),
 			label: `Cherry-pick ${commitHash.slice(0, 7)}`,
 			blocker: cherryPickBlocker(options.history),
-			onClick: options.handlers.onCherryPick(commitHash),
+			onClick: options.handlers.onCherryPick(
+				commitHash,
+				options.history.currentBranchRef,
+				options.history.headCommit ?? "",
+			),
 		},
 		options,
 	);

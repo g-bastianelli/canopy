@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -7,6 +8,7 @@ use crate::git::error::{CommandError, FailureClass};
 use crate::git::history::is_valid_commit_oid;
 use crate::git::operations::{OperationActionResult, classify_started_operation};
 use crate::git::runner::{GitRunMode, ProcessOutput, ProcessRunner};
+use crate::git::stashes::find_ignored_path_collision;
 use crate::git::status::{
     RepositoryOperation, detect_repository_operation_in_git_dir, resolve_git_dir,
 };
@@ -20,14 +22,49 @@ const REMOTE_BRANCH_PREFIX: &str = "refs/remotes/";
 #[serde(rename_all = "camelCase")]
 pub struct RebasePlan {
     pub branch: String,
+    pub branch_ref: String,
     pub onto: String,
     pub onto_ref: String,
     pub head_oid: String,
     pub onto_oid: String,
     pub replayed_commit_count: u32,
     pub merge_commit_count: u32,
+    pub skipped_commit_count: u32,
     pub upstream: Option<String>,
     pub upstream_commit_count: u32,
+}
+
+/// Validated branch and target expectations for starting a merge.
+pub(crate) struct MergeBranchArgs<'a> {
+    pub(crate) branch_ref: &'a str,
+    pub(crate) expected_oid: &'a str,
+    pub(crate) expected_head_ref: &'a str,
+    pub(crate) expected_head_oid: &'a str,
+}
+
+/// Validated branch and target expectations for inspecting a plain rebase.
+pub(crate) struct InspectRebaseArgs<'a> {
+    pub(crate) onto_ref: &'a str,
+    pub(crate) expected_onto_oid: &'a str,
+    pub(crate) expected_head_ref: &'a str,
+    pub(crate) expected_head_oid: &'a str,
+}
+
+/// Validated expectations captured during inspection and checked again under
+/// the mutation lock before starting a plain rebase.
+pub(crate) struct RebaseBranchArgs<'a> {
+    pub(crate) onto_ref: &'a str,
+    pub(crate) expected_branch_ref: &'a str,
+    pub(crate) expected_head_oid: &'a str,
+    pub(crate) expected_onto_oid: &'a str,
+    pub(crate) expected_upstream_commit_count: u32,
+}
+
+/// Validated checkout expectations for cherry-picking a commit.
+pub(crate) struct CherryPickArgs<'a> {
+    pub(crate) commit: &'a str,
+    pub(crate) expected_head_ref: Option<&'a str>,
+    pub(crate) expected_head_oid: &'a str,
 }
 
 struct CurrentBranch {
@@ -101,25 +138,35 @@ fn ensure_no_operation_in_progress(
     )))
 }
 
-fn read_current_branch(
+fn read_symbolic_head(
     runner: &ProcessRunner,
     repo_path: &Path,
-    action: &str,
-) -> Result<CurrentBranch, CommandError> {
+) -> Result<Option<String>, CommandError> {
     let symref = runner.run_git_output(
         repo_path,
         GitRunMode::Read,
         ["symbolic-ref", "--quiet", "HEAD"],
     )?;
-    if !symref.success {
-        if symref.exit_code == Some(1) {
-            return Err(CommandError::internal(format!(
-                "Cannot {action} while HEAD is detached. Check out a branch first."
-            )));
-        }
-        return Err(git_failure(symref));
+    if symref.success {
+        let ref_name = trimmed_stdout(&symref);
+        return Ok((!ref_name.is_empty()).then_some(ref_name));
     }
-    let ref_name = trimmed_stdout(&symref);
+    if symref.exit_code == Some(1) {
+        return Ok(None);
+    }
+    Err(git_failure(symref))
+}
+
+fn read_current_branch(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    action: &str,
+) -> Result<CurrentBranch, CommandError> {
+    let Some(ref_name) = read_symbolic_head(runner, repo_path)? else {
+        return Err(CommandError::internal(format!(
+            "Cannot {action} while HEAD is detached. Check out a branch first."
+        )));
+    };
     let name = ref_name
         .strip_prefix(LOCAL_BRANCH_PREFIX)
         .unwrap_or(&ref_name)
@@ -134,6 +181,30 @@ fn read_current_branch(
         name,
         head_oid,
     })
+}
+
+fn ensure_current_branch_matches(
+    current: &CurrentBranch,
+    expected_branch_ref: &str,
+    expected_head_oid: &str,
+    context: &str,
+) -> Result<(), CommandError> {
+    if current.ref_name != expected_branch_ref {
+        let expected_name = expected_branch_ref
+            .strip_prefix(LOCAL_BRANCH_PREFIX)
+            .unwrap_or(expected_branch_ref);
+        return Err(CommandError::internal(format!(
+            "Current branch changed from {expected_name} to {} {context}. Reload and try again.",
+            current.name
+        )));
+    }
+    if current.head_oid != expected_head_oid {
+        return Err(CommandError::internal(format!(
+            "{} moved {context}. Reload and try again.",
+            current.name
+        )));
+    }
+    Ok(())
 }
 
 fn is_ancestor(
@@ -215,6 +286,45 @@ fn ensure_target_unchanged(target: &BranchTarget, expected_oid: &str) -> Result<
     )))
 }
 
+fn collect_nul_paths(stdout: &[u8], out: &mut BTreeSet<Vec<u8>>) {
+    for path in stdout.split(|&byte| byte == b'\0') {
+        if !path.is_empty() {
+            out.insert(path.to_vec());
+        }
+    }
+}
+
+fn collect_diff_paths(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    from_oid: &str,
+    to_oid: &str,
+    out: &mut BTreeSet<Vec<u8>>,
+) -> Result<(), CommandError> {
+    let output = runner.run_git(
+        repo_path,
+        GitRunMode::Read,
+        ["diff", "--name-only", "-z", from_oid, to_oid, "--"],
+    )?;
+    collect_nul_paths(&output.stdout, out);
+    Ok(())
+}
+
+fn ensure_no_ignored_collision(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    paths: &BTreeSet<Vec<u8>>,
+    action: &str,
+) -> Result<(), CommandError> {
+    let target_paths: Vec<Vec<u8>> = paths.iter().cloned().collect();
+    if let Some(colliding) = find_ignored_path_collision(runner, repo_path, &target_paths)? {
+        return Err(CommandError::internal(format!(
+            "Cannot {action} because ignored file `{colliding}` would be overwritten. Move or remove it first."
+        )));
+    }
+    Ok(())
+}
+
 fn count_commits(
     runner: &ProcessRunner,
     repo_path: &Path,
@@ -282,19 +392,35 @@ fn count_replayed_commits_on_upstream(
 pub(crate) fn merge_branch(
     runner: &ProcessRunner,
     repo_path: &Path,
-    branch_ref: &str,
-    expected_oid: &str,
+    args: &MergeBranchArgs<'_>,
 ) -> Result<OperationActionResult, CommandError> {
     ensure_no_operation_in_progress(runner, repo_path)?;
     let current = read_current_branch(runner, repo_path, "merge")?;
-    let target = resolve_branch_target(runner, repo_path, branch_ref)?;
+    ensure_current_branch_matches(
+        &current,
+        args.expected_head_ref,
+        args.expected_head_oid,
+        "since the menu was opened",
+    )?;
+    let target = resolve_branch_target(runner, repo_path, args.branch_ref)?;
     if target.ref_name == current.ref_name {
         return Err(CommandError::internal(format!(
             "Cannot merge {} into itself.",
             current.name
         )));
     }
-    ensure_target_unchanged(&target, expected_oid)?;
+    ensure_target_unchanged(&target, args.expected_oid)?;
+
+    let mut touched_paths = BTreeSet::new();
+    collect_diff_paths(
+        runner,
+        repo_path,
+        &current.head_oid,
+        &target.oid,
+        &mut touched_paths,
+    )?;
+    ensure_no_ignored_collision(runner, repo_path, &touched_paths, "merge")?;
+
     let output = runner.run_git_output(
         repo_path,
         GitRunMode::Mutation,
@@ -303,33 +429,56 @@ pub(crate) fn merge_branch(
     classify_started_operation(runner, repo_path, RepositoryOperation::Merge, output)
 }
 
-/// Reads what rebasing the current branch onto `onto_ref` would replay: the
-/// merge commits a plain rebase drops (AC-091) and the commits already on the
-/// branch's upstream (AC-061).
+/// Reads what rebasing the current branch would replay: the merge commits a
+/// plain rebase drops (AC-091), patch-equivalent commits Git will skip, and
+/// the commits already on the branch's upstream (AC-061).
 pub(crate) fn inspect_rebase(
     runner: &ProcessRunner,
     repo_path: &Path,
-    onto_ref: &str,
+    args: &InspectRebaseArgs<'_>,
 ) -> Result<RebasePlan, CommandError> {
     ensure_no_operation_in_progress(runner, repo_path)?;
     let current = read_current_branch(runner, repo_path, "rebase")?;
-    let onto = resolve_branch_target(runner, repo_path, onto_ref)?;
+    ensure_current_branch_matches(
+        &current,
+        args.expected_head_ref,
+        args.expected_head_oid,
+        "since the menu was opened",
+    )?;
+    let onto = resolve_branch_target(runner, repo_path, args.onto_ref)?;
     if onto.ref_name == current.ref_name {
         return Err(CommandError::internal(format!(
             "Cannot rebase {} onto itself.",
             current.name
         )));
     }
+    ensure_target_unchanged(&onto, args.expected_onto_oid)?;
+
     let range = format!("{}..{}", onto.oid, current.head_oid);
     let merge_commit_count = count_commits(runner, repo_path, &["--min-parents=2", &range])?;
     // A linear branch whose base already includes `onto` is a no-op in plain
-    // `git rebase`, so nothing is replayed or rewritten on its upstream.
+    // `git rebase`, so nothing is replayed, skipped, or rewritten on its upstream.
     let already_linearly_on_onto =
         merge_commit_count == 0 && is_ancestor(runner, repo_path, &onto.oid, &current.head_oid)?;
-    let replayed_commit_count = if already_linearly_on_onto {
-        0
+    let (replayed_commit_count, skipped_commit_count) = if already_linearly_on_onto {
+        (0, 0)
     } else {
-        count_commits(runner, repo_path, &["--no-merges", &range])?
+        let all_non_merges = count_commits(runner, repo_path, &["--no-merges", &range])?;
+        let symmetric_range = format!("{}...{}", onto.oid, current.head_oid);
+        let kept_non_merges = count_commits(
+            runner,
+            repo_path,
+            &[
+                "--cherry-pick",
+                "--right-only",
+                "--no-merges",
+                &symmetric_range,
+            ],
+        )?;
+        (
+            kept_non_merges,
+            all_non_merges.saturating_sub(kept_non_merges),
+        )
     };
     let (upstream, upstream_commit_count) = match read_upstream(runner, repo_path)? {
         None => (None, 0),
@@ -350,44 +499,45 @@ pub(crate) fn inspect_rebase(
     };
     Ok(RebasePlan {
         branch: current.name,
+        branch_ref: current.ref_name,
         onto: onto.short_name,
         onto_ref: onto.ref_name,
         head_oid: current.head_oid,
         onto_oid: onto.oid,
         replayed_commit_count,
         merge_commit_count,
+        skipped_commit_count,
         upstream,
         upstream_commit_count,
     })
 }
 
 /// Rebases the current branch onto `onto_ref` with a plain `git rebase`,
-/// refusing when either side moved or newly pushed commits appeared since the
-/// plan was read (AC-056, AC-061).
+/// refusing when the checked-out branch, target commit, or pushed upstream
+/// commits changed since inspection, or when ignored files would be overwritten
+/// (AC-056, AC-061).
 pub(crate) fn rebase_current_branch(
     runner: &ProcessRunner,
     repo_path: &Path,
-    onto_ref: &str,
-    expected_head_oid: &str,
-    expected_onto_oid: &str,
-    expected_upstream_commit_count: u32,
+    args: &RebaseBranchArgs<'_>,
 ) -> Result<OperationActionResult, CommandError> {
     ensure_no_operation_in_progress(runner, repo_path)?;
     let current = read_current_branch(runner, repo_path, "rebase")?;
-    if current.head_oid != expected_head_oid {
-        return Err(CommandError::internal(format!(
-            "{} moved since the rebase was reviewed. Reload and try again.",
-            current.name
-        )));
-    }
-    let onto = resolve_branch_target(runner, repo_path, onto_ref)?;
+    ensure_current_branch_matches(
+        &current,
+        args.expected_branch_ref,
+        args.expected_head_oid,
+        "since the rebase was reviewed",
+    )?;
+    let onto = resolve_branch_target(runner, repo_path, args.onto_ref)?;
     if onto.ref_name == current.ref_name {
         return Err(CommandError::internal(format!(
             "Cannot rebase {} onto itself.",
             current.name
         )));
     }
-    ensure_target_unchanged(&onto, expected_onto_oid)?;
+    ensure_target_unchanged(&onto, args.expected_onto_oid)?;
+
     let range = format!("{}..{}", onto.oid, current.head_oid);
     let merge_commit_count = count_commits(runner, repo_path, &["--min-parents=2", &range])?;
     let already_linearly_on_onto =
@@ -402,22 +552,52 @@ pub(crate) fn rebase_current_branch(
             &upstream_oid,
             &onto.oid,
         )?;
-        if live_upstream_count > expected_upstream_commit_count {
+        if live_upstream_count > args.expected_upstream_commit_count {
             return Err(CommandError::internal(format!(
                 "Commits on {upstream_name} changed since the rebase was reviewed. Try again."
             )));
         }
     }
-    // Canopy's rebase is the plain one its warning describes, whatever
-    // `rebase.rebaseMerges` says (spec non-goal: `--rebase-merges`).
+
+    if !already_linearly_on_onto {
+        let mut touched_paths = BTreeSet::new();
+        collect_diff_paths(
+            runner,
+            repo_path,
+            &current.head_oid,
+            &onto.oid,
+            &mut touched_paths,
+        )?;
+        let log_paths = runner.run_git(
+            repo_path,
+            GitRunMode::Read,
+            [
+                "log",
+                "--format=",
+                "--name-only",
+                "-z",
+                "--no-merges",
+                &range,
+                "--",
+            ],
+        )?;
+        collect_nul_paths(&log_paths.stdout, &mut touched_paths);
+        ensure_no_ignored_collision(runner, repo_path, &touched_paths, "rebase")?;
+    }
+
+    // Canopy's rebase is plain and scoped to the reviewed current branch:
+    // `--no-rebase-merges` honors the merge-drop warning, `--no-update-refs`
+    // avoids silently force-updating stacked branches, and `&onto.oid` pins the
+    // exact validated target commit.
     let output = runner.run_git_output(
         repo_path,
         GitRunMode::Mutation,
         [
             "rebase",
             "--no-rebase-merges",
+            "--no-update-refs",
             "--end-of-options",
-            &onto.argument,
+            &onto.oid,
         ],
     )?;
     classify_started_operation(runner, repo_path, RepositoryOperation::Rebase, output)
@@ -429,22 +609,30 @@ pub(crate) fn rebase_current_branch(
 pub(crate) fn cherry_pick_commit(
     runner: &ProcessRunner,
     repo_path: &Path,
-    commit: &str,
+    args: &CherryPickArgs<'_>,
 ) -> Result<OperationActionResult, CommandError> {
-    if !is_valid_commit_oid(commit) {
+    if !is_valid_commit_oid(args.commit) {
         return Err(CommandError::internal(format!(
-            "`{commit}` is not a full commit hash."
+            "`{}` is not a full commit hash.",
+            args.commit
         )));
     }
     ensure_no_operation_in_progress(runner, repo_path)?;
+    let live_head_ref = read_symbolic_head(runner, repo_path)?;
     let Some(head_oid) = resolve_commit(runner, repo_path, "HEAD")? else {
         return Err(CommandError::internal(
             "Cannot cherry-pick before the current branch has a commit.",
         ));
     };
-    let Some(oid) = resolve_commit(runner, repo_path, commit)? else {
+    if live_head_ref.as_deref() != args.expected_head_ref || head_oid != args.expected_head_oid {
+        return Err(CommandError::internal(
+            "The current checkout changed since the menu was opened. Reload and try again.",
+        ));
+    }
+    let Some(oid) = resolve_commit(runner, repo_path, args.commit)? else {
         return Err(CommandError::internal(format!(
-            "Commit {commit} is not in this repository."
+            "Commit {} is not in this repository.",
+            args.commit
         )));
     };
     let short = oid.get(..7).unwrap_or(&oid);
@@ -471,6 +659,26 @@ pub(crate) fn cherry_pick_commit(
             "Commit {short} is already on the current branch."
         )));
     }
+
+    let diff_tree = runner.run_git(
+        repo_path,
+        GitRunMode::Read,
+        [
+            "diff-tree",
+            "--no-commit-id",
+            "--name-only",
+            "-r",
+            "-z",
+            "--root",
+            "--end-of-options",
+            &oid,
+            "--",
+        ],
+    )?;
+    let mut touched_paths = BTreeSet::new();
+    collect_nul_paths(&diff_tree.stdout, &mut touched_paths);
+    ensure_no_ignored_collision(runner, repo_path, &touched_paths, "cherry-pick")?;
+
     let output = runner.run_git_output(
         repo_path,
         GitRunMode::Mutation,
@@ -548,7 +756,17 @@ mod tests {
         let main_tip = rev(&runner, &dir, "main");
         let topic_tip = rev(&runner, &dir, "topic");
 
-        let result = merge_branch(&runner, &dir, "refs/heads/topic", &topic_tip).expect("merge");
+        let result = merge_branch(
+            &runner,
+            &dir,
+            &MergeBranchArgs {
+                branch_ref: "refs/heads/topic",
+                expected_oid: &topic_tip,
+                expected_head_ref: "refs/heads/main",
+                expected_head_oid: &main_tip,
+            },
+        )
+        .expect("merge");
 
         assert_eq!(result.outcome, OperationActionOutcome::Completed);
         assert_eq!(rev(&runner, &dir, "HEAD^1"), main_tip);
@@ -565,12 +783,22 @@ mod tests {
         let temp = TempDir::new().expect("temp dir");
         let dir = temp.path().join("repo");
         init_repo(&runner, &dir);
-        commit_file(&runner, &dir, "base.txt", "base\n");
+        let base_tip = commit_file(&runner, &dir, "base.txt", "base\n");
         git(&runner, &dir, ["switch", "-c", "topic"]);
         let topic_tip = commit_file(&runner, &dir, "topic.txt", "topic\n");
         git(&runner, &dir, ["switch", "main"]);
 
-        let result = merge_branch(&runner, &dir, "refs/heads/topic", &topic_tip).expect("merge");
+        let result = merge_branch(
+            &runner,
+            &dir,
+            &MergeBranchArgs {
+                branch_ref: "refs/heads/topic",
+                expected_oid: &topic_tip,
+                expected_head_ref: "refs/heads/main",
+                expected_head_oid: &base_tip,
+            },
+        )
+        .expect("merge");
 
         assert_eq!(result.outcome, OperationActionOutcome::Completed);
         assert_eq!(rev(&runner, &dir, "HEAD"), topic_tip);
@@ -586,9 +814,19 @@ mod tests {
         git(&runner, &dir, ["switch", "-c", "topic"]);
         let topic_tip = commit_file(&runner, &dir, "shared.txt", "topic\n");
         git(&runner, &dir, ["switch", "main"]);
-        commit_file(&runner, &dir, "shared.txt", "main\n");
+        let main_tip = commit_file(&runner, &dir, "shared.txt", "main\n");
 
-        let result = merge_branch(&runner, &dir, "refs/heads/topic", &topic_tip).expect("merge");
+        let result = merge_branch(
+            &runner,
+            &dir,
+            &MergeBranchArgs {
+                branch_ref: "refs/heads/topic",
+                expected_oid: &topic_tip,
+                expected_head_ref: "refs/heads/main",
+                expected_head_oid: &main_tip,
+            },
+        )
+        .expect("merge");
 
         assert_eq!(
             result.outcome,
@@ -600,16 +838,39 @@ mod tests {
     }
 
     #[test]
-    fn merge_refuses_a_branch_that_moved() {
+    fn merge_refuses_a_stale_target_or_destination_checkout() {
         let runner = real_git_runner();
         let temp = TempDir::new().expect("temp dir");
         let dir = diverged_repo(&runner, &temp);
         let main_tip = rev(&runner, &dir, "main");
+        let topic_tip = rev(&runner, &dir, "topic");
 
-        let error = merge_branch(&runner, &dir, "refs/heads/topic", &main_tip)
-            .expect_err("stale target is refused");
+        let moved_target = merge_branch(
+            &runner,
+            &dir,
+            &MergeBranchArgs {
+                branch_ref: "refs/heads/topic",
+                expected_oid: &main_tip,
+                expected_head_ref: "refs/heads/main",
+                expected_head_oid: &main_tip,
+            },
+        )
+        .expect_err("stale target is refused");
+        assert!(moved_target.message.contains("moved"));
 
-        assert!(error.message.contains("moved"));
+        git(&runner, &dir, ["switch", "-c", "other", "main"]);
+        let wrong_dest = merge_branch(
+            &runner,
+            &dir,
+            &MergeBranchArgs {
+                branch_ref: "refs/heads/topic",
+                expected_oid: &topic_tip,
+                expected_head_ref: "refs/heads/main",
+                expected_head_oid: &main_tip,
+            },
+        )
+        .expect_err("changed destination branch is refused");
+        assert!(wrong_dest.message.contains("Current branch changed"));
         assert_eq!(rev(&runner, &dir, "HEAD"), main_tip);
     }
 
@@ -620,21 +881,37 @@ mod tests {
         let dir = diverged_repo(&runner, &temp);
         git(&runner, &dir, ["switch", "topic"]);
         let main_tip = rev(&runner, &dir, "main");
+        let topic_tip = rev(&runner, &dir, "topic");
 
-        let plan = inspect_rebase(&runner, &dir, "refs/heads/main").expect("plan");
+        let plan = inspect_rebase(
+            &runner,
+            &dir,
+            &InspectRebaseArgs {
+                onto_ref: "refs/heads/main",
+                expected_onto_oid: &main_tip,
+                expected_head_ref: "refs/heads/topic",
+                expected_head_oid: &topic_tip,
+            },
+        )
+        .expect("plan");
         assert_eq!(plan.branch, "topic");
+        assert_eq!(plan.branch_ref, "refs/heads/topic");
         assert_eq!(plan.onto, "main");
         assert_eq!(plan.replayed_commit_count, 1);
         assert_eq!(plan.merge_commit_count, 0);
+        assert_eq!(plan.skipped_commit_count, 0);
         assert_eq!(plan.upstream, None);
 
         let result = rebase_current_branch(
             &runner,
             &dir,
-            "refs/heads/main",
-            &plan.head_oid,
-            &plan.onto_oid,
-            plan.upstream_commit_count,
+            &RebaseBranchArgs {
+                onto_ref: &plan.onto_ref,
+                expected_branch_ref: &plan.branch_ref,
+                expected_head_oid: &plan.head_oid,
+                expected_onto_oid: &plan.onto_oid,
+                expected_upstream_commit_count: plan.upstream_commit_count,
+            },
         )
         .expect("rebase");
 
@@ -647,44 +924,151 @@ mod tests {
     }
 
     #[test]
-    fn rebase_refuses_when_the_branch_moved_after_inspection() {
+    fn rebase_refuses_when_branch_switched_at_same_tip_or_moved() {
         let runner = real_git_runner();
         let temp = TempDir::new().expect("temp dir");
         let dir = diverged_repo(&runner, &temp);
         git(&runner, &dir, ["switch", "topic"]);
-        let plan = inspect_rebase(&runner, &dir, "refs/heads/main").expect("plan");
-        let moved_tip = commit_file(&runner, &dir, "later.txt", "later\n");
-
-        let error = rebase_current_branch(
+        let main_tip = rev(&runner, &dir, "main");
+        let topic_tip = rev(&runner, &dir, "topic");
+        let plan = inspect_rebase(
             &runner,
             &dir,
-            "refs/heads/main",
-            &plan.head_oid,
-            &plan.onto_oid,
-            plan.upstream_commit_count,
+            &InspectRebaseArgs {
+                onto_ref: "refs/heads/main",
+                expected_onto_oid: &main_tip,
+                expected_head_ref: "refs/heads/topic",
+                expected_head_oid: &topic_tip,
+            },
+        )
+        .expect("plan");
+
+        // Switch to a different branch pointing to the exact same commit OID.
+        git(&runner, &dir, ["switch", "-c", "backup"]);
+        let switched_error = rebase_current_branch(
+            &runner,
+            &dir,
+            &RebaseBranchArgs {
+                onto_ref: &plan.onto_ref,
+                expected_branch_ref: &plan.branch_ref,
+                expected_head_oid: &plan.head_oid,
+                expected_onto_oid: &plan.onto_oid,
+                expected_upstream_commit_count: plan.upstream_commit_count,
+            },
+        )
+        .expect_err("switched branch at same tip must be refused");
+        assert!(switched_error.message.contains("Current branch changed"));
+        assert_eq!(rev(&runner, &dir, "backup"), topic_tip);
+
+        // Switch back to topic and advance it.
+        git(&runner, &dir, ["switch", "topic"]);
+        let moved_tip = commit_file(&runner, &dir, "later.txt", "later\n");
+        let moved_error = rebase_current_branch(
+            &runner,
+            &dir,
+            &RebaseBranchArgs {
+                onto_ref: &plan.onto_ref,
+                expected_branch_ref: &plan.branch_ref,
+                expected_head_oid: &plan.head_oid,
+                expected_onto_oid: &plan.onto_oid,
+                expected_upstream_commit_count: plan.upstream_commit_count,
+            },
         )
         .expect_err("stale plan is refused");
-
-        assert!(error.message.contains("moved"));
+        assert!(moved_error.message.contains("moved"));
         assert_eq!(rev(&runner, &dir, "HEAD"), moved_tip);
     }
 
     #[test]
-    fn inspect_rebase_detects_merge_commits_in_the_replayed_range() {
+    fn inspect_rebase_detects_merge_commits_and_patch_equivalent_skips() {
         let runner = real_git_runner();
         let temp = TempDir::new().expect("temp dir");
         let dir = diverged_repo(&runner, &temp);
+        let main_tip = rev(&runner, &dir, "main");
         git(&runner, &dir, ["switch", "-c", "feature", "topic"]);
         git(&runner, &dir, ["switch", "-c", "side", "topic"]);
         commit_file(&runner, &dir, "side.txt", "side\n");
         git(&runner, &dir, ["switch", "feature"]);
         commit_file(&runner, &dir, "feature.txt", "feature\n");
         git(&runner, &dir, ["merge", "--no-edit", "side"]);
+        let feature_tip = rev(&runner, &dir, "HEAD");
 
-        let plan = inspect_rebase(&runner, &dir, "refs/heads/main").expect("plan");
+        let plan = inspect_rebase(
+            &runner,
+            &dir,
+            &InspectRebaseArgs {
+                onto_ref: "refs/heads/main",
+                expected_onto_oid: &main_tip,
+                expected_head_ref: "refs/heads/feature",
+                expected_head_oid: &feature_tip,
+            },
+        )
+        .expect("plan");
 
         assert_eq!(plan.merge_commit_count, 1);
         assert_eq!(plan.replayed_commit_count, 3);
+        assert_eq!(plan.skipped_commit_count, 0);
+
+        // Cherry-pick + revert `topic` onto `main`: plain rebase skips `topic`.
+        let topic_tip = rev(&runner, &dir, "topic");
+        git(&runner, &dir, ["switch", "main"]);
+        git(&runner, &dir, ["cherry-pick", &topic_tip]);
+        git(&runner, &dir, ["revert", "--no-edit", "HEAD"]);
+        let new_main_tip = rev(&runner, &dir, "main");
+        git(&runner, &dir, ["switch", "topic"]);
+
+        let skip_plan = inspect_rebase(
+            &runner,
+            &dir,
+            &InspectRebaseArgs {
+                onto_ref: "refs/heads/main",
+                expected_onto_oid: &new_main_tip,
+                expected_head_ref: "refs/heads/topic",
+                expected_head_oid: &topic_tip,
+            },
+        )
+        .expect("skip plan");
+        assert_eq!(skip_plan.replayed_commit_count, 0);
+        assert_eq!(skip_plan.skipped_commit_count, 1);
+    }
+
+    #[test]
+    fn rebase_does_not_move_stacked_branches_even_with_update_refs_enabled() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let dir = diverged_repo(&runner, &temp);
+        git(&runner, &dir, ["config", "rebase.updateRefs", "true"]);
+        git(&runner, &dir, ["switch", "topic"]);
+        git(&runner, &dir, ["branch", "stacked", "topic"]);
+        let stacked_before = rev(&runner, &dir, "stacked");
+        let topic_tip = commit_file(&runner, &dir, "topic2.txt", "topic2\n");
+        let main_tip = rev(&runner, &dir, "main");
+
+        let plan = inspect_rebase(
+            &runner,
+            &dir,
+            &InspectRebaseArgs {
+                onto_ref: "refs/heads/main",
+                expected_onto_oid: &main_tip,
+                expected_head_ref: "refs/heads/topic",
+                expected_head_oid: &topic_tip,
+            },
+        )
+        .expect("plan");
+        rebase_current_branch(
+            &runner,
+            &dir,
+            &RebaseBranchArgs {
+                onto_ref: &plan.onto_ref,
+                expected_branch_ref: &plan.branch_ref,
+                expected_head_oid: &plan.head_oid,
+                expected_onto_oid: &plan.onto_oid,
+                expected_upstream_commit_count: plan.upstream_commit_count,
+            },
+        )
+        .expect("rebase");
+
+        assert_eq!(rev(&runner, &dir, "stacked"), stacked_before);
     }
 
     #[test]
@@ -692,6 +1076,7 @@ mod tests {
         let runner = real_git_runner();
         let temp = TempDir::new().expect("temp dir");
         let dir = diverged_repo(&runner, &temp);
+        let main_tip = rev(&runner, &dir, "main");
         git(&runner, &dir, ["switch", "topic"]);
         git(
             &runner,
@@ -713,17 +1098,37 @@ mod tests {
             ["update-ref", "refs/remotes/origin/topic", "topic"],
         );
         git(&runner, &dir, ["branch", "--set-upstream-to=origin/topic"]);
-        commit_file(&runner, &dir, "local.txt", "local\n");
+        let upstream_tip = rev(&runner, &dir, "origin/topic");
+        let topic_tip = commit_file(&runner, &dir, "local.txt", "local\n");
 
-        let pushed = inspect_rebase(&runner, &dir, "refs/heads/main").expect("plan");
+        let pushed = inspect_rebase(
+            &runner,
+            &dir,
+            &InspectRebaseArgs {
+                onto_ref: "refs/heads/main",
+                expected_onto_oid: &main_tip,
+                expected_head_ref: "refs/heads/topic",
+                expected_head_oid: &topic_tip,
+            },
+        )
+        .expect("plan");
         assert_eq!(pushed.upstream.as_deref(), Some("origin/topic"));
         assert_eq!(pushed.replayed_commit_count, 2);
         assert_eq!(pushed.upstream_commit_count, 1);
 
         // Rebasing onto the upstream itself is a no-op when linearly ahead,
         // and even after divergence rewrites only the unpushed local commit.
-        let onto_upstream =
-            inspect_rebase(&runner, &dir, "refs/remotes/origin/topic").expect("plan");
+        let onto_upstream = inspect_rebase(
+            &runner,
+            &dir,
+            &InspectRebaseArgs {
+                onto_ref: "refs/remotes/origin/topic",
+                expected_onto_oid: &upstream_tip,
+                expected_head_ref: "refs/heads/topic",
+                expected_head_oid: &topic_tip,
+            },
+        )
+        .expect("plan");
         assert_eq!(onto_upstream.replayed_commit_count, 0);
         assert_eq!(onto_upstream.upstream_commit_count, 0);
 
@@ -740,8 +1145,17 @@ mod tests {
         );
         git(&runner, &dir, ["switch", "topic"]);
 
-        let onto_diverged_upstream =
-            inspect_rebase(&runner, &dir, "refs/remotes/origin/topic").expect("plan");
+        let onto_diverged_upstream = inspect_rebase(
+            &runner,
+            &dir,
+            &InspectRebaseArgs {
+                onto_ref: "refs/remotes/origin/topic",
+                expected_onto_oid: &remote_tip,
+                expected_head_ref: "refs/heads/topic",
+                expected_head_oid: &topic_tip,
+            },
+        )
+        .expect("plan");
         assert_eq!(onto_diverged_upstream.replayed_commit_count, 1);
         assert_eq!(onto_diverged_upstream.upstream_commit_count, 0);
     }
@@ -754,7 +1168,16 @@ mod tests {
         let main_tip = rev(&runner, &dir, "main");
         let topic_tip = rev(&runner, &dir, "topic");
 
-        let result = cherry_pick_commit(&runner, &dir, &topic_tip).expect("cherry-pick");
+        let result = cherry_pick_commit(
+            &runner,
+            &dir,
+            &CherryPickArgs {
+                commit: &topic_tip,
+                expected_head_ref: Some("refs/heads/main"),
+                expected_head_oid: &main_tip,
+            },
+        )
+        .expect("cherry-pick");
 
         assert_eq!(result.outcome, OperationActionOutcome::Completed);
         assert_eq!(rev(&runner, &dir, "HEAD^"), main_tip);
@@ -775,8 +1198,16 @@ mod tests {
         git(&runner, &dir, ["switch", "topic"]);
         let topic_tip = rev(&runner, &dir, "HEAD");
 
-        let error =
-            cherry_pick_commit(&runner, &dir, &merge_commit).expect_err("merge commit is refused");
+        let error = cherry_pick_commit(
+            &runner,
+            &dir,
+            &CherryPickArgs {
+                commit: &merge_commit,
+                expected_head_ref: Some("refs/heads/topic"),
+                expected_head_oid: &topic_tip,
+            },
+        )
+        .expect_err("merge commit is refused");
 
         assert!(error.message.contains("merge commit"));
         assert!(error.message.contains("mainline"));
@@ -788,11 +1219,104 @@ mod tests {
         let runner = real_git_runner();
         let temp = TempDir::new().expect("temp dir");
         let dir = diverged_repo(&runner, &temp);
+        let main_tip = rev(&runner, &dir, "main");
         let base = rev(&runner, &dir, "main^");
 
-        let error = cherry_pick_commit(&runner, &dir, &base).expect_err("ancestor is refused");
+        let error = cherry_pick_commit(
+            &runner,
+            &dir,
+            &CherryPickArgs {
+                commit: &base,
+                expected_head_ref: Some("refs/heads/main"),
+                expected_head_oid: &main_tip,
+            },
+        )
+        .expect_err("ancestor is refused");
 
         assert!(error.message.contains("already on the current branch"));
+    }
+
+    #[test]
+    fn protects_ignored_files_before_merge_rebase_and_cherry_pick() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let dir = temp.path().join("repo");
+        init_repo(&runner, &dir);
+        commit_file(&runner, &dir, ".gitignore", ".env\n");
+        git(&runner, &dir, ["switch", "-c", "topic"]);
+        fs::write(dir.join(".env"), "TRACKED_SECRET=1\n").expect("write tracked env");
+        git(&runner, &dir, ["add", "-f", ".env"]);
+        git(&runner, &dir, ["commit", "-m", "track env"]);
+        let topic_tip = rev(&runner, &dir, "HEAD");
+
+        git(&runner, &dir, ["switch", "main"]);
+        let main_tip = commit_file(&runner, &dir, "main.txt", "main\n");
+        fs::write(dir.join(".env"), "LOCAL_SECRET=keep\n").expect("write ignored env");
+
+        // Non-fast-forward merge must refuse without overwriting `.env`.
+        let merge_err = merge_branch(
+            &runner,
+            &dir,
+            &MergeBranchArgs {
+                branch_ref: "refs/heads/topic",
+                expected_oid: &topic_tip,
+                expected_head_ref: "refs/heads/main",
+                expected_head_oid: &main_tip,
+            },
+        )
+        .expect_err("merge must protect ignored file");
+        assert!(merge_err.message.contains(".env"));
+        assert_eq!(
+            fs::read_to_string(dir.join(".env")).expect("read env"),
+            "LOCAL_SECRET=keep\n"
+        );
+
+        // Cherry-pick must refuse without overwriting `.env`.
+        let pick_err = cherry_pick_commit(
+            &runner,
+            &dir,
+            &CherryPickArgs {
+                commit: &topic_tip,
+                expected_head_ref: Some("refs/heads/main"),
+                expected_head_oid: &main_tip,
+            },
+        )
+        .expect_err("cherry-pick must protect ignored file");
+        assert!(pick_err.message.contains(".env"));
+        assert_eq!(
+            fs::read_to_string(dir.join(".env")).expect("read env"),
+            "LOCAL_SECRET=keep\n"
+        );
+
+        // Rebase onto `topic` must refuse without overwriting `.env`.
+        let plan = inspect_rebase(
+            &runner,
+            &dir,
+            &InspectRebaseArgs {
+                onto_ref: "refs/heads/topic",
+                expected_onto_oid: &topic_tip,
+                expected_head_ref: "refs/heads/main",
+                expected_head_oid: &main_tip,
+            },
+        )
+        .expect("plan");
+        let rebase_err = rebase_current_branch(
+            &runner,
+            &dir,
+            &RebaseBranchArgs {
+                onto_ref: &plan.onto_ref,
+                expected_branch_ref: &plan.branch_ref,
+                expected_head_oid: &plan.head_oid,
+                expected_onto_oid: &plan.onto_oid,
+                expected_upstream_commit_count: plan.upstream_commit_count,
+            },
+        )
+        .expect_err("rebase must protect ignored file");
+        assert!(rebase_err.message.contains(".env"));
+        assert_eq!(
+            fs::read_to_string(dir.join(".env")).expect("read env"),
+            "LOCAL_SECRET=keep\n"
+        );
     }
 
     #[test]
@@ -801,9 +1325,9 @@ mod tests {
         let temp = TempDir::new().expect("temp dir");
         let dir = temp.path().join("repo");
         init_repo(&runner, &dir);
-        commit_file(&runner, &dir, "base.txt", "base\n");
+        let base_tip = commit_file(&runner, &dir, "base.txt", "base\n");
         git(&runner, &dir, ["switch", "-c", "topic"]);
-        commit_file(&runner, &dir, "topic.txt", "topic\n");
+        let topic_tip = commit_file(&runner, &dir, "topic.txt", "topic\n");
         git(
             &runner,
             &dir,
@@ -825,9 +1349,20 @@ mod tests {
         );
         git(&runner, &dir, ["branch", "--set-upstream-to=origin/topic"]);
 
-        let plan = inspect_rebase(&runner, &dir, "refs/heads/main").expect("plan");
+        let plan = inspect_rebase(
+            &runner,
+            &dir,
+            &InspectRebaseArgs {
+                onto_ref: "refs/heads/main",
+                expected_onto_oid: &base_tip,
+                expected_head_ref: "refs/heads/topic",
+                expected_head_oid: &topic_tip,
+            },
+        )
+        .expect("plan");
         assert_eq!(plan.replayed_commit_count, 0);
         assert_eq!(plan.merge_commit_count, 0);
+        assert_eq!(plan.skipped_commit_count, 0);
         assert_eq!(plan.upstream_commit_count, 0);
     }
 
@@ -836,8 +1371,20 @@ mod tests {
         let runner = real_git_runner();
         let temp = TempDir::new().expect("temp dir");
         let dir = diverged_repo(&runner, &temp);
+        let main_tip = rev(&runner, &dir, "main");
         git(&runner, &dir, ["switch", "topic"]);
-        let plan = inspect_rebase(&runner, &dir, "refs/heads/main").expect("plan");
+        let topic_tip = rev(&runner, &dir, "topic");
+        let plan = inspect_rebase(
+            &runner,
+            &dir,
+            &InspectRebaseArgs {
+                onto_ref: "refs/heads/main",
+                expected_onto_oid: &main_tip,
+                expected_head_ref: "refs/heads/topic",
+                expected_head_oid: &topic_tip,
+            },
+        )
+        .expect("plan");
         assert_eq!(plan.upstream_commit_count, 0);
 
         git(
@@ -864,10 +1411,13 @@ mod tests {
         let error = rebase_current_branch(
             &runner,
             &dir,
-            "refs/heads/main",
-            &plan.head_oid,
-            &plan.onto_oid,
-            plan.upstream_commit_count,
+            &RebaseBranchArgs {
+                onto_ref: &plan.onto_ref,
+                expected_branch_ref: &plan.branch_ref,
+                expected_head_oid: &plan.head_oid,
+                expected_onto_oid: &plan.onto_oid,
+                expected_upstream_commit_count: plan.upstream_commit_count,
+            },
         )
         .expect_err("newly pushed commits require re-confirmation");
         assert!(error.message.contains("origin/topic"));
@@ -878,11 +1428,21 @@ mod tests {
         let runner = real_git_runner();
         let temp = TempDir::new().expect("temp dir");
         let dir = diverged_repo(&runner, &temp);
+        let main_tip = rev(&runner, &dir, "main");
         let topic_tip = rev(&runner, &dir, "topic");
         git(&runner, &dir, ["tag", "topic", "main"]);
 
-        let result = merge_branch(&runner, &dir, "refs/heads/topic", &topic_tip)
-            .expect("merge unambiguous full ref");
+        let result = merge_branch(
+            &runner,
+            &dir,
+            &MergeBranchArgs {
+                branch_ref: "refs/heads/topic",
+                expected_oid: &topic_tip,
+                expected_head_ref: "refs/heads/main",
+                expected_head_oid: &main_tip,
+            },
+        )
+        .expect("merge unambiguous full ref");
         assert_eq!(result.outcome, OperationActionOutcome::Completed);
         assert_eq!(rev(&runner, &dir, "HEAD^2"), topic_tip);
     }
@@ -912,7 +1472,17 @@ mod tests {
         let temp = TempDir::new().expect("temp dir");
         let (dir, main_tip, topic_tip) = conflicting_repo(&runner, &temp);
 
-        let merged = merge_branch(&runner, &dir, "refs/heads/topic", &topic_tip).expect("merge");
+        let merged = merge_branch(
+            &runner,
+            &dir,
+            &MergeBranchArgs {
+                branch_ref: "refs/heads/topic",
+                expected_oid: &topic_tip,
+                expected_head_ref: "refs/heads/main",
+                expected_head_oid: &main_tip,
+            },
+        )
+        .expect("merge");
         assert_eq!(
             merged.outcome,
             OperationActionOutcome::StoppedWithConflicts {
@@ -953,14 +1523,27 @@ mod tests {
 
         // Rebase topic onto main -> conflicts -> resolve -> continue.
         git(&runner, &dir, ["switch", "topic"]);
-        let plan = inspect_rebase(&runner, &dir, "refs/heads/main").expect("plan");
+        let plan = inspect_rebase(
+            &runner,
+            &dir,
+            &InspectRebaseArgs {
+                onto_ref: "refs/heads/main",
+                expected_onto_oid: &main_tip,
+                expected_head_ref: "refs/heads/topic",
+                expected_head_oid: &topic_tip,
+            },
+        )
+        .expect("plan");
         let rebased = rebase_current_branch(
             &runner,
             &dir,
-            "refs/heads/main",
-            &plan.head_oid,
-            &plan.onto_oid,
-            plan.upstream_commit_count,
+            &RebaseBranchArgs {
+                onto_ref: &plan.onto_ref,
+                expected_branch_ref: &plan.branch_ref,
+                expected_head_oid: &plan.head_oid,
+                expected_onto_oid: &plan.onto_oid,
+                expected_upstream_commit_count: plan.upstream_commit_count,
+            },
         )
         .expect("rebase");
         assert_eq!(
@@ -991,7 +1574,16 @@ mod tests {
 
         // Cherry-pick old topic_tip onto main -> conflicts -> resolve -> continue.
         git(&runner, &dir, ["switch", "main"]);
-        let picked = cherry_pick_commit(&runner, &dir, &topic_tip).expect("cherry-pick");
+        let picked = cherry_pick_commit(
+            &runner,
+            &dir,
+            &CherryPickArgs {
+                commit: &topic_tip,
+                expected_head_ref: Some("refs/heads/main"),
+                expected_head_oid: &main_tip,
+            },
+        )
+        .expect("cherry-pick");
         assert_eq!(
             picked.outcome,
             OperationActionOutcome::StoppedWithConflicts {

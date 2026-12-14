@@ -12,6 +12,8 @@ export class MergeBranch extends Command.Service<MergeBranch>()(
 			repositoryId: Schema.String,
 			branchRef: Schema.String,
 			expectedOid: Schema.String,
+			expectedHeadRef: Schema.String,
+			expectedHeadOid: Schema.String,
 		},
 		success: OperationActionResultSchema,
 		error: CommandErrorSchema,
@@ -24,8 +26,16 @@ export class MergeBranch extends Command.Service<MergeBranch>()(
 				readonly repositoryId: string;
 				readonly branchRef: string;
 				readonly expectedOid: string;
+				readonly expectedHeadRef: string;
+				readonly expectedHeadOid: string;
 			}) =>
-				ipc.mergeBranch(args.repositoryId, args.branchRef, args.expectedOid);
+				ipc.mergeBranch(
+					args.repositoryId,
+					args.branchRef,
+					args.expectedOid,
+					args.expectedHeadRef,
+					args.expectedHeadOid,
+				);
 		}),
 	);
 }
@@ -36,6 +46,9 @@ export class InspectRebase extends Command.Service<InspectRebase>()(
 		args: {
 			repositoryId: Schema.String,
 			ontoRef: Schema.String,
+			expectedOntoOid: Schema.String,
+			expectedHeadRef: Schema.String,
+			expectedHeadOid: Schema.String,
 		},
 		success: RebasePlanSchema,
 		error: CommandErrorSchema,
@@ -47,7 +60,17 @@ export class InspectRebase extends Command.Service<InspectRebase>()(
 			return (args: {
 				readonly repositoryId: string;
 				readonly ontoRef: string;
-			}) => ipc.inspectRebase(args.repositoryId, args.ontoRef);
+				readonly expectedOntoOid: string;
+				readonly expectedHeadRef: string;
+				readonly expectedHeadOid: string;
+			}) =>
+				ipc.inspectRebase(
+					args.repositoryId,
+					args.ontoRef,
+					args.expectedOntoOid,
+					args.expectedHeadRef,
+					args.expectedHeadOid,
+				);
 		}),
 	);
 }
@@ -58,6 +81,7 @@ export class RebaseCurrentBranch extends Command.Service<RebaseCurrentBranch>()(
 		args: {
 			repositoryId: Schema.String,
 			ontoRef: Schema.String,
+			expectedBranchRef: Schema.String,
 			expectedHeadOid: Schema.String,
 			expectedOntoOid: Schema.String,
 			expectedUpstreamCommitCount: Schema.Finite,
@@ -72,6 +96,7 @@ export class RebaseCurrentBranch extends Command.Service<RebaseCurrentBranch>()(
 			return (args: {
 				readonly repositoryId: string;
 				readonly ontoRef: string;
+				readonly expectedBranchRef: string;
 				readonly expectedHeadOid: string;
 				readonly expectedOntoOid: string;
 				readonly expectedUpstreamCommitCount: number;
@@ -79,6 +104,7 @@ export class RebaseCurrentBranch extends Command.Service<RebaseCurrentBranch>()(
 				ipc.rebaseCurrentBranch(
 					args.repositoryId,
 					args.ontoRef,
+					args.expectedBranchRef,
 					args.expectedHeadOid,
 					args.expectedOntoOid,
 					args.expectedUpstreamCommitCount,
@@ -93,6 +119,8 @@ export class CherryPickCommit extends Command.Service<CherryPickCommit>()(
 		args: {
 			repositoryId: Schema.String,
 			commit: Schema.String,
+			expectedHeadRef: Schema.NullOr(Schema.String),
+			expectedHeadOid: Schema.String,
 		},
 		success: OperationActionResultSchema,
 		error: CommandErrorSchema,
@@ -104,7 +132,15 @@ export class CherryPickCommit extends Command.Service<CherryPickCommit>()(
 			return (args: {
 				readonly repositoryId: string;
 				readonly commit: string;
-			}) => ipc.cherryPickCommit(args.repositoryId, args.commit);
+				readonly expectedHeadRef: string | null;
+				readonly expectedHeadOid: string;
+			}) =>
+				ipc.cherryPickCommit(
+					args.repositoryId,
+					args.commit,
+					args.expectedHeadRef,
+					args.expectedHeadOid,
+				);
 		}),
 	);
 }

@@ -15,7 +15,7 @@ import {
 	type GraphData,
 	stashNodeId,
 } from "./graph-data";
-import { retainOperationDialog } from "./graph-operation-state";
+import { retainOperationDialogs } from "./graph-operation-state";
 import {
 	resolveCommitHashForRowId,
 	ROW_HEIGHT_PX,
@@ -81,8 +81,7 @@ export function applySnapshotLoaded(
 		conflictDraftsByKey: conflictSync.conflictDraftsByKey,
 		openConflictViewOnReload: false,
 		reloadingFromCompletedRevision: null,
-		operationDialog: retainOperationDialog(model.operationDialog, workingCopy),
-		rebaseDialog: workingCopy.operation === "none" ? model.rebaseDialog : null,
+		...retainOperationDialogs(model, snapshot.refs.head, workingCopy),
 		workingCopyDialogOpen:
 			selectedRowId === WORKING_COPY_ROW_ID
 				? model.workingCopyDialogOpen
@@ -194,12 +193,7 @@ export function applyReloadedGraph(
 			? model.openConflictViewOnReload
 			: false,
 		reloadingFromCompletedRevision: null,
-		operationDialog: retainOperationDialog(
-			model.operationDialog,
-			effectiveWorkingCopy,
-		),
-		rebaseDialog:
-			effectiveWorkingCopy.operation === "none" ? model.rebaseDialog : null,
+		...retainOperationDialogs(model, snapshot.refs.head, effectiveWorkingCopy),
 		workingCopyDialogOpen:
 			nextSelectedRowId === WORKING_COPY_ROW_ID
 				? model.workingCopyDialogOpen

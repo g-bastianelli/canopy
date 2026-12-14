@@ -292,12 +292,14 @@ describe("GraphView history changes (NOT-1005)", () => {
 				// 1. Clean rebase starts immediately without opening RebaseConfirmDialog.
 				const cleanPlan: RebasePlan = {
 					branch: "main",
+					branchRef: "refs/heads/main",
 					onto: "topic",
 					ontoRef: "refs/heads/topic",
 					headOid: MAIN_HASH,
 					ontoOid: TOPIC_HASH,
 					replayedCommitCount: 1,
 					mergeCommitCount: 0,
+					skippedCommitCount: 0,
 					upstream: null,
 					upstreamCommitCount: 0,
 				};
@@ -343,12 +345,14 @@ describe("GraphView history changes (NOT-1005)", () => {
 				// 2. Rebase with merge commits and upstream commits warns and waits for confirmation.
 				const riskyPlan: RebasePlan = {
 					branch: "main",
+					branchRef: "refs/heads/main",
 					onto: "origin/release",
 					ontoRef: "refs/remotes/origin/release",
 					headOid: MAIN_HASH,
 					ontoOid: REMOTE_HASH,
 					replayedCommitCount: 3,
 					mergeCommitCount: 1,
+					skippedCommitCount: 0,
 					upstream: "origin/main",
 					upstreamCommitCount: 2,
 				};
@@ -401,6 +405,7 @@ describe("GraphView history changes (NOT-1005)", () => {
 						RebaseConfirmDialogEvents.Confirmed({
 							ontoRef: riskyPlan.ontoRef,
 							onto: riskyPlan.onto,
+							expectedBranchRef: riskyPlan.branchRef,
 							expectedHeadOid: riskyPlan.headOid,
 							expectedOntoOid: riskyPlan.ontoOid,
 							expectedUpstreamCommitCount: riskyPlan.upstreamCommitCount,

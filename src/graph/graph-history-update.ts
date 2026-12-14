@@ -9,6 +9,8 @@ export const historyUpdateHandlers = {
 			readonly branchRef: string;
 			readonly displayName: string;
 			readonly commitHash: string;
+			readonly expectedHeadRef: string;
+			readonly expectedHeadOid: string;
 		},
 	) => {
 		const next = historyActions.planMerge(
@@ -22,7 +24,13 @@ export const historyUpdateHandlers = {
 	},
 	RequestedRebase: (
 		$: GraphViewUpdateCtx,
-		args: { readonly branchRef: string; readonly displayName: string },
+		args: {
+			readonly branchRef: string;
+			readonly displayName: string;
+			readonly commitHash: string;
+			readonly expectedHeadRef: string;
+			readonly expectedHeadOid: string;
+		},
 	) => {
 		const next = historyActions.planInspectRebase(
 			$.props.repositoryId,
@@ -59,6 +67,7 @@ export const historyUpdateHandlers = {
 		args: {
 			readonly ontoRef: string;
 			readonly onto: string;
+			readonly expectedBranchRef: string;
 			readonly expectedHeadOid: string;
 			readonly expectedOntoOid: string;
 			readonly expectedUpstreamCommitCount: number;
@@ -81,12 +90,16 @@ export const historyUpdateHandlers = {
 		$.evolve({ rebaseDialog: null }),
 	RequestedCherryPick: (
 		$: GraphViewUpdateCtx,
-		{ commitHash }: { readonly commitHash: string },
+		args: {
+			readonly commitHash: string;
+			readonly expectedHeadRef: string | null;
+			readonly expectedHeadOid: string;
+		},
 	) => {
 		const next = historyActions.planCherryPick(
 			$.props.repositoryId,
 			$.reads.operations,
-			commitHash,
+			args,
 		);
 		return next.cmd === null
 			? $.evolve(next.patch)

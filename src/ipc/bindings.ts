@@ -107,7 +107,7 @@ export type OperationActionOutcome = { "kind": "completed" } | { "kind": "stoppe
 
 export type OperationActionResult = { operation: RepositoryOperation, command: string, outcome: OperationActionOutcome, notice: string | null, };
 
-export type RebasePlan = { branch: string, onto: string, ontoRef: string, headOid: string, ontoOid: string, replayedCommitCount: number, mergeCommitCount: number, upstream: string | null, upstreamCommitCount: number, };
+export type RebasePlan = { branch: string, branchRef: string, onto: string, ontoRef: string, headOid: string, ontoOid: string, replayedCommitCount: number, mergeCommitCount: number, skippedCommitCount: number, upstream: string | null, upstreamCommitCount: number, };
 
 export type DiscardEntryKind = "tracked" | "untracked";
 

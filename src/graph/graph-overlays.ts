@@ -235,16 +235,40 @@ export function renderGraphOverlays(
 								branch,
 								isLossyName,
 							}),
-						onMerge: (branchRef, displayName, commitHash) =>
+						onMerge: (
+							branchRef,
+							displayName,
+							commitHash,
+							expectedHeadRef,
+							expectedHeadOid,
+						) =>
 							GraphViewMessage.RequestedMerge({
 								branchRef,
 								displayName,
 								commitHash,
+								expectedHeadRef,
+								expectedHeadOid,
 							}),
-						onRebase: (branchRef, displayName) =>
-							GraphViewMessage.RequestedRebase({ branchRef, displayName }),
-						onCherryPick: (commitHash) =>
-							GraphViewMessage.RequestedCherryPick({ commitHash }),
+						onRebase: (
+							branchRef,
+							displayName,
+							commitHash,
+							expectedHeadRef,
+							expectedHeadOid,
+						) =>
+							GraphViewMessage.RequestedRebase({
+								branchRef,
+								displayName,
+								commitHash,
+								expectedHeadRef,
+								expectedHeadOid,
+							}),
+						onCherryPick: (commitHash, expectedHeadRef, expectedHeadOid) =>
+							GraphViewMessage.RequestedCherryPick({
+								commitHash,
+								expectedHeadRef,
+								expectedHeadOid,
+							}),
 					},
 					branchContextMenuHistory(model, model.contextMenu.target),
 				)

@@ -22,14 +22,20 @@ interface HistoryChangesService {
 		repositoryId: RepositoryId,
 		branchRef: string,
 		expectedOid: string,
+		expectedHeadRef: string,
+		expectedHeadOid: string,
 	) => Effect.Effect<OperationActionResult, CommandError>;
 	readonly inspectRebase: (
 		repositoryId: RepositoryId,
 		ontoRef: string,
+		expectedOntoOid: string,
+		expectedHeadRef: string,
+		expectedHeadOid: string,
 	) => Effect.Effect<RebasePlan, CommandError>;
 	readonly rebaseCurrentBranch: (
 		repositoryId: RepositoryId,
 		ontoRef: string,
+		expectedBranchRef: string,
 		expectedHeadOid: string,
 		expectedOntoOid: string,
 		expectedUpstreamCommitCount: number,
@@ -37,6 +43,8 @@ interface HistoryChangesService {
 	readonly cherryPickCommit: (
 		repositoryId: RepositoryId,
 		commit: string,
+		expectedHeadRef: string | null,
+		expectedHeadOid: string,
 	) => Effect.Effect<OperationActionResult, CommandError>;
 }
 
@@ -67,23 +75,48 @@ export function makeHistoryChangesService(
 	}
 
 	return {
-		mergeBranch: (repositoryId, branchRef, expectedOid) =>
+		mergeBranch: (
+			repositoryId,
+			branchRef,
+			expectedOid,
+			expectedHeadRef,
+			expectedHeadOid,
+		) =>
 			invokeDecoded(
 				OperationActionResultSchema,
 				"merge_branch",
 				"Failed to merge branch.",
-				{ repositoryId, branchRef, expectedOid },
+				{
+					repositoryId,
+					branchRef,
+					expectedOid,
+					expectedHeadRef,
+					expectedHeadOid,
+				},
 			),
-		inspectRebase: (repositoryId, ontoRef) =>
+		inspectRebase: (
+			repositoryId,
+			ontoRef,
+			expectedOntoOid,
+			expectedHeadRef,
+			expectedHeadOid,
+		) =>
 			invokeDecoded(
 				RebasePlanSchema,
 				"inspect_rebase",
 				"Failed to inspect rebase.",
-				{ repositoryId, ontoRef },
+				{
+					repositoryId,
+					ontoRef,
+					expectedOntoOid,
+					expectedHeadRef,
+					expectedHeadOid,
+				},
 			),
 		rebaseCurrentBranch: (
 			repositoryId,
 			ontoRef,
+			expectedBranchRef,
 			expectedHeadOid,
 			expectedOntoOid,
 			expectedUpstreamCommitCount,
@@ -95,17 +128,23 @@ export function makeHistoryChangesService(
 				{
 					repositoryId,
 					ontoRef,
+					expectedBranchRef,
 					expectedHeadOid,
 					expectedOntoOid,
 					expectedUpstreamCommitCount,
 				},
 			),
-		cherryPickCommit: (repositoryId, commit) =>
+		cherryPickCommit: (
+			repositoryId,
+			commit,
+			expectedHeadRef,
+			expectedHeadOid,
+		) =>
 			invokeDecoded(
 				OperationActionResultSchema,
 				"cherry_pick_commit",
 				"Failed to cherry-pick commit.",
-				{ repositoryId, commit },
+				{ repositoryId, commit, expectedHeadRef, expectedHeadOid },
 			),
 	};
 }

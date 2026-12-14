@@ -13,6 +13,7 @@ export const RebaseConfirmDialogEvents = UiSchema.TaggedEnum({
 	Confirmed: {
 		ontoRef: Schema.String,
 		onto: Schema.String,
+		expectedBranchRef: Schema.String,
 		expectedHeadOid: Schema.String,
 		expectedOntoOid: Schema.String,
 		expectedUpstreamCommitCount: Schema.Finite,
@@ -29,7 +30,7 @@ function pluralMergeCommits(count: number): string {
 	return count === 1 ? "1 merge commit" : `${count} merge commits`;
 }
 
-/** Confirms a plain rebase that drops merge commits (AC-091) or rewrites commits already on the upstream (AC-061). */
+/** Confirms a plain rebase that drops merge commits (AC-091), skips patch-equivalent commits, or rewrites commits already on the upstream (AC-061). */
 export const RebaseConfirmDialog = Html.component({
 	name: "RebaseConfirmDialog",
 	props: Schema.Struct({
@@ -52,6 +53,7 @@ export const RebaseConfirmDialog = Html.component({
 				RebaseConfirmDialogEvents.Confirmed({
 					ontoRef: plan.ontoRef,
 					onto: plan.onto,
+					expectedBranchRef: plan.branchRef,
 					expectedHeadOid: plan.headOid,
 					expectedOntoOid: plan.ontoOid,
 					expectedUpstreamCommitCount: plan.upstreamCommitCount,
@@ -64,6 +66,10 @@ export const RebaseConfirmDialog = Html.component({
 		const { plan } = h.props;
 		const gate = readOperationGate(h.reads.operations, h.props.repositoryId);
 		const upstream = plan.upstream ?? "the upstream";
+		const summaryCopy =
+			plan.replayedCommitCount > 0
+				? `${pluralCommits(plan.replayedCommitCount)} of ${plan.branch} will be replayed on top of ${plan.onto}.`
+				: `No commits of ${plan.branch} will remain after rebasing onto ${plan.onto}.`;
 		return h.dialog
 			.modal(true)
 			.class("branch-dialog")
@@ -82,11 +88,7 @@ export const RebaseConfirmDialog = Html.component({
 								.class("branch-dialog-title")
 								.children(`Rebase ${plan.branch} onto ${plan.onto}?`),
 						),
-					h.p
-						.class("branch-dialog-copy")
-						.children(
-							`${pluralCommits(plan.replayedCommitCount)} of ${plan.branch} will be replayed on top of ${plan.onto}.`,
-						),
+					h.p.class("branch-dialog-copy").children(summaryCopy),
 					plan.mergeCommitCount > 0
 						? h.div
 								.class("branch-dialog-warning")
@@ -95,6 +97,17 @@ export const RebaseConfirmDialog = Html.component({
 									h.strong.children("Merge commits will be dropped"),
 									h.p.children(
 										`${pluralMergeCommits(plan.mergeCommitCount)} will not be kept: ${plan.mergeCommitCount === 1 ? "its" : "their"} commits are replayed in a line instead.`,
+									),
+								)
+						: View.text(""),
+					plan.skippedCommitCount > 0
+						? h.div
+								.class("branch-dialog-warning")
+								.attrs({ role: "alert", "data-warning": "skipped-commits" })
+								.children(
+									h.strong.children("Patch-equivalent commits will be skipped"),
+									h.p.children(
+										`${pluralCommits(plan.skippedCommitCount)} already ${plan.skippedCommitCount === 1 ? "matches" : "match"} changes on ${plan.onto} and will be dropped during the rebase.`,
 									),
 								)
 						: View.text(""),
