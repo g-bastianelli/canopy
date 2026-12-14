@@ -38,6 +38,7 @@ struct HeldStashApply {
     head_oid: String,
     touched_paths: Vec<Vec<u8>>,
     original_conflicts: UnmergedConflictMap,
+    abort_in_progress: bool,
 }
 
 #[derive(Default)]
@@ -94,8 +95,18 @@ pub(crate) fn hold_stash_apply(
             head_oid,
             touched_paths,
             original_conflicts,
+            abort_in_progress: false,
         },
     );
+}
+
+fn mark_abort_in_progress(key: &Path, generation: u64) {
+    let mut store = held_store();
+    if let Some(held) = store.by_repo.get_mut(key)
+        && held.generation == generation
+    {
+        held.abort_in_progress = true;
+    }
 }
 
 fn clear_if_generation(key: &Path, generation: u64) {
@@ -164,15 +175,21 @@ fn conflicts_still_belong_to_apply(
     runner: &ProcessRunner,
     repo_path: &Path,
     held: &HeldStashApply,
+    entries: &[WorkingCopyEntry],
 ) -> Result<bool, CommandError> {
     if read_head_oid(runner, repo_path)?.as_deref() != Some(held.head_oid.as_str()) {
         return Ok(false);
     }
     let current_conflicts = read_unmerged_conflicts(runner, repo_path)?;
-    Ok(!current_conflicts.is_empty()
-        && current_conflicts
-            .iter()
-            .all(|(path, stages)| held.original_conflicts.get(path) == Some(stages)))
+    let remaining_match = current_conflicts
+        .iter()
+        .all(|(path, stages)| held.original_conflicts.get(path) == Some(stages));
+    if held.abort_in_progress {
+        // An interrupted Abort may have removed the last unmerged index entry
+        // before a later step failed; keep the hold retryable while changes remain.
+        return Ok(!entries.is_empty() && remaining_match);
+    }
+    Ok(!current_conflicts.is_empty() && remaining_match)
 }
 
 /// Returns the held stash apply while at least one of its original conflicts
@@ -202,8 +219,8 @@ pub(crate) fn current_stash_apply(
 
     let has_conflicted_entries = entries.iter().any(|entry| entry.conflicted);
     if operation == RepositoryOperation::None
-        && has_conflicted_entries
-        && conflicts_still_belong_to_apply(runner, repo_path, &held)?
+        && (has_conflicted_entries || held.abort_in_progress)
+        && conflicts_still_belong_to_apply(runner, repo_path, &held, entries)?
     {
         return Ok(Some(held.state));
     }
@@ -486,6 +503,7 @@ struct AbortPathPlan {
 }
 
 fn plan_abort_paths(
+    repo_path: &Path,
     touched_paths: Vec<Vec<u8>>,
     head_tree: &HeadTreeIndex,
     ignore_case: bool,
@@ -497,14 +515,33 @@ fn plan_abort_paths(
             to_restore.push(path);
         } else if !head_tree.dirs.contains(&path) {
             non_head_candidates.push(path);
+        } else {
+            // A stash can replace a HEAD directory (e.g. `d/x`) with a regular file or symlink `d`.
+            // Plan removal for that replacement entry, but never remove an existing directory.
+            let is_existing_dir = matches!(
+                fs::symlink_metadata(repo_path.join(OsStr::from_bytes(&path))),
+                Ok(meta) if meta.file_type().is_dir()
+            );
+            if !is_existing_dir {
+                non_head_candidates.push(path);
+            }
         }
     }
 
-    let restored_folded: BTreeSet<Vec<u8>> = if ignore_case {
-        to_restore.iter().map(|path| fold_path(path)).collect()
-    } else {
-        BTreeSet::new()
-    };
+    let mut restored_folded_files = BTreeSet::new();
+    let mut restored_folded_dirs = BTreeSet::new();
+    if ignore_case {
+        for path in &to_restore {
+            restored_folded_files.insert(fold_path(path));
+            let mut slice = path.as_slice();
+            while let Some(slash_idx) = slice.iter().rposition(|&byte| byte == b'/') {
+                slice = &slice[..slash_idx];
+                if !restored_folded_dirs.insert(fold_path(slice)) {
+                    break;
+                }
+            }
+        }
+    }
 
     let mut index_to_remove = Vec::new();
     let mut worktree_to_remove = Vec::new();
@@ -515,8 +552,9 @@ fn plan_abort_paths(
         if ignore_case {
             let folded = fold_path(&path);
             let aliases_untouched_head = (head_tree.folded_files.contains(&folded)
-                || head_tree.folded_dirs.contains(&folded))
-                && !restored_folded.contains(&folded);
+                && !restored_folded_files.contains(&folded))
+                || (head_tree.folded_dirs.contains(&folded)
+                    && !restored_folded_dirs.contains(&folded));
             if !aliases_untouched_head {
                 worktree_to_remove.push(path);
             }
@@ -577,7 +615,7 @@ pub(crate) fn abort_stash_apply(
 
     let ignore_case = is_repo_ignore_case(runner, repo_path);
     let head_tree = read_head_tree_index(runner, repo_path, ignore_case)?;
-    let plan = plan_abort_paths(held.touched_paths, &head_tree, ignore_case);
+    let plan = plan_abort_paths(repo_path, held.touched_paths, &head_tree, ignore_case);
     ensure_removable_paths(repo_path, &plan.worktree_to_remove)?;
     ensure_restore_paths_safe(
         repo_path,
@@ -586,8 +624,13 @@ pub(crate) fn abort_stash_apply(
         ignore_case,
     )?;
 
-    // Remove paths absent from HEAD first so file/directory and case-only replacements clear cleanly.
+    // Unlink worktree files before clearing unmerged index entries so a filesystem
+    // failure (e.g. EACCES) leaves the index intact and Abort retryable.
+    for path_bytes in &plan.worktree_to_remove {
+        remove_worktree_file(repo_path, path_bytes)?;
+    }
     if !plan.index_to_remove.is_empty() {
+        mark_abort_in_progress(&key, held.generation);
         run_git_path_chunks(
             runner,
             repo_path,
@@ -605,10 +648,8 @@ pub(crate) fn abort_stash_apply(
             &plan.index_to_remove,
         )?;
     }
-    for path_bytes in &plan.worktree_to_remove {
-        remove_worktree_file(repo_path, path_bytes)?;
-    }
     if !plan.to_restore.is_empty() {
+        mark_abort_in_progress(&key, held.generation);
         run_git_path_chunks(
             runner,
             repo_path,
@@ -1136,5 +1177,104 @@ mod tests {
                 .stash_apply,
             None
         );
+    }
+
+    #[test]
+    fn integration_abort_handles_dir_to_file_unchanged_deletions_and_retry_after_unlink_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+
+        // 1. Directory-to-file replacement (`d/x` replaced by file `d`) aborts cleanly.
+        let d2f_repo = temp.path().join("d2f-repo");
+        init_repo(&runner, &d2f_repo);
+        write(&d2f_repo, "conflict.txt", "base\n");
+        write(&d2f_repo, "d/x", "dir file\n");
+        git_run(&runner, &d2f_repo, ["add", "."]);
+        git_run(&runner, &d2f_repo, ["commit", "-m", "base"]);
+        write(&d2f_repo, "conflict.txt", "stash\n");
+        git_run(&runner, &d2f_repo, ["rm", "d/x"]);
+        write(&d2f_repo, "d", "replacement file\n");
+        git_run(&runner, &d2f_repo, ["add", "d"]);
+        let d2f_stash =
+            expect_created_stash(create_stash(&runner, &d2f_repo, Some("d2f")).expect("stash"));
+        write(&d2f_repo, "conflict.txt", "main\n");
+        git_run(&runner, &d2f_repo, ["commit", "-am", "diverge"]);
+        let applied =
+            apply_stash(&runner, &d2f_repo, &d2f_stash.hash, None, None).expect("apply d2f");
+        assert!(matches!(applied, ApplyStashResult::Conflicted { .. }));
+        assert!(d2f_repo.join("d").is_file());
+        abort_stash_apply(&runner, &d2f_repo, &d2f_stash.hash).expect("abort d2f");
+        assert_eq!(read(&d2f_repo, "d/x"), "dir file\n");
+        assert_eq!(read(&d2f_repo, "conflict.txt"), "main\n");
+        assert_eq!(
+            read_working_copy_status(&runner, &d2f_repo)
+                .expect("clean d2f")
+                .changed_file_count,
+            0
+        );
+
+        // 2. Path already deleted in HEAD is not touched by apply, so user-created file survives Abort.
+        let gone_repo = temp.path().join("gone-repo");
+        init_repo(&runner, &gone_repo);
+        write(&gone_repo, "conflict.txt", "base\n");
+        write(&gone_repo, "gone.txt", "old\n");
+        git_run(&runner, &gone_repo, ["add", "."]);
+        git_run(&runner, &gone_repo, ["commit", "-m", "base"]);
+        write(&gone_repo, "conflict.txt", "stash\n");
+        fs::remove_file(gone_repo.join("gone.txt")).expect("rm gone");
+        let gone_stash =
+            expect_created_stash(create_stash(&runner, &gone_repo, Some("gone")).expect("stash"));
+        git_run(&runner, &gone_repo, ["rm", "gone.txt"]);
+        write(&gone_repo, "conflict.txt", "main\n");
+        git_run(&runner, &gone_repo, ["commit", "-am", "head deletes gone"]);
+        let _ = apply_stash(&runner, &gone_repo, &gone_stash.hash, None, None).expect("apply gone");
+        write(&gone_repo, "gone.txt", "new user file\n");
+        abort_stash_apply(&runner, &gone_repo, &gone_stash.hash).expect("abort gone");
+        assert_eq!(read(&gone_repo, "gone.txt"), "new user file\n");
+        assert_eq!(read(&gone_repo, "conflict.txt"), "main\n");
+
+        // 3. Failed unlink on sole unmerged DU conflict keeps Abort retryable after fixing permissions.
+        let retry_repo = temp.path().join("retry-repo");
+        init_repo(&runner, &retry_repo);
+        write(&retry_repo, "d/gone.txt", "base\n");
+        write(&retry_repo, "clean.txt", "base clean\n");
+        git_run(&runner, &retry_repo, ["add", "."]);
+        git_run(&runner, &retry_repo, ["commit", "-m", "base"]);
+        write(&retry_repo, "d/gone.txt", "stash edit\n");
+        write(&retry_repo, "clean.txt", "stash clean\n");
+        let retry_stash =
+            expect_created_stash(create_stash(&runner, &retry_repo, Some("retry")).expect("stash"));
+        git_run(&runner, &retry_repo, ["rm", "d/gone.txt"]);
+        git_run(&runner, &retry_repo, ["commit", "-m", "delete d/gone"]);
+        let applied =
+            apply_stash(&runner, &retry_repo, &retry_stash.hash, None, None).expect("apply retry");
+        assert!(matches!(applied, ApplyStashResult::Conflicted { .. }));
+
+        let parent_dir = retry_repo.join("d");
+        let mut readonly_perms = fs::metadata(&parent_dir).expect("stat d").permissions();
+        readonly_perms.set_mode(0o555);
+        fs::set_permissions(&parent_dir, readonly_perms).expect("chmod 555 d");
+
+        let fail_res = abort_stash_apply(&runner, &retry_repo, &retry_stash.hash);
+        let mut writable_perms = fs::metadata(&parent_dir).expect("stat d").permissions();
+        writable_perms.set_mode(0o755);
+        fs::set_permissions(&parent_dir, writable_perms).expect("chmod 755 d");
+        assert!(fail_res.is_err(), "unlink in read-only dir must fail");
+
+        assert!(
+            read_working_copy_status(&runner, &retry_repo)
+                .expect("status after failed abort")
+                .stash_apply
+                .is_some()
+        );
+        abort_stash_apply(&runner, &retry_repo, &retry_stash.hash)
+            .expect("retry abort after fixing permissions");
+        assert!(!retry_repo.join("d/gone.txt").exists());
+        assert_eq!(read(&retry_repo, "clean.txt"), "base clean\n");
+        let final_status = read_working_copy_status(&runner, &retry_repo).expect("final status");
+        assert_eq!(final_status.stash_apply, None);
+        assert_eq!(final_status.changed_file_count, 0);
     }
 }

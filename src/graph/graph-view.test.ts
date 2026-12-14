@@ -7241,6 +7241,13 @@ describe("GraphView HtmlScene", () => {
 							generation: 4,
 						}),
 					)
+					// Held stash apply is invalidated immediately before reload finishes so Abort cannot re-fire.
+					.expect(
+						HtmlLocator.role("region", {
+							name: "Stash “On main: draft work” applied with conflicts",
+						}),
+					)
+					.toBeAbsent()
 					.resolve(
 						ReloadGraphPages,
 						GraphViewMessage.SucceededReloadGraph({

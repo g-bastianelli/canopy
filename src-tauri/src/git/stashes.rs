@@ -410,11 +410,16 @@ pub(crate) fn find_ignored_path_collision(
     Ok(None)
 }
 
+struct StashWrittenPaths {
+    all: Vec<Vec<u8>>,
+    untracked: Vec<Vec<u8>>,
+}
+
 fn collect_stash_written_paths(
     runner: &ProcessRunner,
     repo_path: &Path,
     stash_hash: &str,
-) -> Result<Vec<Vec<u8>>, CommandError> {
+) -> Result<StashWrittenPaths, CommandError> {
     let parents_out = runner.run_git(
         repo_path,
         GitRunMode::Read,
@@ -432,6 +437,7 @@ fn collect_stash_written_paths(
     let untracked_parent = tokens.next().filter(|oid| is_valid_commit_oid(oid));
 
     let mut paths = BTreeSet::new();
+    let mut untracked = BTreeSet::new();
     let wt_diff = runner.run_git(
         repo_path,
         GitRunMode::Read,
@@ -472,10 +478,16 @@ fn collect_stash_written_paths(
             GitRunMode::Read,
             ["ls-tree", "-r", "--name-only", "-z", p3],
         )?;
-        parse_nul_path_list(&untracked_tree.stdout, &mut paths);
+        parse_nul_path_list(&untracked_tree.stdout, &mut untracked);
+        for path in &untracked {
+            paths.insert(path.clone());
+        }
     }
 
-    Ok(paths.into_iter().collect())
+    Ok(StashWrittenPaths {
+        all: paths.into_iter().collect(),
+        untracked: untracked.into_iter().collect(),
+    })
 }
 
 fn select_target_stash(
@@ -744,7 +756,7 @@ fn handle_apply_stash_failure(
     repo_path: &Path,
     stash_hash: &str,
     stash_message: &str,
-    stash_paths: Vec<Vec<u8>>,
+    stash_paths: StashWrittenPaths,
     output: &ProcessOutput,
 ) -> Result<ApplyStashResult, CommandError> {
     if let Some(lock_path) = runner.detect_index_lock(repo_path) {
@@ -766,12 +778,15 @@ fn handle_apply_stash_failure(
         .filter(|entry| entry.conflicted)
         .count();
     if conflict_count > 0 {
-        let mut touched: BTreeSet<Vec<u8>> = stash_paths.into_iter().collect();
+        let stash_all_set: BTreeSet<&[u8]> = stash_paths.all.iter().map(Vec::as_slice).collect();
+        let mut touched: BTreeSet<Vec<u8>> = BTreeSet::new();
         for entry in &after.entries {
-            // Skip untracked files: removing a .gitignore rule in the stash can expose
-            // pre-existing ignored files as untracked, and genuine stashed untracked files
-            // are already in `stash_paths`.
+            // Record only paths the apply actually changed; skip newly unignored
+            // pre-existing files while keeping untracked files restored from the stash.
             if entry.change_type == WorkingCopyChangeType::Untracked {
+                if stash_all_set.contains(entry.path_bytes.as_slice()) {
+                    touched.insert(entry.path_bytes.clone());
+                }
                 continue;
             }
             if !entry.path_bytes.is_empty() {
@@ -781,6 +796,13 @@ fn handle_apply_stash_failure(
                 && !old_path.is_empty()
             {
                 touched.insert(old_path.clone());
+            }
+        }
+        // Include stashed untracked files that Git actually wrote on disk even if
+        // HEAD's .gitignore now hides them from `git status`.
+        for path in stash_paths.untracked {
+            if fs::symlink_metadata(repo_path.join(OsStr::from_bytes(&path))).is_ok() {
+                touched.insert(path);
             }
         }
         let head_out = runner.run_git(
@@ -869,7 +891,9 @@ fn apply_or_pop_stash(
     };
 
     let stash_paths = collect_stash_written_paths(runner, repo_path, stash_hash)?;
-    if let Some(colliding_ignored) = find_ignored_path_collision(runner, repo_path, &stash_paths)? {
+    if let Some(colliding_ignored) =
+        find_ignored_path_collision(runner, repo_path, &stash_paths.all)?
+    {
         return Err(CommandError::internal(format!(
             "Cannot apply stash because it would overwrite ignored path `{colliding_ignored}`."
         )));

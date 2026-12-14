@@ -47,15 +47,43 @@ export function planConfirmedAbortStashApply(
 	};
 }
 
+function clearHeldStashApply(model: GraphViewModel): GraphViewModel {
+	if (model.data?.workingCopy.stashApply === undefined) {
+		return model;
+	}
+	const {
+		entries,
+		changedFileCount,
+		operation,
+		operationIdentity,
+		canSkipOperation,
+	} = model.data.workingCopy;
+	return {
+		...model,
+		data: {
+			...model.data,
+			workingCopy: {
+				entries,
+				changedFileCount,
+				operation,
+				operationIdentity,
+				canSkipOperation,
+			},
+		},
+	};
+}
+
 export function applyAbortStashApplyOutcome(
 	model: GraphViewModel,
 	error: CommandError | null,
 ) {
-	const next = transitionRequestedReload(model);
+	const baseModel = error === null ? clearHeldStashApply(model) : model;
+	const next = transitionRequestedReload(baseModel);
 	return {
 		model: {
 			...next.model,
 			abortingStashApply: false,
+			abortStashApplyDialog: null,
 			operationError:
 				error !== null ? { action: "Abort stash apply", error } : null,
 		},
