@@ -287,11 +287,13 @@ export function renderInteractiveRebaseDialog<Msg>(
 						),
 					),
 				submitError !== null
-					? renderCommandErrorNotice(h, {
-							action: "Interactive rebase",
-							error: submitError,
-							onDismiss: handlers.onDismissError,
-						})
+					? h.div.class("interactive-rebase-submit-error").children(
+							renderCommandErrorNotice(h, {
+								action: "Interactive rebase",
+								error: submitError,
+								onDismiss: handlers.onDismissError,
+							}),
+						)
 					: View.text(""),
 				validationError !== null
 					? h.div

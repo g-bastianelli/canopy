@@ -16,8 +16,8 @@ use crate::git::history::is_valid_commit_oid;
 use crate::git::history_changes::{
     EMPTY_TREE_OID, collect_diff_paths, collect_merge_tree_paths, collect_nul_paths, count_commits,
     count_replayed_commits_on_upstream, ensure_current_branch_matches, ensure_no_ignored_collision,
-    ensure_no_operation_in_progress, is_ancestor, read_current_branch, read_rev_list_oids,
-    read_upstream, resolve_commit, trimmed_stdout,
+    ensure_no_operation_in_progress, is_ancestor, read_current_branch, read_upstream,
+    resolve_commit, trimmed_stdout,
 };
 use crate::git::operations::{OperationActionResult, classify_started_operation};
 use crate::git::runner::{GitRunMode, ProcessRunner};
@@ -37,9 +37,10 @@ const SEQUENCE_EDITOR_CMD: &str = "/bin/sh -c 'set -eu; rd=\"$(dirname -- \"$1\"
 
 /// Constant POSIX shell command passed as `GIT_EDITOR` during interactive rebase
 /// and subsequent `--continue` / `--skip` steps with `-c commit.cleanup=verbatim`
-/// (D8, AC-059, AC-078, AC-090). Canopy's prepared messages survive verbatim
-/// (including `#`-prefixed lines), while untouched Git templates strip comments.
-pub(crate) const INTERACTIVE_REBASE_MESSAGE_EDITOR_CMD: &str = "/bin/sh -c 'set -eu; d=\"$CANOPY_REBASE_DIR/../done\"; [ -f \"$d\" ] || exit 0; o=\"\"; while IFS=\" \" read -r c h _r || [ -n \"$c\" ]; do case \"$c\" in pick|p|reword|r|squash|s|fixup|f|drop|d|edit|e) o=\"$h\" ;; esac; done < \"$d\"; case \"$o\" in \"\"|*[!0-9a-fA-F]*) exit 0 ;; esac; f=\"$CANOPY_REBASE_DIR/messages/$o.msg\"; if [ -f \"$f\" ]; then cp -f -- \"$f\" \"$1\"; else git stripspace --strip-comments < \"$1\" > \"$1.canopy-tmp\" && mv -f -- \"$1.canopy-tmp\" \"$1\"; fi' _";
+/// (D8, AC-059, AC-078, AC-090). Canopy writes a message file for every non-drop
+/// step so `commit.verbose=true`, `core.commentChar=auto`, and `#`-prefixed
+/// lines never corrupt or leak into commit messages.
+pub(crate) const INTERACTIVE_REBASE_MESSAGE_EDITOR_CMD: &str = "/bin/sh -c 'set -eu; d=\"$CANOPY_REBASE_DIR/../done\"; [ -f \"$d\" ] || exit 0; o=\"\"; while IFS=\" \" read -r c h _r || [ -n \"$c\" ]; do case \"$c\" in pick|p|reword|r|squash|s|fixup|f|drop|d|edit|e) o=\"$h\" ;; esac; done < \"$d\"; case \"$o\" in \"\"|*[!0-9a-fA-F]*) exit 0 ;; esac; f=\"$CANOPY_REBASE_DIR/messages/$o.msg\"; if [ -f \"$f\" ]; then cp -f -- \"$f\" \"$1\"; fi' _";
 
 /// Action applied to one commit in an interactive rebase todo list (AC-058).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -355,10 +356,13 @@ pub(crate) fn render_interactive_rebase_todo(entries: &[InteractiveRebaseEntry])
 }
 
 /// Validates a confirmed interactive rebase list against the live commits in
-/// `base..HEAD` and builds the exact `oid -> message` map used by `GIT_EDITOR`
-/// during the rebase and any later `--continue` / `--skip` steps.
+/// `base..HEAD` and builds the exact `oid -> message` map for every non-drop
+/// entry used by `GIT_EDITOR` during the rebase and any `--continue` / `--skip`
+/// steps. `original_messages` supplies each commit's `%B` so `pick` and `fixup`
+/// steps also bypass Git's comment/verbose template cleanup cleanly.
 pub(crate) fn validate_and_build_messages(
     expected_oids: &[String],
+    original_messages: &BTreeMap<String, String>,
     entries: &[InteractiveRebaseEntry],
 ) -> Result<BTreeMap<String, String>, CommandError> {
     if entries.is_empty() {
@@ -403,7 +407,7 @@ pub(crate) fn validate_and_build_messages(
         ));
     }
 
-    build_message_map(entries)
+    build_message_map(entries, original_messages)
 }
 
 fn flush_squash_group(
@@ -429,9 +433,10 @@ fn flush_squash_group(
 
 fn build_message_map(
     entries: &[InteractiveRebaseEntry],
+    original_messages: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>, CommandError> {
     let mut messages = BTreeMap::new();
-    let mut has_kept_anchor = false;
+    let mut current_anchor_message: Option<String> = None;
     let mut group_has_squash = false;
     let mut group_squash_message: Option<String> = None;
     let mut group_squash_and_trailing_fixups: Vec<&str> = Vec::new();
@@ -448,7 +453,13 @@ fn build_message_map(
                 )?;
                 group_has_squash = false;
                 group_squash_and_trailing_fixups.clear();
-                has_kept_anchor = true;
+                let anchor_msg = original_messages
+                    .get(&entry.oid)
+                    .map(|raw| normalize_commit_message(raw));
+                if let Some(msg) = &anchor_msg {
+                    messages.insert(entry.oid.clone(), msg.clone());
+                }
+                current_anchor_message = anchor_msg.or_else(|| Some(String::new()));
             }
             InteractiveRebaseAction::Reword => {
                 flush_squash_group(
@@ -459,7 +470,6 @@ fn build_message_map(
                 )?;
                 group_has_squash = false;
                 group_squash_and_trailing_fixups.clear();
-                has_kept_anchor = true;
 
                 let Some(raw) = entry.message.as_deref() else {
                     return Err(CommandError::internal(format!(
@@ -473,10 +483,12 @@ fn build_message_map(
                         short_oid(&entry.oid)
                     )));
                 }
-                messages.insert(entry.oid.clone(), normalize_commit_message(raw));
+                let normalized = normalize_commit_message(raw);
+                messages.insert(entry.oid.clone(), normalized.clone());
+                current_anchor_message = Some(normalized);
             }
             InteractiveRebaseAction::Squash => {
-                if !has_kept_anchor {
+                if current_anchor_message.is_none() {
                     return Err(CommandError::internal(
                         "Cannot combine a commit when every earlier commit is dropped.",
                     ));
@@ -493,15 +505,18 @@ fn build_message_map(
                 }
             }
             InteractiveRebaseAction::Fixup => {
-                if !has_kept_anchor {
+                let Some(anchor_msg) = current_anchor_message.as_ref() else {
                     return Err(CommandError::internal(
                         "Cannot combine a commit when every earlier commit is dropped.",
                     ));
-                }
+                };
                 // Git runs GIT_EDITOR after a trailing fixup that closes a squash
-                // group, so map that fixup OID to the group's combined message too.
+                // group, or after a conflicted non-squash fixup; populate both so
+                // neither inherits verbose diffs or comment-char guesses.
                 if group_has_squash {
                     group_squash_and_trailing_fixups.push(entry.oid.as_str());
+                } else if !anchor_msg.is_empty() {
+                    messages.insert(entry.oid.clone(), anchor_msg.clone());
                 }
             }
         }
@@ -529,11 +544,21 @@ fn is_repo_ignore_case(runner: &ProcessRunner, repo_path: &Path) -> bool {
         .is_some_and(|output| trimmed_stdout(&output).eq_ignore_ascii_case("true"))
 }
 
+fn trim_trailing_slashes(path: &[u8]) -> &[u8] {
+    let mut end = path.len();
+    while end > 0 && path[end - 1] == b'/' {
+        end -= 1;
+    }
+    &path[..end]
+}
+
 fn path_bytes_eq(left: &[u8], right: &[u8], ignore_case: bool) -> bool {
-    if ignore_case {
-        left.eq_ignore_ascii_case(right)
-    } else {
-        left == right
+    if !ignore_case {
+        return left == right;
+    }
+    match (std::str::from_utf8(left), std::str::from_utf8(right)) {
+        (Ok(a), Ok(b)) => a.to_lowercase() == b.to_lowercase(),
+        _ => left.eq_ignore_ascii_case(right),
     }
 }
 
@@ -564,14 +589,17 @@ fn find_untracked_path_collision(
             "-z",
         ],
     )?;
-    for untracked in output.stdout.split(|&byte| byte == b'\0') {
+    for raw_untracked in output.stdout.split(|&byte| byte == b'\0') {
+        let untracked = trim_trailing_slashes(raw_untracked);
         if untracked.is_empty() {
             continue;
         }
-        let collides = touched_paths.iter().any(|target| {
-            path_bytes_eq(untracked, target, ignore_case)
-                || has_path_prefix(untracked, target, ignore_case)
-                || has_path_prefix(target, untracked, ignore_case)
+        let collides = touched_paths.iter().any(|raw_target| {
+            let target = trim_trailing_slashes(raw_target);
+            !target.is_empty()
+                && (path_bytes_eq(untracked, target, ignore_case)
+                    || has_path_prefix(untracked, target, ignore_case)
+                    || has_path_prefix(target, untracked, ignore_case))
         });
         if collides {
             return Ok(Some(String::from_utf8_lossy(untracked).into_owned()));
@@ -588,24 +616,30 @@ fn ensure_interactive_rebase_no_path_collision(
     expected_oids: &[String],
     entries: &[InteractiveRebaseEntry],
 ) -> Result<(), CommandError> {
-    let range = format!("{base_oid}..{head_oid}");
     let mut touched_paths = BTreeSet::new();
     collect_diff_paths(runner, repo_path, head_oid, base_oid, &mut touched_paths)?;
-    let log_paths = runner.run_git(
-        repo_path,
-        GitRunMode::Read,
-        [
+
+    // Collect paths only from retained (non-drop) entries so files touched
+    // exclusively by dropped commits do not trigger false refusals.
+    let kept_oids: Vec<&str> = entries
+        .iter()
+        .filter(|entry| entry.action != InteractiveRebaseAction::Drop)
+        .map(|entry| entry.oid.as_str())
+        .collect();
+    if !kept_oids.is_empty() {
+        let mut log_args = vec![
             "log",
+            "--no-walk=unsorted",
             "--no-show-signature",
             "--format=",
             "--name-only",
             "-z",
-            "--no-merges",
-            &range,
-            "--",
-        ],
-    )?;
-    collect_nul_paths(&log_paths.stdout, &mut touched_paths);
+        ];
+        log_args.extend_from_slice(&kept_oids);
+        log_args.push("--");
+        let log_paths = runner.run_git(repo_path, GitRunMode::Read, log_args)?;
+        collect_nul_paths(&log_paths.stdout, &mut touched_paths);
+    }
 
     // For entries replayed in their original order on their original parent,
     // `git log --name-only` already covers every touched path with zero extra
@@ -652,6 +686,28 @@ fn ensure_interactive_rebase_no_path_collision(
     ensure_no_ignored_collision(runner, repo_path, &touched_paths, "interactively rebase")
 }
 
+fn read_range_commits(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    base_oid: &str,
+    head_oid: &str,
+) -> Result<Vec<InteractiveRebaseCommit>, CommandError> {
+    let range = format!("{base_oid}..{head_oid}");
+    let log_output = runner.run_git(
+        repo_path,
+        GitRunMode::Read,
+        [
+            "log",
+            "--reverse",
+            "--no-show-signature",
+            "--format=%H%x1f%s%x1f%an%x1f%B%x1e",
+            &range,
+            "--",
+        ],
+    )?;
+    Ok(parse_interactive_rebase_commits(&log_output.stdout))
+}
+
 /// Inspects the commits after `base_commit` up to `HEAD` (oldest first), refuses
 /// ranges containing a merge commit (AC-060), and counts commits already on the
 /// current branch's upstream (AC-061).
@@ -677,20 +733,7 @@ pub(crate) fn inspect_interactive_rebase(
     )?;
     ensure_no_merge_commits_in_range(runner, repo_path, &base_oid, &current.head_oid)?;
 
-    let range = format!("{base_oid}..{}", current.head_oid);
-    let log_output = runner.run_git(
-        repo_path,
-        GitRunMode::Read,
-        [
-            "log",
-            "--reverse",
-            "--no-show-signature",
-            "--format=%H%x1f%s%x1f%an%x1f%B%x1e",
-            &range,
-            "--",
-        ],
-    )?;
-    let commits = parse_interactive_rebase_commits(&log_output.stdout);
+    let commits = read_range_commits(runner, repo_path, &base_oid, &current.head_oid)?;
     if commits.is_empty() {
         return Err(CommandError::internal(format!(
             "No commits to rebase between {} and {}.",
@@ -811,9 +854,14 @@ pub(crate) fn start_interactive_rebase(
         }
     }
 
-    let range = format!("{base_oid}..{}", current.head_oid);
-    let expected_oids = read_rev_list_oids(runner, repo_path, &["--reverse", &range])?;
-    let message_files = validate_and_build_messages(&expected_oids, args.entries)?;
+    let live_commits = read_range_commits(runner, repo_path, &base_oid, &current.head_oid)?;
+    let expected_oids: Vec<String> = live_commits.iter().map(|c| c.oid.clone()).collect();
+    let original_messages: BTreeMap<String, String> = live_commits
+        .into_iter()
+        .map(|c| (c.oid, c.message))
+        .collect();
+    let message_files =
+        validate_and_build_messages(&expected_oids, &original_messages, args.entries)?;
 
     ensure_interactive_rebase_no_path_collision(
         runner,
@@ -973,10 +1021,17 @@ mod tests {
         let c3 = "3".repeat(40);
         let c4 = "4".repeat(40);
         let expected = vec![c1.clone(), c2.clone(), c3.clone(), c4.clone()];
+        let orig = BTreeMap::from([
+            (c1.clone(), "Orig C1".to_owned()),
+            (c2.clone(), "Orig C2".to_owned()),
+            (c3.clone(), "Orig C3".to_owned()),
+            (c4.clone(), "Orig C4".to_owned()),
+        ]);
 
         // First entry squash/fixup is refused (AC-088).
         let bad_first = validate_and_build_messages(
             &expected,
+            &orig,
             &[
                 InteractiveRebaseEntry {
                     oid: c1.clone(),
@@ -1006,6 +1061,7 @@ mod tests {
         // Drop followed by fixup has no earlier kept commit.
         let bad_drop_fixup = validate_and_build_messages(
             &expected,
+            &orig,
             &[
                 InteractiveRebaseEntry {
                     oid: c1.clone(),
@@ -1055,7 +1111,7 @@ mod tests {
                 message: None,
             },
         ];
-        let map = validate_and_build_messages(&expected, &entries).expect("valid plan");
+        let map = validate_and_build_messages(&expected, &orig, &entries).expect("valid plan");
         assert_eq!(map.get(&c1).map(String::as_str), Some("New C1\n"));
         assert_eq!(map.get(&c2).map(String::as_str), Some("Combined 1+2\n"));
         assert_eq!(map.get(&c3).map(String::as_str), Some("Combined 1+2\n"));
@@ -1619,5 +1675,129 @@ mod tests {
             .expect("abort succeeds");
         assert_eq!(aborted.outcome, OperationActionOutcome::Completed);
         assert_eq!(git_run(&runner, &repo_dir, ["rev-parse", "HEAD"]), c3);
+    }
+
+    #[test]
+    fn integration_preserves_pick_message_under_commit_verbose_and_comment_char_auto() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("repo");
+        init_repo(&runner, &repo_dir);
+        git_run(&runner, &repo_dir, ["config", "commit.verbose", "true"]);
+        git_run(&runner, &repo_dir, ["config", "core.commentChar", "auto"]);
+
+        let base = commit_file(&runner, &repo_dir, "f.txt", "0\n", "base");
+        let c1 = commit_file(&runner, &repo_dir, "f.txt", "1\n", "#123 pick subject");
+        let c2 = commit_file(&runner, &repo_dir, "f.txt", "2\n", "second");
+
+        // Reorder c2 before c1 so both conflict; pick c1 must keep `#123 pick subject`
+        // verbatim with zero diff lines or comment-char corruption!
+        let started = start_interactive_rebase(
+            &runner,
+            &repo_dir,
+            &StartInteractiveRebaseArgs {
+                base_oid: &base,
+                expected_branch_ref: "refs/heads/main",
+                expected_head_oid: &c2,
+                expected_upstream_commit_count: 0,
+                entries: &[
+                    InteractiveRebaseEntry {
+                        oid: c2.clone(),
+                        action: InteractiveRebaseAction::Pick,
+                        message: None,
+                    },
+                    InteractiveRebaseEntry {
+                        oid: c1,
+                        action: InteractiveRebaseAction::Pick,
+                        message: None,
+                    },
+                ],
+            },
+        )
+        .expect("start stops on c2 conflict");
+        assert_eq!(
+            started.outcome,
+            OperationActionOutcome::StoppedWithConflicts {
+                operation: RepositoryOperation::Rebase,
+                conflict_count: 1,
+            }
+        );
+        fs::write(repo_dir.join("f.txt"), "resolved 2\n").expect("resolve c2");
+        git_run(&runner, &repo_dir, ["add", "f.txt"]);
+        let _ = continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase), None)
+            .expect("continue to c1 conflict");
+
+        fs::write(repo_dir.join("f.txt"), "resolved 1\n").expect("resolve c1");
+        git_run(&runner, &repo_dir, ["add", "f.txt"]);
+        let done = continue_operation(&runner, &repo_dir, Some(RepositoryOperation::Rebase), None)
+            .expect("continue completes");
+        assert_eq!(done.outcome, OperationActionOutcome::Completed);
+
+        assert_eq!(
+            log_messages_reverse(&runner, &repo_dir, &base),
+            vec!["second".to_owned(), "#123 pick subject".to_owned()]
+        );
+    }
+
+    #[test]
+    fn integration_allows_untracked_file_touched_only_by_dropped_commits_and_protects_nested_repo()
+    {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("repo");
+        init_repo(&runner, &repo_dir);
+
+        let base = commit_file(&runner, &repo_dir, "base.txt", "base\n", "base");
+        let c1 = commit_file(&runner, &repo_dir, "scratch.txt", "v1\n", "add scratch");
+        git_run(&runner, &repo_dir, ["rm", "scratch.txt"]);
+        git_run(&runner, &repo_dir, ["commit", "-m", "remove scratch"]);
+        let c2 = git_run(&runner, &repo_dir, ["rev-parse", "HEAD"]);
+
+        // Untracked `scratch.txt` is NOT blocked when both commits touching it are dropped.
+        fs::write(repo_dir.join("scratch.txt"), "keep me\n").expect("write scratch");
+        let res = start_interactive_rebase(
+            &runner,
+            &repo_dir,
+            &StartInteractiveRebaseArgs {
+                base_oid: &base,
+                expected_branch_ref: "refs/heads/main",
+                expected_head_oid: &c2,
+                expected_upstream_commit_count: 0,
+                entries: &[
+                    InteractiveRebaseEntry {
+                        oid: c1,
+                        action: InteractiveRebaseAction::Drop,
+                        message: None,
+                    },
+                    InteractiveRebaseEntry {
+                        oid: c2.clone(),
+                        action: InteractiveRebaseAction::Drop,
+                        message: None,
+                    },
+                ],
+            },
+        )
+        .expect("dropped-only path must not block rebase");
+        assert_eq!(res.outcome, OperationActionOutcome::Completed);
+        assert_eq!(
+            fs::read_to_string(repo_dir.join("scratch.txt")).expect("scratch kept"),
+            "keep me\n"
+        );
+
+        // Nested untracked git repo (`nested/` with trailing slash) collides with `nested/file`.
+        let mut touched = BTreeSet::new();
+        touched.insert(b"nested/file".to_vec());
+        let nested_dir = repo_dir.join("nested");
+        init_repo(&runner, &nested_dir);
+        let collided = find_untracked_path_collision(&runner, &repo_dir, &touched)
+            .expect("check nested collision");
+        assert_eq!(collided.as_deref(), Some("nested"));
+
+        // Unicode case comparison catches `CAFÉ.txt` vs `café.txt` when ignore_case is true.
+        assert!(path_bytes_eq(
+            "CAFÉ.txt".as_bytes(),
+            "café.txt".as_bytes(),
+            true
+        ));
     }
 }

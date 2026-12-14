@@ -366,7 +366,7 @@ fn is_originally_empty_commit(
     Err(git_failure(output))
 }
 
-pub(super) fn read_rev_list_oids(
+fn read_rev_list_oids(
     runner: &ProcessRunner,
     repo_path: &Path,
     revisions: &[&str],
