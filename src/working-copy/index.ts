@@ -17,7 +17,10 @@ export {
 	isStashEntry,
 } from "./stash-ipc-schemas";
 export { WorkingCopyIpc } from "./working-copy-ipc";
-export { WorkingCopyStatusSchema } from "./working-copy-ipc-schemas";
+export {
+	StashApplyStateSchema,
+	WorkingCopyStatusSchema,
+} from "./working-copy-ipc-schemas";
 export {
 	buildWorkingCopyVirtualNode,
 	EMPTY_WORKING_COPY_STATUS,

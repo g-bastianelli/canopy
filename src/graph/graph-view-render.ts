@@ -156,6 +156,7 @@ export function renderGraphView(
 		gate,
 		model.pendingOperationAction,
 		!model.conflictViewOpen,
+		model.abortingStashApply,
 	);
 
 	if (model.conflictViewOpen && conflictedEntries.length > 0) {

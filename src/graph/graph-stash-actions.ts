@@ -262,6 +262,17 @@ export function applyStashApplyResult(
 				action: next.action,
 			};
 		}
+		case "conflicted": {
+			return {
+				model: {
+					...next.model,
+					stashError: null,
+					abortStashApplyDialog: null,
+					openConflictViewOnReload: true,
+				},
+				action: next.action,
+			};
+		}
 		default: {
 			return assertNeverApplyStashResult(result);
 		}

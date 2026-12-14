@@ -31,6 +31,7 @@ use crate::git::refs::{
 };
 use crate::git::remote_branches::{DeleteRemoteBranchResult, RemoteBranchDeletePlan};
 use crate::git::staging::WorkingCopyFileDiff;
+use crate::git::stash_apply::StashApplyState;
 use crate::git::stashes::{ApplyStashResult, CreateStashResult, DropStashResult, StashEntry};
 use crate::git::status::{
     RepositoryOperation, WorkingCopyChangeType, WorkingCopyEntry, WorkingCopySide,
@@ -162,6 +163,7 @@ pub fn render_typescript_bindings() -> String {
         WorkingCopyEntry::decl(&cfg),
         WorkingCopyFileDiff::decl(&cfg),
         RepositoryOperation::decl(&cfg),
+        StashApplyState::decl(&cfg),
         WorkingCopyStatus::decl(&cfg),
         OperationActionOutcome::decl(&cfg),
         OperationActionResult::decl(&cfg),
@@ -262,6 +264,7 @@ mod tests {
         "export type WorkingCopyEntry =",
         "export type WorkingCopyFileDiff =",
         "export type RepositoryOperation =",
+        "export type StashApplyState =",
         "export type WorkingCopyStatus =",
         "export type OperationActionOutcome =",
         "export type OperationActionResult =",

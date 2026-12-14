@@ -10,6 +10,7 @@ import type {
 } from "../ipc/bindings";
 import { applyGraphPlan } from "./graph-commands";
 import * as stashActions from "./graph-stash-actions";
+import * as stashApplyActions from "./graph-stash-apply-actions";
 import type { GraphViewUpdateCtx } from "./graph-view-model";
 
 export const stashUpdateHandlers = {
@@ -180,4 +181,36 @@ export const stashUpdateHandlers = {
 		),
 	DismissedStashError: ($: GraphViewUpdateCtx) =>
 		$.evolve({ stashError: null }),
+	RequestedAbortStashApply: ($: GraphViewUpdateCtx) => {
+		const patch = stashApplyActions.requestAbortStashApplyPatch(
+			$.model,
+			$.reads.operations,
+			$.props.repositoryId,
+		);
+		return patch === null ? $.model : $.evolve(patch);
+	},
+	ClosedAbortStashApplyDialog: ($: GraphViewUpdateCtx) =>
+		$.evolve({ abortStashApplyDialog: null }),
+	ConfirmedAbortStashApply: (
+		$: GraphViewUpdateCtx,
+		{ stashHash }: { readonly stashHash: string },
+	) => {
+		const planned = stashApplyActions.planConfirmedAbortStashApply(
+			$.model,
+			$.reads.operations,
+			$.props.repositoryId,
+			stashHash,
+		);
+		return planned === null
+			? $.model
+			: $.evolve(planned.patch).run(planned.cmd);
+	},
+	FinishedAbortStashApply: (
+		$: GraphViewUpdateCtx,
+		{ error }: { readonly error: CommandError | null },
+	) =>
+		applyGraphPlan(
+			$,
+			stashApplyActions.applyAbortStashApplyOutcome($.model, error),
+		),
 };

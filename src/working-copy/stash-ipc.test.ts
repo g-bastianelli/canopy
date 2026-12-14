@@ -43,6 +43,9 @@ describe("StashIpc", () => {
 									message: stash.message,
 								};
 							}
+							case "abort_stash_apply": {
+								return null;
+							}
 							default: {
 								throw new Error(`Unexpected command: ${command}`);
 							}
@@ -69,6 +72,7 @@ describe("StashIpc", () => {
 					stash.selector,
 					stash.message,
 				);
+				const aborted = yield* service.abortStashApply("repo-1", stash.hash);
 
 				expect(created).toEqual({ kind: "created", stash });
 				expect(applied).toEqual({
@@ -86,6 +90,7 @@ describe("StashIpc", () => {
 					hash: stash.hash,
 					message: stash.message,
 				});
+				expect(aborted).toBeNull();
 				expect(calls).toEqual([
 					{
 						command: "create_stash",
@@ -118,8 +123,39 @@ describe("StashIpc", () => {
 							stashMessage: stash.message,
 						},
 					},
+					{
+						command: "abort_stash_apply",
+						args: {
+							repositoryId: "repo-1",
+							stashHash: stash.hash,
+						},
+					},
 				]);
 			}),
+	);
+
+	it.effect("decodes conflicted apply_stash responses", () =>
+		Effect.gen(function* () {
+			const service = makeStashService({
+				invoke: async () => ({
+					kind: "conflicted",
+					hash: "3333333333333333333333333333333333333333",
+					message: "On main: conflicted",
+					conflictCount: 2,
+				}),
+			});
+
+			const result = yield* service.applyStash(
+				"repo-1",
+				"3333333333333333333333333333333333333333",
+			);
+			expect(result).toEqual({
+				kind: "conflicted",
+				hash: "3333333333333333333333333333333333333333",
+				message: "On main: conflicted",
+				conflictCount: 2,
+			});
+		}),
 	);
 
 	it.effect("rejects malformed IPC responses as CommandError", () =>

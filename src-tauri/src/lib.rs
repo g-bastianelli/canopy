@@ -135,6 +135,7 @@ pub fn run() {
             commands::stashes::apply_stash,
             commands::stashes::pop_stash,
             commands::stashes::drop_stash,
+            commands::stashes::abort_stash_apply,
             commands::conflicts::get_conflict_file,
             commands::conflicts::resolve_conflict_file,
             commands::operations::continue_operation,

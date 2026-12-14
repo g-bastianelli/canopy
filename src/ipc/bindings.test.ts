@@ -210,6 +210,9 @@ function formatApplyStashResult(result: ApplyStashResult): string {
 		case "notFound": {
 			return `missing:${result.hash}`;
 		}
+		case "conflicted": {
+			return `conflicted:${result.hash}:${result.conflictCount}`;
+		}
 		default: {
 			return assertNever(result);
 		}
@@ -1066,6 +1069,12 @@ describe("generated IPC bindings", () => {
 			kind: "notFound",
 			hash: stash.hash,
 		};
+		const applyConflicted: ApplyStashResult = {
+			kind: "conflicted",
+			hash: stash.hash,
+			message: stash.message,
+			conflictCount: 2,
+		};
 		const dropped: DropStashResult = {
 			kind: "dropped",
 			hash: stash.hash,
@@ -1081,6 +1090,9 @@ describe("generated IPC bindings", () => {
 		expect(formatApplyStashResult(applied)).toBe(`applied:${stash.hash}:true`);
 		expect(formatApplyStashResult(dirty)).toBe("dirty:2");
 		expect(formatApplyStashResult(applyMissing)).toBe(`missing:${stash.hash}`);
+		expect(formatApplyStashResult(applyConflicted)).toBe(
+			`conflicted:${stash.hash}:2`,
+		);
 		expect(formatDropStashResult(dropped)).toBe(`dropped:${stash.hash}`);
 		expect(formatDropStashResult(dropMissing)).toBe(`missing:${stash.hash}`);
 	});

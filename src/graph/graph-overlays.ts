@@ -15,6 +15,7 @@ import {
 	renderOperationDialog,
 	renderRebaseDialog,
 } from "./graph-operation-overlays";
+import { renderAbortStashApplyDialog } from "./graph-stash-apply-view";
 import { GraphViewMessage, type GraphViewModel } from "./graph-view-model";
 
 function renderBranchDialog(
@@ -307,6 +308,7 @@ export function renderGraphOverlays(
 		),
 		renderDropStashDialog(h, repositoryId, model),
 		renderOperationDialog(h, repositoryId, model),
+		renderAbortStashApplyDialog(h, repositoryId, model),
 		renderRebaseDialog(h, repositoryId, model),
 	];
 }

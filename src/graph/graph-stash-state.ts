@@ -25,3 +25,16 @@ export const StashErrorSchema = Schema.Struct({
 	action: Schema.String,
 	error: CommandErrorSchema,
 });
+
+export const StashTargetFields = {
+	stashHash: Schema.String,
+	stashSelector: Schema.NullOr(Schema.String),
+	stashMessage: Schema.String,
+};
+
+export const stashApplyViewMessages = {
+	RequestedAbortStashApply: {},
+	ClosedAbortStashApplyDialog: {},
+	ConfirmedAbortStashApply: { stashHash: Schema.String },
+	FinishedAbortStashApply: { error: Schema.NullOr(CommandErrorSchema) },
+} as const;

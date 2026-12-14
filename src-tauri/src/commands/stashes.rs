@@ -5,6 +5,7 @@ use tauri::{AppHandle, State};
 use crate::commands::BackendState;
 use crate::git::error::CommandError;
 use crate::git::runner::ProcessRunner;
+use crate::git::stash_apply;
 use crate::git::stashes::{self, ApplyStashResult, CreateStashResult, DropStashResult};
 use crate::repositories::events::{RepositoryEventSink, TauriEventSink};
 use crate::repositories::registry::{RepositoryId, RepositoryRegistry};
@@ -111,6 +112,24 @@ pub(crate) async fn drop_stash_inner(
         .await
 }
 
+pub(crate) async fn abort_stash_apply_inner(
+    runner: &Arc<ProcessRunner>,
+    repositories: &Arc<RepositoryRegistry>,
+    repository_id: &RepositoryId,
+    stash_hash: String,
+    events: &Arc<dyn RepositoryEventSink>,
+) -> Result<(), CommandError> {
+    let runner = Arc::clone(runner);
+    repositories
+        .run_mutating_operation(
+            repository_id,
+            "abort stash apply".to_owned(),
+            events,
+            move |repo_path| stash_apply::abort_stash_apply(&runner, &repo_path, &stash_hash),
+        )
+        .await
+}
+
 /// Stashes all uncommitted changes including untracked files via the
 /// per-repository mutating-operation entry point (AC-027, AC-071).
 #[tauri::command]
@@ -202,6 +221,27 @@ pub(crate) async fn drop_stash(
         stash_hash,
         stash_selector,
         stash_message,
+        &events,
+    )
+    .await
+}
+
+/// Aborts the conflicted stash apply held by Canopy after confirmation via the
+/// per-repository mutating-operation entry point (AC-082, AC-071, D21).
+#[tauri::command]
+pub(crate) async fn abort_stash_apply(
+    repository_id: RepositoryId,
+    stash_hash: String,
+    app_handle: AppHandle,
+    state: State<'_, BackendState>,
+) -> Result<(), CommandError> {
+    let runner = state.runner().await?;
+    let events: Arc<dyn RepositoryEventSink> = Arc::new(TauriEventSink::new(app_handle));
+    abort_stash_apply_inner(
+        &runner,
+        state.repositories(),
+        &repository_id,
+        stash_hash,
         &events,
     )
     .await
@@ -418,6 +458,87 @@ mod tests {
                     RecordedOpEvent::Finished(session.id.clone(), "drop stash".to_owned(), true),
                 ]
             );
+        });
+    }
+
+    #[test]
+    fn abort_stash_apply_command_emits_operation_events_and_restores_files() {
+        tauri::async_runtime::block_on(async {
+            let runner = real_git_runner();
+            let repositories = Arc::new(RepositoryRegistry::new());
+            let temp = TempDir::new().expect("temp dir");
+            let repo_dir = temp.path().join("repo");
+            init_repo(&runner, &repo_dir);
+
+            let session = repositories
+                .open(&runner, repo_dir.clone())
+                .await
+                .expect("open repo");
+            let test_sink = Arc::new(TestEventSink::default());
+            let sink: Arc<dyn RepositoryEventSink> = test_sink.clone();
+
+            fs::write(repo_dir.join("file.txt"), "stash version\n").expect("modify");
+            let created = create_stash_inner(
+                &runner,
+                &repositories,
+                &session.id,
+                Some("conflict stash".to_owned()),
+                &sink,
+            )
+            .await
+            .expect("create stash");
+            let stash = match created {
+                CreateStashResult::Created { stash } => Some(stash),
+                CreateStashResult::NothingToStash => None,
+            }
+            .expect("expected created stash");
+
+            fs::write(repo_dir.join("file.txt"), "main version\n").expect("diverge");
+            runner
+                .run_git(
+                    &repo_dir,
+                    GitRunMode::Mutation,
+                    ["commit", "-am", "diverge"],
+                )
+                .expect("commit diverge");
+
+            let applied = apply_stash_inner(
+                &runner,
+                &repositories,
+                &session.id,
+                stash.hash.clone(),
+                stash.selector.clone(),
+                Some(stash.message.clone()),
+                &sink,
+            )
+            .await
+            .expect("conflicted apply");
+            assert!(matches!(applied, ApplyStashResult::Conflicted { .. }));
+
+            abort_stash_apply_inner(
+                &runner,
+                &repositories,
+                &session.id,
+                stash.hash.clone(),
+                &sink,
+            )
+            .await
+            .expect("abort stash apply");
+
+            assert_eq!(
+                fs::read_to_string(repo_dir.join("file.txt")).expect("read file"),
+                "main version\n"
+            );
+            let recorded = test_sink.snapshot();
+            assert!(recorded.contains(&RecordedOpEvent::Started(
+                session.id.clone(),
+                "abort stash apply".to_owned(),
+            )));
+            assert!(recorded.contains(&RecordedOpEvent::Finished(
+                session.id.clone(),
+                "abort stash apply".to_owned(),
+                true,
+            )));
         });
     }
 }

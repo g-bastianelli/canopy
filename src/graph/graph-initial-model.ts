@@ -42,6 +42,8 @@ export function createInitialGraphModel(
 		dropStashDialog: null,
 		dropStashDialogRevision: 0,
 		stashError: null,
+		abortStashApplyDialog: null,
+		abortingStashApply: false,
 		conflictViewOpen: false,
 		conflictStepRevision: 0,
 		conflictDraftsByKey: {},
