@@ -91,7 +91,7 @@ pub(crate) fn read_working_copy_status(
     let operation_identity = detect_operation_identity(runner, repo_path, &git_dir, operation);
     let can_skip_operation =
         detect_can_skip_operation(runner, repo_path, &git_dir, operation, &entries);
-    let stash_apply = current_stash_apply(runner, repo_path, operation, &entries, stash_apply_gen);
+    let stash_apply = current_stash_apply(runner, repo_path, operation, &entries, stash_apply_gen)?;
 
     Ok(WorkingCopyStatus {
         entries,
