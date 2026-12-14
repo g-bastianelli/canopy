@@ -19,6 +19,8 @@ import {
 	AbortOperation,
 	AbortOperationDialog,
 	AbortOperationDialogEvents,
+	AbortStashApplyDialog,
+	AbortStashApplyDialogEvents,
 	ContinueOperation,
 	SkipOperation,
 	SkipOperationDialog,
@@ -58,6 +60,7 @@ import {
 	stashNodeId,
 } from "./graph-data";
 import {
+	AbortStashApply,
 	ApplyStash,
 	CreateStash,
 	DropStash,
@@ -7020,6 +7023,410 @@ describe("GraphView HtmlScene", () => {
 				expect(JSON.stringify(scene.view)).not.toContain(
 					"repo-empty-rebase:conflict:",
 				);
+			}),
+	);
+
+	it.effect(
+		"opens conflict view with stash label and Abort-only banner on conflicting apply, handles Abort failure and success (AC-029, AC-064, AC-065, AC-071, AC-082, AC-093)",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(2);
+				const baseHash = commits[0]?.hash ?? "commit-0000";
+				const stash: StashEntry = {
+					hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+					baseCommit: baseHash,
+					message: "On main: draft work",
+					timestamp: 1_733_600_200,
+					selector: "refs/stash@{0}",
+				};
+				const conflictEntry = makeTestWorkingCopyEntry(
+					"src/app.ts",
+					"unstaged",
+					"conflicted",
+				);
+				const conflictKey = workingCopyEntryKey(conflictEntry);
+				const stashRow = Locator.attr("data-stash-hash", stash.hash);
+				const conflictedStatus: WorkingCopyStatus = {
+					entries: [conflictEntry],
+					changedFileCount: 1,
+					operation: "none",
+					operationIdentity: null,
+					canSkipOperation: false,
+					stashApply: {
+						stashHash: stash.hash,
+						stashMessage: stash.message,
+					},
+				};
+
+				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-stash-conflict",
+					repositoryName: "canopy",
+				});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-stash-conflict",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits, { stashes: [stash] }),
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.fire(stashRow, "contextmenu", { x: 80, y: 80 })
+					.expectDefaultPrevented()
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.click(HtmlLocator.role("menuitem", { name: "Apply stash" }))
+					.expectExact(
+						ApplyStash.make({
+							repositoryId: "repo-stash-conflict",
+							stashHash: stash.hash,
+							stashSelector: stash.selector,
+							stashMessage: stash.message,
+						}),
+					)
+					.resolve(
+						ApplyStash,
+						GraphViewMessage.SucceededApplyStash({
+							actionLabel: "Apply stash",
+							result: {
+								kind: "conflicted",
+								hash: stash.hash,
+								message: stash.message,
+								conflictCount: 1,
+							},
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-stash-conflict",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits, { stashes: [stash] }),
+							extraPages: [],
+							workingCopy: conflictedStatus,
+							workingCopyError: null,
+							generation: 2,
+						}),
+					)
+					.expect(
+						HtmlLocator.role("region", {
+							name: "Stash “On main: draft work” applied with conflicts",
+						}),
+					)
+					.toExist()
+					.expect(HtmlLocator.role("button", { name: "Continue" }))
+					.toBeAbsent()
+					.expect(HtmlLocator.role("button", { name: "Abort" }))
+					.toBeDisabled(false);
+
+				// ConflictView is opened with D18 stash incoming label.
+				const serialized = JSON.stringify(scene.view);
+				expect(serialized).toContain(
+					`"key":"repo-stash-conflict:conflict:${conflictKey}"`,
+				);
+				expect(serialized).toContain(
+					'"overrideIncomingLabel":"Incoming (On main: draft work)"',
+				);
+
+				// Busy operation gate disables Abort (AC-071).
+				scene
+					.shared(OperationStateKey, {
+						runningByRepository: { "repo-stash-conflict": "commit" },
+					})
+					.expect(HtmlLocator.role("button", { name: "Abort" }))
+					.toBeDisabled()
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expect(HtmlLocator.role("button", { name: "Abort" }))
+					.toBeDisabled(false);
+
+				// Clicking Abort opens confirmation; Cancel does nothing; Confirm runs AbortStashApply.
+				scene.click(HtmlLocator.role("button", { name: "Abort" }));
+				expect(JSON.stringify(scene.view)).toContain(
+					'"key":"abort-stash-apply-dialog-1"',
+				);
+				scene
+					.childEmit(
+						AbortStashApplyDialog,
+						"abort-stash-apply-dialog-1",
+						AbortStashApplyDialogEvents.Closed(),
+					)
+					.expectNone()
+					.click(HtmlLocator.role("button", { name: "Abort" }))
+					.childEmit(
+						AbortStashApplyDialog,
+						"abort-stash-apply-dialog-2",
+						AbortStashApplyDialogEvents.Confirmed({ stashHash: stash.hash }),
+					)
+					.expectExact(
+						AbortStashApply.make({
+							repositoryId: "repo-stash-conflict",
+							stashHash: stash.hash,
+						}),
+					)
+					// Failure surfaces in conflict view command-error surface without retrying (AC-093).
+					.resolve(
+						AbortStashApply,
+						GraphViewMessage.FinishedAbortStashApply({
+							error: {
+								message: "Another git process is running.",
+								output: "Unable to create index.lock",
+								command: "git checkout HEAD",
+								exitCode: 128,
+								failureClass: {
+									kind: "IndexLocked",
+									lockPath: "/tmp/repo/.git/index.lock",
+								},
+							},
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-stash-conflict",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits, { stashes: [stash] }),
+							extraPages: [],
+							workingCopy: conflictedStatus,
+							workingCopyError: null,
+							generation: 3,
+						}),
+					)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/Abort stash apply/u)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/Another git process is running/u);
+
+				// Confirming Abort again succeeds and clears banner and conflict view while keeping stash.
+				scene
+					.click(HtmlLocator.role("button", { name: "Abort" }))
+					.childEmit(
+						AbortStashApplyDialog,
+						"abort-stash-apply-dialog-3",
+						AbortStashApplyDialogEvents.Confirmed({ stashHash: stash.hash }),
+					)
+					.expectExact(
+						AbortStashApply.make({
+							repositoryId: "repo-stash-conflict",
+							stashHash: stash.hash,
+						}),
+					)
+					.resolve(
+						AbortStashApply,
+						GraphViewMessage.FinishedAbortStashApply({ error: null }),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-stash-conflict",
+							pageCount: 1,
+							generation: 4,
+						}),
+					)
+					// Held stash apply is invalidated immediately before reload finishes so Abort cannot re-fire.
+					.expect(
+						HtmlLocator.role("region", {
+							name: "Stash “On main: draft work” applied with conflicts",
+						}),
+					)
+					.toBeAbsent()
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits, { stashes: [stash] }),
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 4,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.expect(
+						HtmlLocator.role("region", {
+							name: "Stash “On main: draft work” applied with conflicts",
+						}),
+					)
+					.toBeAbsent()
+					.expect(stashRow)
+					.toExist();
+				expect(JSON.stringify(scene.view)).not.toContain(
+					"repo-stash-conflict:conflict:",
+				);
+			}),
+	);
+
+	it.effect(
+		"removes stash-apply banner when last conflict resolves and opens generic conflict view without banner after relaunch (AC-083, AC-089)",
+		() =>
+			Effect.gen(function* () {
+				const commits = makeChainCommits(2);
+				const baseHash = commits[0]?.hash ?? "commit-0000";
+				const stash: StashEntry = {
+					hash: "cccccccccccccccccccccccccccccccccccccccc",
+					baseCommit: baseHash,
+					message: "On main: resolve me",
+					timestamp: 1_733_600_250,
+					selector: "refs/stash@{0}",
+				};
+				const conflictEntry = makeTestWorkingCopyEntry(
+					"src/a.ts",
+					"unstaged",
+					"conflicted",
+				);
+				const cleanAppliedEntry = makeTestWorkingCopyEntry(
+					"src/a.ts",
+					"staged",
+					"modified",
+				);
+				const conflictKey = workingCopyEntryKey(conflictEntry);
+				const wcRow = Locator.attr("data-row-kind", "working-copy");
+
+				// AC-083: resolving the last conflicted file drops the banner and keeps changes + stash.
+				const resolveScene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-stash-resolve",
+					repositoryName: "canopy",
+				});
+				resolveScene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-stash-resolve",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits, { stashes: [stash] }),
+							workingCopy: {
+								entries: [conflictEntry],
+								changedFileCount: 1,
+								operation: "none",
+								operationIdentity: null,
+								canSkipOperation: false,
+								stashApply: {
+									stashHash: stash.hash,
+									stashMessage: stash.message,
+								},
+							},
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.expect(
+						HtmlLocator.role("region", {
+							name: "Stash “On main: resolve me” applied with conflicts",
+						}),
+					)
+					.toExist()
+					.click(HtmlLocator.role("button", { name: "Resolve conflicts" }))
+					.childEmit(
+						ConflictView,
+						`repo-stash-resolve:conflict:${conflictKey}`,
+						ConflictViewEvents.ResolvedFile({
+							path: "src/a.ts",
+							remainingConflictCount: 0,
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-stash-resolve",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot: makeSnapshot(commits, { stashes: [stash] }),
+							extraPages: [],
+							workingCopy: {
+								entries: [cleanAppliedEntry],
+								changedFileCount: 1,
+								operation: "none",
+								operationIdentity: null,
+								canSkipOperation: false,
+							},
+							workingCopyError: null,
+							generation: 2,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.expect(
+						HtmlLocator.role("region", {
+							name: "Stash “On main: resolve me” applied with conflicts",
+						}),
+					)
+					.toBeAbsent()
+					.expect(wcRow)
+					.toExist()
+					.expect(Locator.attr("data-stash-hash", stash.hash))
+					.toExist();
+
+				// AC-089: conflicted files without a running operation or held stash apply
+				// show no operation banner, appear in the working-copy node, and open generic ConflictView.
+				const relaunchScene = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-ac089",
+					repositoryName: "canopy",
+				});
+				relaunchScene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
+					.expectExact(
+						LoadGraphSnapshot.make({
+							repositoryId: "repo-ac089",
+							generation: 1,
+						}),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot: makeSnapshot(commits, { stashes: [stash] }),
+							workingCopy: {
+								entries: [conflictEntry],
+								changedFileCount: 1,
+								operation: "none",
+								operationIdentity: null,
+								canSkipOperation: false,
+							},
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 300)
+					.expect(Locator.attr("data-banner", "operation"))
+					.toBeAbsent()
+					.click(wcRow)
+					.childEmit(
+						WorkingCopyPanel,
+						"repo-ac089:working-copy",
+						WorkingCopyPanelEvents.SelectedEntry({ entryKey: conflictKey }),
+					);
+				const relaunchSerialized = JSON.stringify(relaunchScene.view);
+				expect(relaunchSerialized).toContain(
+					`"key":"repo-ac089:conflict:${conflictKey}"`,
+				);
+				expect(relaunchSerialized).toContain('"overrideIncomingLabel":null');
 			}),
 	);
 });

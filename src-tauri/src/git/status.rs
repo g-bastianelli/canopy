@@ -10,6 +10,7 @@ use ts_rs::TS;
 
 use crate::git::error::CommandError;
 use crate::git::runner::{GitRunMode, ProcessRunner};
+use crate::git::stash_apply::{StashApplyState, current_generation, current_stash_apply};
 
 /// Which side of the working copy an entry belongs to (AC-018).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
@@ -66,6 +67,10 @@ pub struct WorkingCopyStatus {
     pub operation: RepositoryOperation,
     pub operation_identity: Option<String>,
     pub can_skip_operation: bool,
+    /// Conflicted stash apply held by Canopy; absent after a relaunch (D18).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub stash_apply: Option<StashApplyState>,
 }
 
 /// Reads working-copy status and active operation for `repo_path` with
@@ -74,6 +79,7 @@ pub(crate) fn read_working_copy_status(
     runner: &ProcessRunner,
     repo_path: &Path,
 ) -> Result<WorkingCopyStatus, CommandError> {
+    let stash_apply_gen = current_generation(repo_path);
     let output = runner.run_git(
         repo_path,
         GitRunMode::Read,
@@ -85,6 +91,7 @@ pub(crate) fn read_working_copy_status(
     let operation_identity = detect_operation_identity(runner, repo_path, &git_dir, operation);
     let can_skip_operation =
         detect_can_skip_operation(runner, repo_path, &git_dir, operation, &entries);
+    let stash_apply = current_stash_apply(runner, repo_path, operation, &entries, stash_apply_gen)?;
 
     Ok(WorkingCopyStatus {
         entries,
@@ -92,6 +99,7 @@ pub(crate) fn read_working_copy_status(
         operation,
         operation_identity,
         can_skip_operation,
+        stash_apply,
     })
 }
 
@@ -876,6 +884,7 @@ mod tests {
                 operation: RepositoryOperation::None,
                 operation_identity: None,
                 can_skip_operation: false,
+                stash_apply: None,
             }
         );
 

@@ -274,3 +274,44 @@ export function renderRepositoryOperationBanner<Msg>(
 		},
 	});
 }
+
+/**
+ * Banner for a conflicted stash apply held by Canopy: it names the stash and
+ * offers Abort only, never Continue (AC-029, DESIGN.md § Banners).
+ */
+export function renderStashApplyBanner<Msg>(
+	h: Html.H<Msg>,
+	options: {
+		readonly stashMessage: string;
+		readonly conflictedCount: number;
+		readonly gate: OperationGate;
+		readonly aborting: boolean;
+		readonly showResolveConflicts: boolean;
+		readonly onResolveConflicts: Msg;
+		readonly onAbort: Msg;
+	},
+): View.Content<Msg> {
+	return renderOperationBanner(h, {
+		operationKind: "stashApply",
+		title: `Stash \u201C${options.stashMessage}\u201D applied with conflicts`,
+		detail: formatConflictCountDetail(options.conflictedCount),
+		...(options.showResolveConflicts && options.conflictedCount > 0
+			? {
+					resolveConflictsAction: {
+						label: "Resolve conflicts",
+						disabled: false,
+						onClick: options.onResolveConflicts,
+					},
+				}
+			: {}),
+		abortAction: {
+			label: options.aborting ? "Aborting\u2026" : "Abort",
+			disabled: options.gate.busy || options.aborting,
+			busy: options.aborting,
+			title:
+				busyTitle(options.gate) ??
+				"Abort the stash apply and return the files it touched to the current commit",
+			onClick: options.onAbort,
+		},
+	});
+}

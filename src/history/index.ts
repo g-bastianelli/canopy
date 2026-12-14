@@ -3,6 +3,10 @@ export {
 	AbortOperationDialogEvents,
 } from "./abort-operation-dialog";
 export {
+	AbortStashApplyDialog,
+	AbortStashApplyDialogEvents,
+} from "./abort-stash-apply-dialog";
+export {
 	CherryPickCommit,
 	historyChangeCommandLayers,
 	InspectRebase,
@@ -17,6 +21,7 @@ export {
 	formatOperationNoun,
 	type OperationBannerPendingAction,
 	renderRepositoryOperationBanner,
+	renderStashApplyBanner,
 } from "./operation-banner";
 export {
 	AbortOperation,

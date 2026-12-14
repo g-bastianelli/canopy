@@ -69,7 +69,7 @@ export type StashEntry = { hash: string, baseCommit: string, message: string, ti
 
 export type CreateStashResult = { "kind": "created", stash: StashEntry, } | { "kind": "nothingToStash" };
 
-export type ApplyStashResult = { "kind": "applied", hash: string, dropped: boolean, } | { "kind": "refusedDirtyWorkingCopy", changedFileCount: number, reason: string, } | { "kind": "notFound", hash: string, };
+export type ApplyStashResult = { "kind": "applied", hash: string, dropped: boolean, } | { "kind": "refusedDirtyWorkingCopy", changedFileCount: number, reason: string, } | { "kind": "notFound", hash: string, } | { "kind": "conflicted", hash: string, message: string, conflictCount: number, };
 
 export type DropStashResult = { "kind": "dropped", hash: string, message: string, } | { "kind": "notFound", hash: string, };
 
@@ -101,7 +101,13 @@ export type WorkingCopyFileDiff = { side: WorkingCopySide, diff: FileDiff, isUnt
 
 export type RepositoryOperation = "none" | "merge" | "rebase" | "cherryPick";
 
-export type WorkingCopyStatus = { entries: Array<WorkingCopyEntry>, changedFileCount: number, operation: RepositoryOperation, operationIdentity: string | null, canSkipOperation: boolean, };
+export type StashApplyState = { stashHash: string, stashMessage: string, };
+
+export type WorkingCopyStatus = { entries: Array<WorkingCopyEntry>, changedFileCount: number, operation: RepositoryOperation, operationIdentity: string | null, canSkipOperation: boolean, 
+/**
+ * Conflicted stash apply held by Canopy; absent after a relaunch (D18).
+ */
+stashApply?: StashApplyState, };
 
 export type OperationActionOutcome = { "kind": "completed" } | { "kind": "stoppedWithConflicts", operation: RepositoryOperation, conflictCount: number, } | { "kind": "stoppedWithoutConflicts", operation: RepositoryOperation, canSkipOperation: boolean, };
 

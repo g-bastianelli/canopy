@@ -156,9 +156,39 @@ export class DropStash extends Command.Service<DropStash>()("graph/DropStash", {
 	);
 }
 
+export class AbortStashApply extends Command.Service<AbortStashApply>()(
+	"graph/AbortStashApply",
+	{
+		args: {
+			repositoryId: Schema.String,
+			stashHash: Schema.String,
+		},
+		success: GraphViewMessage,
+	},
+) {
+	static readonly layer = this.toLayer(
+		Effect.gen(function* () {
+			const ipc = yield* StashIpc;
+			return (args: {
+				readonly repositoryId: string;
+				readonly stashHash: string;
+			}) =>
+				ipc.abortStashApply(args.repositoryId, args.stashHash).pipe(
+					Effect.match({
+						onSuccess: () =>
+							GraphViewMessage.FinishedAbortStashApply({ error: null }),
+						onFailure: (error) =>
+							GraphViewMessage.FinishedAbortStashApply({ error }),
+					}),
+				);
+		}),
+	);
+}
+
 export const graphStashCommandLayers = Layer.mergeAll(
 	CreateStash.layer,
 	ApplyStash.layer,
 	PopStash.layer,
 	DropStash.layer,
+	AbortStashApply.layer,
 ).pipe(Layer.provideMerge(StashIpc.layerTauri));

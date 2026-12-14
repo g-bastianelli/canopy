@@ -413,7 +413,7 @@ fn ensure_no_gitlink_targets(
     Ok(())
 }
 
-fn run_git_path_chunks(
+pub(crate) fn run_git_path_chunks(
     runner: &ProcessRunner,
     repo_path: &Path,
     prefix_args: &[&str],
@@ -437,7 +437,10 @@ fn run_git_path_chunks(
     Ok(())
 }
 
-fn remove_empty_parent_dirs(repo_path: &Path, rel_file_path: &Path) -> Result<(), CommandError> {
+pub(crate) fn remove_empty_parent_dirs(
+    repo_path: &Path,
+    rel_file_path: &Path,
+) -> Result<(), CommandError> {
     let mut current = rel_file_path.parent();
     while let Some(rel_dir) = current {
         if rel_dir.as_os_str().is_empty() {

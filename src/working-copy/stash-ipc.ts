@@ -44,6 +44,10 @@ export interface StashService {
 		stashSelector?: string | null,
 		stashMessage?: string | null,
 	) => Effect.Effect<DropStashResult, CommandError>;
+	readonly abortStashApply: (
+		repositoryId: RepositoryId,
+		stashHash: string,
+	) => Effect.Effect<null, CommandError>;
 }
 
 export function makeStashService(transport: StashTransport): StashService {
@@ -115,6 +119,13 @@ export function makeStashService(transport: StashTransport): StashService {
 				DropStashResultSchema,
 				"Failed to drop stash.",
 				{ repositoryId, stashHash, stashSelector, stashMessage },
+			),
+		abortStashApply: (repositoryId, stashHash) =>
+			invokeAndDecode(
+				"abort_stash_apply",
+				Schema.Null,
+				"Failed to abort stash apply.",
+				{ repositoryId, stashHash },
 			),
 	};
 }

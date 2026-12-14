@@ -7,6 +7,7 @@ import {
 	isActiveRepositoryOperation,
 	type OperationBannerPendingAction,
 	renderRepositoryOperationBanner,
+	renderStashApplyBanner,
 } from "../history";
 import type {
 	CommandError,
@@ -100,6 +101,7 @@ export function renderActiveOperationOrConflictsBanner(
 	gate: OperationGate,
 	pendingOperationAction: OperationBannerPendingAction | null,
 	showResolveConflicts: boolean,
+	abortingStashApply: boolean,
 ) {
 	if (isActiveRepositoryOperation(workingCopy.operation)) {
 		return renderRepositoryOperationBanner(h, {
@@ -113,6 +115,17 @@ export function renderActiveOperationOrConflictsBanner(
 			onContinue: GraphViewMessage.RequestedContinueOperation(),
 			onSkip: GraphViewMessage.RequestedSkipOperation(),
 			onAbort: GraphViewMessage.RequestedAbortOperation(),
+		});
+	}
+	if (workingCopy.stashApply !== undefined && conflictedCount > 0) {
+		return renderStashApplyBanner(h, {
+			stashMessage: workingCopy.stashApply.stashMessage,
+			conflictedCount,
+			gate,
+			aborting: abortingStashApply,
+			showResolveConflicts,
+			onResolveConflicts: GraphViewMessage.OpenedConflictView(),
+			onAbort: GraphViewMessage.RequestedAbortStashApply(),
 		});
 	}
 	return showResolveConflicts
@@ -156,6 +169,11 @@ export function renderGraphConflictWorkspace(
 	);
 	const stepPrefix =
 		model.conflictStepRevision > 0 ? `step-${model.conflictStepRevision}:` : "";
+	const workingCopy = model.data?.workingCopy;
+	const stashApply =
+		workingCopy !== undefined && workingCopy.operation === "none"
+			? workingCopy.stashApply
+			: undefined;
 	return h.div.class("graph-workbench").children(
 		ConflictView(h, {
 			key: `${repositoryId}:conflict:${stepPrefix}${activeEntryKey ?? "none"}`,
@@ -163,6 +181,11 @@ export function renderGraphConflictWorkspace(
 				repositoryId,
 				conflictedEntries,
 				selectedEntryKey: activeEntryKey,
+				// D18: during a stash apply, incoming is the stash, named by its message.
+				overrideIncomingLabel:
+					stashApply !== undefined
+						? `Incoming (${stashApply.stashMessage})`
+						: null,
 				savedDraft:
 					activeEntryKey !== null
 						? (model.conflictDraftsByKey[activeEntryKey] ?? null)

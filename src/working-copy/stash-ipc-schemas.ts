@@ -56,6 +56,13 @@ function isApplyStashResult(value: unknown): value is ApplyStashResult {
 			typeof value["reason"] === "string"
 		);
 	}
+	if (value["kind"] === "conflicted") {
+		return (
+			typeof value["hash"] === "string" &&
+			typeof value["message"] === "string" &&
+			isNonNegativeInt(value["conflictCount"])
+		);
+	}
 	return value["kind"] === "notFound" && typeof value["hash"] === "string";
 }
 

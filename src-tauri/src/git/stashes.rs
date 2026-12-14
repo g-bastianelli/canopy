@@ -8,10 +8,11 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::git::error::CommandError;
+use crate::git::error::{CommandError, FailureClass};
 use crate::git::history::{is_valid_commit_oid, run_stash_log_allowing_missing};
 use crate::git::refs::has_stash_ref;
-use crate::git::runner::{GitRunMode, ProcessRunner};
+use crate::git::runner::{GitRunMode, ProcessOutput, ProcessRunner};
+use crate::git::stash_apply::{StashApplyState, hold_stash_apply, read_unmerged_conflicts};
 use crate::git::status::{RepositoryOperation, WorkingCopyChangeType, read_working_copy_status};
 
 const STASH_LOG_FORMAT: &str = "--format=tformat:%H%x00%P%x00%at%x00%gd%x00%gs%x00%s";
@@ -56,6 +57,13 @@ pub enum ApplyStashResult {
     },
     #[serde(rename_all = "camelCase")]
     NotFound { hash: String },
+    /// The apply stopped with conflicts; the stash is kept, even for a pop (AC-029).
+    #[serde(rename_all = "camelCase")]
+    Conflicted {
+        hash: String,
+        message: String,
+        conflict_count: u32,
+    },
 }
 
 /// Outcome of dropping a stash after confirmation (AC-030).
@@ -402,11 +410,16 @@ pub(crate) fn find_ignored_path_collision(
     Ok(None)
 }
 
+struct StashWrittenPaths {
+    all: Vec<Vec<u8>>,
+    untracked: Vec<Vec<u8>>,
+}
+
 fn collect_stash_written_paths(
     runner: &ProcessRunner,
     repo_path: &Path,
     stash_hash: &str,
-) -> Result<Vec<Vec<u8>>, CommandError> {
+) -> Result<StashWrittenPaths, CommandError> {
     let parents_out = runner.run_git(
         repo_path,
         GitRunMode::Read,
@@ -424,12 +437,14 @@ fn collect_stash_written_paths(
     let untracked_parent = tokens.next().filter(|oid| is_valid_commit_oid(oid));
 
     let mut paths = BTreeSet::new();
+    let mut untracked = BTreeSet::new();
     let wt_diff = runner.run_git(
         repo_path,
         GitRunMode::Read,
         [
             "diff-tree",
             "-r",
+            "--no-renames",
             "--no-commit-id",
             "--name-only",
             "-z",
@@ -446,6 +461,7 @@ fn collect_stash_written_paths(
             [
                 "diff-tree",
                 "-r",
+                "--no-renames",
                 "--no-commit-id",
                 "--name-only",
                 "-z",
@@ -462,10 +478,16 @@ fn collect_stash_written_paths(
             GitRunMode::Read,
             ["ls-tree", "-r", "--name-only", "-z", p3],
         )?;
-        parse_nul_path_list(&untracked_tree.stdout, &mut paths);
+        parse_nul_path_list(&untracked_tree.stdout, &mut untracked);
+        for path in &untracked {
+            paths.insert(path.clone());
+        }
     }
 
-    Ok(paths.into_iter().collect())
+    Ok(StashWrittenPaths {
+        all: paths.into_iter().collect(),
+        untracked: untracked.into_iter().collect(),
+    })
 }
 
 fn select_target_stash(
@@ -729,6 +751,92 @@ pub(crate) fn pop_stash(
     )
 }
 
+fn handle_apply_stash_failure(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    stash_hash: &str,
+    stash_message: &str,
+    stash_paths: StashWrittenPaths,
+    output: &ProcessOutput,
+) -> Result<ApplyStashResult, CommandError> {
+    if let Some(lock_path) = runner.detect_index_lock(repo_path) {
+        return Err(CommandError::from_git_failure(
+            output.command.clone(),
+            output.exit_code,
+            &output.stdout,
+            &output.stderr,
+            FailureClass::IndexLocked {
+                lock_path: lock_path.to_string_lossy().into_owned(),
+            },
+        ));
+    }
+    // The working copy was clean, so every entry and conflict comes from this apply.
+    let after = read_working_copy_status(runner, repo_path)?;
+    let conflict_count = after
+        .entries
+        .iter()
+        .filter(|entry| entry.conflicted)
+        .count();
+    if conflict_count > 0 {
+        let stash_all_set: BTreeSet<&[u8]> = stash_paths.all.iter().map(Vec::as_slice).collect();
+        let mut touched: BTreeSet<Vec<u8>> = BTreeSet::new();
+        for entry in &after.entries {
+            // Record only paths the apply actually changed; skip newly unignored
+            // pre-existing files while keeping untracked files restored from the stash.
+            if entry.change_type == WorkingCopyChangeType::Untracked {
+                if stash_all_set.contains(entry.path_bytes.as_slice()) {
+                    touched.insert(entry.path_bytes.clone());
+                }
+                continue;
+            }
+            if !entry.path_bytes.is_empty() {
+                touched.insert(entry.path_bytes.clone());
+            }
+            if let Some(old_path) = &entry.old_path_bytes
+                && !old_path.is_empty()
+            {
+                touched.insert(old_path.clone());
+            }
+        }
+        // Include stashed untracked files that Git actually wrote on disk even if
+        // HEAD's .gitignore now hides them from `git status`.
+        for path in stash_paths.untracked {
+            if fs::symlink_metadata(repo_path.join(OsStr::from_bytes(&path))).is_ok() {
+                touched.insert(path);
+            }
+        }
+        let head_out = runner.run_git(
+            repo_path,
+            GitRunMode::Read,
+            ["rev-parse", "--verify", "HEAD"],
+        )?;
+        let head_oid = String::from_utf8_lossy(&head_out.stdout).trim().to_owned();
+        let original_conflicts = read_unmerged_conflicts(runner, repo_path)?;
+        hold_stash_apply(
+            repo_path,
+            StashApplyState {
+                stash_hash: stash_hash.to_owned(),
+                stash_message: stash_message.to_owned(),
+            },
+            head_oid,
+            touched.into_iter().collect(),
+            original_conflicts,
+        );
+        return Ok(ApplyStashResult::Conflicted {
+            hash: stash_hash.to_owned(),
+            message: stash_message.to_owned(),
+            conflict_count: u32::try_from(conflict_count).unwrap_or(u32::MAX),
+        });
+    }
+    Err(CommandError::from_git_failure(
+        output.command.clone(),
+        output.exit_code,
+        &output.stdout,
+        &output.stderr,
+        FailureClass::Other,
+    ))
+}
+
 fn apply_or_pop_stash(
     runner: &ProcessRunner,
     repo_path: &Path,
@@ -747,6 +855,24 @@ fn apply_or_pop_stash(
     let _common_guard = common_lock.lock().unwrap_or_else(PoisonError::into_inner);
 
     let status = read_working_copy_status(runner, repo_path)?;
+    match status.operation {
+        RepositoryOperation::None => {}
+        RepositoryOperation::Merge => {
+            return Err(CommandError::internal(
+                "Cannot apply or pop a stash while a merge is in progress.",
+            ));
+        }
+        RepositoryOperation::Rebase => {
+            return Err(CommandError::internal(
+                "Cannot apply or pop a stash while a rebase is in progress.",
+            ));
+        }
+        RepositoryOperation::CherryPick => {
+            return Err(CommandError::internal(
+                "Cannot apply or pop a stash while a cherry-pick is in progress.",
+            ));
+        }
+    }
     if !status.entries.is_empty() || status.changed_file_count > 0 {
         return Ok(ApplyStashResult::RefusedDirtyWorkingCopy {
             changed_file_count: status.changed_file_count,
@@ -765,18 +891,30 @@ fn apply_or_pop_stash(
     };
 
     let stash_paths = collect_stash_written_paths(runner, repo_path, stash_hash)?;
-    if let Some(colliding_ignored) = find_ignored_path_collision(runner, repo_path, &stash_paths)? {
+    if let Some(colliding_ignored) =
+        find_ignored_path_collision(runner, repo_path, &stash_paths.all)?
+    {
         return Err(CommandError::internal(format!(
             "Cannot apply stash because it would overwrite ignored path `{colliding_ignored}`."
         )));
     }
 
     // Restore both staged index and working tree so staged-only changes cannot be lost on pop.
-    runner.run_git(
+    let output = runner.run_git_output(
         repo_path,
         GitRunMode::Mutation,
         ["stash", "apply", "--index", stash_hash],
     )?;
+    if !output.success {
+        return handle_apply_stash_failure(
+            runner,
+            repo_path,
+            stash_hash,
+            &stashes[target_idx].message,
+            stash_paths,
+            &output,
+        );
+    }
 
     if drop_after_apply {
         let target_selector = stashes[target_idx].selector.as_deref();
@@ -1214,7 +1352,7 @@ dddddddddddddddddddddddddddddddddddddddd\0\
     }
 
     #[test]
-    fn integration_conflicted_apply_and_pop_preserve_stash_and_return_error() {
+    fn integration_conflicted_apply_and_pop_preserve_stash_and_report_conflicts() {
         let runner = real_git_runner();
         let temp = TempDir::new().expect("temp dir");
         let repo_dir = temp.path().join("repo");
@@ -1234,11 +1372,26 @@ dddddddddddddddddddddddddddddddddddddddd\0\
             "diverge main",
         );
 
-        let apply_err = apply_stash(&runner, &repo_dir, &stash.hash, None, None)
-            .expect_err("conflicted apply fails");
-        assert!(apply_err.exit_code.is_some());
+        let applied = apply_stash(&runner, &repo_dir, &stash.hash, None, None)
+            .expect("conflicted apply reports conflicts");
+        assert_eq!(
+            applied,
+            ApplyStashResult::Conflicted {
+                hash: stash.hash.clone(),
+                message: stash.message.clone(),
+                conflict_count: 1,
+            }
+        );
         let status = read_working_copy_status(&runner, &repo_dir).expect("conflicted status");
         assert!(status.entries.iter().any(|entry| entry.conflicted));
+        assert_eq!(status.operation, RepositoryOperation::None);
+        assert_eq!(
+            status.stash_apply,
+            Some(StashApplyState {
+                stash_hash: stash.hash.clone(),
+                stash_message: stash.message.clone(),
+            })
+        );
         assert_eq!(
             read_stashes(&runner, &repo_dir, true).expect("stash preserved"),
             vec![stash.clone()]
@@ -1246,9 +1399,9 @@ dddddddddddddddddddddddddddddddddddddddd\0\
 
         // Reset clean and verify conflicted pop also preserves the stash.
         git_run(&runner, &repo_dir, ["reset", "--hard", "HEAD"]);
-        let pop_err = pop_stash(&runner, &repo_dir, &stash.hash, None, None)
-            .expect_err("conflicted pop fails");
-        assert!(pop_err.exit_code.is_some());
+        let popped = pop_stash(&runner, &repo_dir, &stash.hash, None, None)
+            .expect("conflicted pop reports conflicts");
+        assert!(matches!(popped, ApplyStashResult::Conflicted { .. }));
         assert_eq!(
             read_stashes(&runner, &repo_dir, true).expect("stash preserved on pop conflict"),
             vec![stash]

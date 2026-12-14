@@ -18,6 +18,7 @@ pub mod refs;
 pub mod remote_branches;
 pub mod runner;
 pub(crate) mod staging;
+pub mod stash_apply;
 pub mod stashes;
 pub mod status;
 pub mod worktrees;

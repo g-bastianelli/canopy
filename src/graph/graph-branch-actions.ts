@@ -13,6 +13,7 @@ import {
 	BranchDialogState,
 } from "./graph-branch-state";
 import { repositoryChangesStream } from "./graph-reload-command";
+import { isAbortStashApplyDialogOpen } from "./graph-stash-apply-view";
 import { GraphViewMessage, type GraphViewModel } from "./graph-view-model";
 import { transitionRequestedReload } from "./graph-view-transitions";
 
@@ -129,6 +130,7 @@ function resolveEscapeMessage(model: GraphViewModel): GraphViewMessage | null {
 		model.branchDialog !== null ||
 		model.dropStashDialog !== null ||
 		model.operationDialog !== null ||
+		isAbortStashApplyDialogOpen(model) ||
 		model.rebaseDialog !== null ||
 		model.workingCopyDialogOpen ||
 		model.conflictViewOpen

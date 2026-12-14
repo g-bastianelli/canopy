@@ -4,6 +4,7 @@ import type {
 	DiffLineRef,
 	DiscardUnstagedResult,
 	RepositoryOperation,
+	StashApplyState,
 	WorkingCopyChangeType,
 	WorkingCopyEntry,
 	WorkingCopyFileDiff,
@@ -78,6 +79,14 @@ function isRepositoryOperation(value: unknown): value is RepositoryOperation {
 	);
 }
 
+function isStashApplyState(value: unknown): value is StashApplyState {
+	return (
+		isRecord(value) &&
+		typeof value["stashHash"] === "string" &&
+		typeof value["stashMessage"] === "string"
+	);
+}
+
 function isWorkingCopyStatus(value: unknown): value is WorkingCopyStatus {
 	return (
 		isRecord(value) &&
@@ -87,9 +96,13 @@ function isWorkingCopyStatus(value: unknown): value is WorkingCopyStatus {
 		isRepositoryOperation(value["operation"]) &&
 		typeof value["canSkipOperation"] === "boolean" &&
 		(value["operationIdentity"] === null ||
-			typeof value["operationIdentity"] === "string")
+			typeof value["operationIdentity"] === "string") &&
+		(!("stashApply" in value) || isStashApplyState(value["stashApply"]))
 	);
 }
+
+export const StashApplyStateSchema =
+	Schema.declare<StashApplyState>(isStashApplyState);
 
 export const RepositoryOperationSchema = Schema.declare<RepositoryOperation>(
 	isRepositoryOperation,

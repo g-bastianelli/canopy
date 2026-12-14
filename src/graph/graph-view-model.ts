@@ -25,6 +25,7 @@ import {
 	DropStashResultSchema,
 	StashContextMenuFocusTargetSchema,
 	StashContextMenuState,
+	StashApplyStateSchema,
 	WorkingCopyStatusSchema,
 } from "../working-copy";
 import { WorktreeActivation } from "../worktrees";
@@ -47,6 +48,8 @@ import {
 	DropStashDialogState,
 	StashContextMenuOpener,
 	StashErrorSchema,
+	StashTargetFields,
+	stashApplyViewMessages,
 } from "./graph-stash-state";
 
 const GraphPhase = Schema.Literals(["loading", "ready", "error"]);
@@ -97,6 +100,8 @@ export const GraphViewModel = Schema.Struct({
 	dropStashDialog: Schema.NullOr(DropStashDialogState),
 	dropStashDialogRevision: Schema.Finite,
 	stashError: Schema.NullOr(StashErrorSchema),
+	abortStashApplyDialog: Schema.NullOr(StashApplyStateSchema),
+	abortingStashApply: Schema.Boolean,
 	conflictViewOpen: Schema.Boolean,
 	conflictStepRevision: Schema.Finite,
 	conflictDraftsByKey: Schema.Record(Schema.String, CachedConflictDraftSchema),
@@ -112,12 +117,6 @@ export const GraphViewModel = Schema.Struct({
 	reloadingFromCompletedRevision: Schema.NullOr(Schema.Finite),
 });
 export type GraphViewModel = typeof GraphViewModel.Type;
-
-const StashTargetFields = {
-	stashHash: Schema.String,
-	stashSelector: Schema.NullOr(Schema.String),
-	stashMessage: Schema.String,
-};
 
 export const GraphViewMessage = UiSchema.TaggedEnum({
 	RequestedReload: {},
@@ -307,6 +306,7 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 	SucceededDropStash: { result: DropStashResultSchema },
 	FailedDropStash: { error: CommandErrorSchema },
 	DismissedStashError: {},
+	...stashApplyViewMessages,
 	OpenedConflictView: {},
 	SelectedConflictFile: { entryKey: Schema.String },
 	ClosedConflictView: {},
