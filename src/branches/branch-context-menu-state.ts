@@ -137,6 +137,7 @@ export interface BranchContextMenuHistoryContext {
 	readonly currentBranch: string | null;
 	readonly currentBranchRef: string | null;
 	readonly headCommit: string | null;
+	readonly headIsLossyBranch: boolean;
 	readonly operationInProgress: string | null;
 	readonly targetIsMergeCommit: boolean;
 }

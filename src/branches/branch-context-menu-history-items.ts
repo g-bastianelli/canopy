@@ -53,6 +53,9 @@ function cherryPickBlocker(
 	if (history.operationInProgress !== null) {
 		return `Finish or abort the ${history.operationInProgress} in progress first`;
 	}
+	if (history.headIsLossyBranch) {
+		return "The current branch name contains non-UTF-8 bytes and cannot be acted on safely by display name";
+	}
 	return history.headCommit === null
 		? "The current branch has no commit yet"
 		: null;

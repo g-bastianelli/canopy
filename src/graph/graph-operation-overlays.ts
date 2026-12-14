@@ -127,6 +127,7 @@ export function branchContextMenuHistory(
 			head?.kind === "branch" && !head.isLossyName ? head.refName : null,
 		headCommit:
 			head === undefined || head.kind === "unborn" ? null : head.commit,
+		headIsLossyBranch: head?.kind === "branch" && head.isLossyName,
 		operationInProgress: isActiveRepositoryOperation(operation)
 			? formatOperationNoun(operation)
 			: null,

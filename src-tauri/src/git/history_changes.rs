@@ -15,6 +15,7 @@ use crate::git::status::{
 
 const LOCAL_BRANCH_PREFIX: &str = "refs/heads/";
 const REMOTE_BRANCH_PREFIX: &str = "refs/remotes/";
+const EMPTY_TREE_OID: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 /// What a plain rebase of the current branch would replay, read before it
 /// starts so the UI can warn first (AC-056, AC-091, AC-061).
@@ -77,7 +78,6 @@ struct BranchTarget {
     ref_name: String,
     short_name: String,
     oid: String,
-    argument: String,
 }
 
 fn git_failure(output: ProcessOutput) -> CommandError {
@@ -246,34 +246,24 @@ fn resolve_branch_target(
             "Branch {short_name} no longer exists. Reload and try again."
         )));
     };
-    // Git names the branch as typed in merge messages and the reflog; the full
-    // ref is used whenever the short name is ambiguous or resolves elsewhere.
-    let symbolic = runner.run_git_output(
-        repo_path,
-        GitRunMode::Read,
-        [
-            "rev-parse",
-            "--symbolic-full-name",
-            "--verify",
-            "--quiet",
-            "--end-of-options",
-            short_name,
-        ],
-    )?;
-    let argument = if symbolic.success
-        && symbolic.stderr.is_empty()
-        && trimmed_stdout(&symbolic) == branch_ref
-    {
-        short_name.to_owned()
-    } else {
-        branch_ref.to_owned()
-    };
     Ok(BranchTarget {
         ref_name: branch_ref.to_owned(),
         short_name: short_name.to_owned(),
         oid,
-        argument,
     })
+}
+
+fn format_merge_message(target: &BranchTarget, current_branch: &str) -> String {
+    let kind = if target.ref_name.starts_with(REMOTE_BRANCH_PREFIX) {
+        "remote-tracking branch"
+    } else {
+        "branch"
+    };
+    if current_branch == "main" || current_branch == "master" {
+        format!("Merge {kind} '{}'", target.short_name)
+    } else {
+        format!("Merge {kind} '{}' into {current_branch}", target.short_name)
+    }
 }
 
 fn ensure_target_unchanged(target: &BranchTarget, expected_oid: &str) -> Result<(), CommandError> {
@@ -308,6 +298,89 @@ fn collect_diff_paths(
     )?;
     collect_nul_paths(&output.stdout, out);
     Ok(())
+}
+
+/// Simulates a 3-way merge via `git merge-tree --write-tree --name-only -z` to
+/// collect exact rename-adjusted paths written relative to `current_tree`
+/// (including conflict paths), without touching the index or working tree.
+/// Returns `Ok(Some((result_tree, has_conflicts)))`, or `Ok(None)` when
+/// `merge-tree` cannot compute a 3-way merge (e.g. unrelated histories).
+fn collect_merge_tree_paths(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    merge_base: Option<&str>,
+    current_tree: &str,
+    incoming_oid: &str,
+    out: &mut BTreeSet<Vec<u8>>,
+) -> Result<Option<(String, bool)>, CommandError> {
+    let base_flag = merge_base.map(|base| format!("--merge-base={base}"));
+    let mut args = vec!["merge-tree", "--write-tree", "--name-only", "-z"];
+    if let Some(flag) = base_flag.as_deref() {
+        args.push(flag);
+    }
+    args.push(current_tree);
+    args.push(incoming_oid);
+    let output = runner.run_git_output(repo_path, GitRunMode::Read, args)?;
+    if !output.success && output.exit_code != Some(1) {
+        return Ok(None);
+    }
+    let mut parts = output.stdout.split(|&byte| byte == b'\0');
+    let Some(tree_bytes) = parts.next() else {
+        return Ok(None);
+    };
+    let result_tree = String::from_utf8_lossy(tree_bytes).trim().to_owned();
+    if result_tree.is_empty() {
+        return Ok(None);
+    }
+    collect_diff_paths(runner, repo_path, current_tree, &result_tree, out)?;
+    // On conflicts (exit 1), the remaining NUL-terminated entries up to the
+    // empty separator are conflicted paths (including rename destinations).
+    for conflicted_path in parts {
+        if conflicted_path.is_empty() {
+            break;
+        }
+        out.insert(conflicted_path.to_vec());
+    }
+    Ok(Some((result_tree, !output.success)))
+}
+
+fn is_originally_empty_commit(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    oid: &str,
+) -> Result<bool, CommandError> {
+    let parent_spec = format!("{oid}^");
+    let base = resolve_commit(runner, repo_path, &parent_spec)?
+        .unwrap_or_else(|| EMPTY_TREE_OID.to_owned());
+    let output = runner.run_git_output(
+        repo_path,
+        GitRunMode::Read,
+        ["diff-tree", "--quiet", &base, oid, "--"],
+    )?;
+    if output.success {
+        return Ok(true);
+    }
+    if output.exit_code == Some(1) {
+        return Ok(false);
+    }
+    Err(git_failure(output))
+}
+
+fn read_rev_list_oids(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    revisions: &[&str],
+) -> Result<Vec<String>, CommandError> {
+    let mut args = vec!["rev-list"];
+    args.extend_from_slice(revisions);
+    args.push("--");
+    let output = runner.run_git(repo_path, GitRunMode::Read, args)?;
+    Ok(trimmed_stdout(&output)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect())
 }
 
 fn ensure_no_ignored_collision(
@@ -412,19 +485,40 @@ pub(crate) fn merge_branch(
     ensure_target_unchanged(&target, args.expected_oid)?;
 
     let mut touched_paths = BTreeSet::new();
-    collect_diff_paths(
+    if collect_merge_tree_paths(
         runner,
         repo_path,
+        None,
         &current.head_oid,
         &target.oid,
         &mut touched_paths,
-    )?;
+    )?
+    .is_none()
+    {
+        collect_diff_paths(
+            runner,
+            repo_path,
+            &current.head_oid,
+            &target.oid,
+            &mut touched_paths,
+        )?;
+    }
     ensure_no_ignored_collision(runner, repo_path, &touched_paths, "merge")?;
 
+    // Pin the merge to the validated OID while preserving git's standard merge
+    // commit message (fast-forward merges ignore `-m`).
+    let merge_message = format_merge_message(&target, &current.name);
     let output = runner.run_git_output(
         repo_path,
         GitRunMode::Mutation,
-        ["merge", "--no-edit", "--end-of-options", &target.argument],
+        [
+            "merge",
+            "--no-edit",
+            "-m",
+            &merge_message,
+            "--end-of-options",
+            &target.oid,
+        ],
     )?;
     classify_started_operation(runner, repo_path, RepositoryOperation::Merge, output)
 }
@@ -463,9 +557,9 @@ pub(crate) fn inspect_rebase(
     let (replayed_commit_count, skipped_commit_count) = if already_linearly_on_onto {
         (0, 0)
     } else {
-        let all_non_merges = count_commits(runner, repo_path, &["--no-merges", &range])?;
+        let all_oids = read_rev_list_oids(runner, repo_path, &["--no-merges", &range])?;
         let symmetric_range = format!("{}...{}", onto.oid, current.head_oid);
-        let kept_non_merges = count_commits(
+        let kept_set: BTreeSet<String> = read_rev_list_oids(
             runner,
             repo_path,
             &[
@@ -474,11 +568,19 @@ pub(crate) fn inspect_rebase(
                 "--no-merges",
                 &symmetric_range,
             ],
-        )?;
-        (
-            kept_non_merges,
-            all_non_merges.saturating_sub(kept_non_merges),
-        )
+        )?
+        .into_iter()
+        .collect();
+        // `git rebase` keeps commits that started empty even though
+        // `rev-list --cherry-pick` treats two empty commits as patch-equivalent.
+        let mut skipped = 0_u32;
+        for oid in &all_oids {
+            if !kept_set.contains(oid) && !is_originally_empty_commit(runner, repo_path, oid)? {
+                skipped = skipped.saturating_add(1);
+            }
+        }
+        let total = u32::try_from(all_oids.len()).unwrap_or(u32::MAX);
+        (total.saturating_sub(skipped), skipped)
     };
     let (upstream, upstream_commit_count) = match read_upstream(runner, repo_path)? {
         None => (None, 0),
@@ -510,6 +612,57 @@ pub(crate) fn inspect_rebase(
         upstream,
         upstream_commit_count,
     })
+}
+
+fn ensure_rebase_no_ignored_collision(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    head_oid: &str,
+    onto_oid: &str,
+    range: &str,
+) -> Result<(), CommandError> {
+    let mut touched_paths = BTreeSet::new();
+    collect_diff_paths(runner, repo_path, head_oid, onto_oid, &mut touched_paths)?;
+    let log_paths = runner.run_git(
+        repo_path,
+        GitRunMode::Read,
+        [
+            "log",
+            "--no-show-signature",
+            "--format=",
+            "--name-only",
+            "-z",
+            "--no-merges",
+            range,
+            "--",
+        ],
+    )?;
+    collect_nul_paths(&log_paths.stdout, &mut touched_paths);
+    // Simulate each replayed commit against the evolving tree so directory
+    // renames onto `onto` catch rename-adjusted ignored-file destinations.
+    let replay_oids = read_rev_list_oids(runner, repo_path, &["--reverse", "--no-merges", range])?;
+    let mut current_tree = onto_oid.to_owned();
+    for commit_oid in &replay_oids {
+        let parent_spec = format!("{commit_oid}^");
+        let base = resolve_commit(runner, repo_path, &parent_spec)?
+            .unwrap_or_else(|| EMPTY_TREE_OID.to_owned());
+        let Some((next_tree, has_conflicts)) = collect_merge_tree_paths(
+            runner,
+            repo_path,
+            Some(&base),
+            &current_tree,
+            commit_oid,
+            &mut touched_paths,
+        )?
+        else {
+            break;
+        };
+        current_tree = next_tree;
+        if has_conflicts {
+            break;
+        }
+    }
+    ensure_no_ignored_collision(runner, repo_path, &touched_paths, "rebase")
 }
 
 /// Rebases the current branch onto `onto_ref` with a plain `git rebase`,
@@ -560,29 +713,13 @@ pub(crate) fn rebase_current_branch(
     }
 
     if !already_linearly_on_onto {
-        let mut touched_paths = BTreeSet::new();
-        collect_diff_paths(
+        ensure_rebase_no_ignored_collision(
             runner,
             repo_path,
             &current.head_oid,
             &onto.oid,
-            &mut touched_paths,
+            &range,
         )?;
-        let log_paths = runner.run_git(
-            repo_path,
-            GitRunMode::Read,
-            [
-                "log",
-                "--format=",
-                "--name-only",
-                "-z",
-                "--no-merges",
-                &range,
-                "--",
-            ],
-        )?;
-        collect_nul_paths(&log_paths.stdout, &mut touched_paths);
-        ensure_no_ignored_collision(runner, repo_path, &touched_paths, "rebase")?;
     }
 
     // Canopy's rebase is plain and scoped to the reviewed current branch:
@@ -660,23 +797,37 @@ pub(crate) fn cherry_pick_commit(
         )));
     }
 
-    let diff_tree = runner.run_git(
-        repo_path,
-        GitRunMode::Read,
-        [
-            "diff-tree",
-            "--no-commit-id",
-            "--name-only",
-            "-r",
-            "-z",
-            "--root",
-            "--end-of-options",
-            &oid,
-            "--",
-        ],
-    )?;
+    let parent_spec = format!("{oid}^");
+    let pick_base = resolve_commit(runner, repo_path, &parent_spec)?
+        .unwrap_or_else(|| EMPTY_TREE_OID.to_owned());
     let mut touched_paths = BTreeSet::new();
-    collect_nul_paths(&diff_tree.stdout, &mut touched_paths);
+    if collect_merge_tree_paths(
+        runner,
+        repo_path,
+        Some(&pick_base),
+        &head_oid,
+        &oid,
+        &mut touched_paths,
+    )?
+    .is_none()
+    {
+        let diff_tree = runner.run_git(
+            repo_path,
+            GitRunMode::Read,
+            [
+                "diff-tree",
+                "--no-commit-id",
+                "--name-only",
+                "-r",
+                "-z",
+                "--root",
+                "--end-of-options",
+                &oid,
+                "--",
+            ],
+        )?;
+        collect_nul_paths(&diff_tree.stdout, &mut touched_paths);
+    }
     ensure_no_ignored_collision(runner, repo_path, &touched_paths, "cherry-pick")?;
 
     let output = runner.run_git_output(
@@ -1613,5 +1764,130 @@ mod tests {
             fs::read_to_string(dir.join("shared.txt")).expect("read picked"),
             "picked\n"
         );
+    }
+
+    #[test]
+    fn protects_rename_adjusted_ignored_files_and_allows_unrelated_deletions() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+
+        // 1. Directory rename `old/` -> `new/` + `old/.env` collides with ignored `new/.env`.
+        let rename_dir = temp.path().join("rename-repo");
+        init_repo(&runner, &rename_dir);
+        fs::create_dir_all(rename_dir.join("old")).expect("mkdir old");
+        fs::write(rename_dir.join("old/a.txt"), "1\n").expect("write a");
+        fs::write(rename_dir.join(".gitignore"), "new/.env\n").expect("write gitignore");
+        git(&runner, &rename_dir, ["add", "old/a.txt", ".gitignore"]);
+        git(&runner, &rename_dir, ["commit", "-m", "base"]);
+
+        git(&runner, &rename_dir, ["switch", "-c", "topic"]);
+        fs::write(rename_dir.join("old/.env"), "TRACKED=1\n").expect("write tracked env");
+        git(&runner, &rename_dir, ["add", "-f", "old/.env"]);
+        git(&runner, &rename_dir, ["commit", "-m", "add old env"]);
+        let topic_tip = rev(&runner, &rename_dir, "HEAD");
+
+        git(&runner, &rename_dir, ["switch", "main"]);
+        git(&runner, &rename_dir, ["mv", "old", "new"]);
+        git(&runner, &rename_dir, ["commit", "-m", "rename dir"]);
+        let main_tip = rev(&runner, &rename_dir, "HEAD");
+        fs::write(rename_dir.join("new/.env"), "LOCAL=keep\n").expect("write local env");
+
+        let merge_err = merge_branch(
+            &runner,
+            &rename_dir,
+            &MergeBranchArgs {
+                branch_ref: "refs/heads/topic",
+                expected_oid: &topic_tip,
+                expected_head_ref: "refs/heads/main",
+                expected_head_oid: &main_tip,
+            },
+        )
+        .expect_err("merge must detect rename-adjusted ignored file");
+        assert!(merge_err.message.contains("new/.env"));
+        assert_eq!(
+            fs::read_to_string(rename_dir.join("new/.env")).expect("read env"),
+            "LOCAL=keep\n"
+        );
+
+        let pick_err = cherry_pick_commit(
+            &runner,
+            &rename_dir,
+            &CherryPickArgs {
+                commit: &topic_tip,
+                expected_head_ref: Some("refs/heads/main"),
+                expected_head_oid: &main_tip,
+            },
+        )
+        .expect_err("cherry-pick must detect rename-adjusted ignored file");
+        assert!(pick_err.message.contains("new/.env"));
+
+        // 2. Main deleted and ignored `.env`; topic changed unrelated file -> merge succeeds cleanly.
+        let del_dir = temp.path().join("del-repo");
+        init_repo(&runner, &del_dir);
+        commit_file(&runner, &del_dir, ".env", "base\n");
+        git(&runner, &del_dir, ["switch", "-c", "topic"]);
+        let del_topic_tip = commit_file(&runner, &del_dir, "other.txt", "other\n");
+        git(&runner, &del_dir, ["switch", "main"]);
+        git(&runner, &del_dir, ["rm", ".env"]);
+        fs::write(del_dir.join(".gitignore"), ".env\n").expect("write gitignore");
+        git(&runner, &del_dir, ["add", ".gitignore"]);
+        git(&runner, &del_dir, ["commit", "-m", "remove and ignore env"]);
+        let del_main_tip = rev(&runner, &del_dir, "HEAD");
+        fs::write(del_dir.join(".env"), "LOCAL=safe\n").expect("write local env");
+
+        let merged = merge_branch(
+            &runner,
+            &del_dir,
+            &MergeBranchArgs {
+                branch_ref: "refs/heads/topic",
+                expected_oid: &del_topic_tip,
+                expected_head_ref: "refs/heads/main",
+                expected_head_oid: &del_main_tip,
+            },
+        )
+        .expect("merge must not block on main-only deletion");
+        assert_eq!(merged.outcome, OperationActionOutcome::Completed);
+        assert_eq!(
+            fs::read_to_string(del_dir.join(".env")).expect("local env preserved"),
+            "LOCAL=safe\n"
+        );
+    }
+
+    #[test]
+    fn inspect_rebase_keeps_originally_empty_commits_out_of_skipped_count() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let dir = temp.path().join("repo");
+        init_repo(&runner, &dir);
+        commit_file(&runner, &dir, "base.txt", "base\n");
+        git(&runner, &dir, ["switch", "-c", "topic"]);
+        git(
+            &runner,
+            &dir,
+            ["commit", "--allow-empty", "-m", "empty topic"],
+        );
+        let topic_tip = rev(&runner, &dir, "HEAD");
+        git(&runner, &dir, ["switch", "main"]);
+        git(
+            &runner,
+            &dir,
+            ["commit", "--allow-empty", "-m", "empty main"],
+        );
+        let main_tip = rev(&runner, &dir, "HEAD");
+        git(&runner, &dir, ["switch", "topic"]);
+
+        let plan = inspect_rebase(
+            &runner,
+            &dir,
+            &InspectRebaseArgs {
+                onto_ref: "refs/heads/main",
+                expected_onto_oid: &main_tip,
+                expected_head_ref: "refs/heads/topic",
+                expected_head_oid: &topic_tip,
+            },
+        )
+        .expect("plan");
+        assert_eq!(plan.replayed_commit_count, 1);
+        assert_eq!(plan.skipped_commit_count, 0);
     }
 }
