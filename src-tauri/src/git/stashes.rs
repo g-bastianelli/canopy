@@ -12,7 +12,7 @@ use crate::git::error::{CommandError, FailureClass};
 use crate::git::history::{is_valid_commit_oid, run_stash_log_allowing_missing};
 use crate::git::refs::has_stash_ref;
 use crate::git::runner::{GitRunMode, ProcessOutput, ProcessRunner};
-use crate::git::stash_apply::{StashApplyState, hold_stash_apply};
+use crate::git::stash_apply::{StashApplyState, hold_stash_apply, read_unmerged_conflicts};
 use crate::git::status::{RepositoryOperation, WorkingCopyChangeType, read_working_copy_status};
 
 const STASH_LOG_FORMAT: &str = "--format=tformat:%H%x00%P%x00%at%x00%gd%x00%gs%x00%s";
@@ -768,6 +768,12 @@ fn handle_apply_stash_failure(
     if conflict_count > 0 {
         let mut touched: BTreeSet<Vec<u8>> = stash_paths.into_iter().collect();
         for entry in &after.entries {
+            // Skip untracked files: removing a .gitignore rule in the stash can expose
+            // pre-existing ignored files as untracked, and genuine stashed untracked files
+            // are already in `stash_paths`.
+            if entry.change_type == WorkingCopyChangeType::Untracked {
+                continue;
+            }
             if !entry.path_bytes.is_empty() {
                 touched.insert(entry.path_bytes.clone());
             }
@@ -783,6 +789,7 @@ fn handle_apply_stash_failure(
             ["rev-parse", "--verify", "HEAD"],
         )?;
         let head_oid = String::from_utf8_lossy(&head_out.stdout).trim().to_owned();
+        let original_conflicts = read_unmerged_conflicts(runner, repo_path)?;
         hold_stash_apply(
             repo_path,
             StashApplyState {
@@ -791,6 +798,7 @@ fn handle_apply_stash_failure(
             },
             head_oid,
             touched.into_iter().collect(),
+            original_conflicts,
         );
         return Ok(ApplyStashResult::Conflicted {
             hash: stash_hash.to_owned(),
@@ -825,6 +833,24 @@ fn apply_or_pop_stash(
     let _common_guard = common_lock.lock().unwrap_or_else(PoisonError::into_inner);
 
     let status = read_working_copy_status(runner, repo_path)?;
+    match status.operation {
+        RepositoryOperation::None => {}
+        RepositoryOperation::Merge => {
+            return Err(CommandError::internal(
+                "Cannot apply or pop a stash while a merge is in progress.",
+            ));
+        }
+        RepositoryOperation::Rebase => {
+            return Err(CommandError::internal(
+                "Cannot apply or pop a stash while a rebase is in progress.",
+            ));
+        }
+        RepositoryOperation::CherryPick => {
+            return Err(CommandError::internal(
+                "Cannot apply or pop a stash while a cherry-pick is in progress.",
+            ));
+        }
+    }
     if !status.entries.is_empty() || status.changed_file_count > 0 {
         return Ok(ApplyStashResult::RefusedDirtyWorkingCopy {
             changed_file_count: status.changed_file_count,

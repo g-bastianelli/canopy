@@ -10,7 +10,7 @@ use ts_rs::TS;
 
 use crate::git::error::CommandError;
 use crate::git::runner::{GitRunMode, ProcessRunner};
-use crate::git::stash_apply::{StashApplyState, current_stash_apply};
+use crate::git::stash_apply::{StashApplyState, current_generation, current_stash_apply};
 
 /// Which side of the working copy an entry belongs to (AC-018).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
@@ -79,6 +79,7 @@ pub(crate) fn read_working_copy_status(
     runner: &ProcessRunner,
     repo_path: &Path,
 ) -> Result<WorkingCopyStatus, CommandError> {
+    let stash_apply_gen = current_generation(repo_path);
     let output = runner.run_git(
         repo_path,
         GitRunMode::Read,
@@ -90,7 +91,7 @@ pub(crate) fn read_working_copy_status(
     let operation_identity = detect_operation_identity(runner, repo_path, &git_dir, operation);
     let can_skip_operation =
         detect_can_skip_operation(runner, repo_path, &git_dir, operation, &entries);
-    let stash_apply = current_stash_apply(repo_path, operation, &entries);
+    let stash_apply = current_stash_apply(runner, repo_path, operation, &entries, stash_apply_gen);
 
     Ok(WorkingCopyStatus {
         entries,

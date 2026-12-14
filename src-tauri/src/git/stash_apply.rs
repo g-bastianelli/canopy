@@ -1,5 +1,5 @@
-use std::collections::{BTreeSet, HashMap};
-use std::ffi::{OsStr, OsString};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
@@ -14,8 +14,6 @@ use crate::git::error::{CommandError, FailureClass};
 use crate::git::runner::{GitRunMode, ProcessRunner};
 use crate::git::status::{RepositoryOperation, WorkingCopyEntry, read_working_copy_status};
 
-const MAX_ARG_CHUNK_BYTES: usize = 64 * 1024;
-
 /// Conflicted stash apply that Canopy started and still holds (AC-029, D18).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -24,18 +22,36 @@ pub struct StashApplyState {
     pub stash_message: String,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ConflictStageOids {
+    pub(crate) base: Option<String>,
+    pub(crate) current: Option<String>,
+    pub(crate) incoming: Option<String>,
+}
+
+pub(crate) type UnmergedConflictMap = BTreeMap<Vec<u8>, ConflictStageOids>;
+
+#[derive(Clone)]
 struct HeldStashApply {
+    generation: u64,
     state: StashApplyState,
     head_oid: String,
     touched_paths: Vec<Vec<u8>>,
+    original_conflicts: UnmergedConflictMap,
+}
+
+#[derive(Default)]
+struct HeldAppliesStore {
+    next_generation: u64,
+    by_repo: HashMap<PathBuf, HeldStashApply>,
 }
 
 // In memory only: after a relaunch the conflicts follow AC-089 without a banner (D18).
-static HELD_STASH_APPLIES: OnceLock<Mutex<HashMap<PathBuf, HeldStashApply>>> = OnceLock::new();
+static HELD_STASH_APPLIES: OnceLock<Mutex<HeldAppliesStore>> = OnceLock::new();
 
-fn held_applies() -> MutexGuard<'static, HashMap<PathBuf, HeldStashApply>> {
+fn held_store() -> MutexGuard<'static, HeldAppliesStore> {
     HELD_STASH_APPLIES
-        .get_or_init(|| Mutex::new(HashMap::new()))
+        .get_or_init(|| Mutex::new(HeldAppliesStore::default()))
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
 }
@@ -44,123 +60,254 @@ fn repo_key(repo_path: &Path) -> PathBuf {
     fs::canonicalize(repo_path).unwrap_or_else(|_| repo_path.to_path_buf())
 }
 
-/// Records a stash apply that stopped with conflicts, with every path the
-/// stash touched, so Abort can return exactly those paths to `HEAD` (D21).
+/// Captures the held-apply generation before a concurrent status read starts so
+/// stale reads cannot clear a newer stash apply.
+pub(crate) fn current_generation(repo_path: &Path) -> Option<u64> {
+    let store = held_store();
+    if store.by_repo.is_empty() {
+        return None;
+    }
+    store
+        .by_repo
+        .get(&repo_key(repo_path))
+        .map(|held| held.generation)
+}
+
+/// Records a stash apply that stopped with conflicts, with every path it
+/// touched and its exact unmerged stage OIDs, so Abort restores only those
+/// paths and refuses replaced conflicts (D21).
 pub(crate) fn hold_stash_apply(
     repo_path: &Path,
     state: StashApplyState,
     head_oid: String,
     touched_paths: Vec<Vec<u8>>,
+    original_conflicts: UnmergedConflictMap,
 ) {
-    held_applies().insert(
+    let mut store = held_store();
+    store.next_generation = store.next_generation.saturating_add(1);
+    let generation = store.next_generation;
+    store.by_repo.insert(
         repo_key(repo_path),
         HeldStashApply {
+            generation,
             state,
             head_oid,
             touched_paths,
+            original_conflicts,
         },
     );
 }
 
-fn has_conflict_in_touched_paths(held: &HeldStashApply, entries: &[WorkingCopyEntry]) -> bool {
-    let touched: BTreeSet<&[u8]> = held.touched_paths.iter().map(Vec::as_slice).collect();
-    entries
-        .iter()
-        .any(|entry| entry.conflicted && touched.contains(entry.path_bytes.as_slice()))
+fn clear_if_generation(key: &Path, generation: u64) {
+    let mut store = held_store();
+    if store
+        .by_repo
+        .get(key)
+        .is_some_and(|held| held.generation == generation)
+    {
+        store.by_repo.remove(key);
+    }
 }
 
-/// Returns the held stash apply while one of its files is still conflicted and
-/// no other operation runs; otherwise forgets it (AC-083).
+pub(crate) fn read_unmerged_conflicts(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+) -> Result<UnmergedConflictMap, CommandError> {
+    let output = runner.run_git(
+        repo_path,
+        GitRunMode::Read,
+        ["ls-files", "--unmerged", "-z"],
+    )?;
+    let mut conflicts: UnmergedConflictMap = BTreeMap::new();
+    for record in output.stdout.split(|&byte| byte == b'\0') {
+        if record.is_empty() {
+            continue;
+        }
+        let Some(tab_pos) = record.iter().position(|&byte| byte == b'\t') else {
+            continue;
+        };
+        let Ok(meta) = std::str::from_utf8(&record[..tab_pos]) else {
+            continue;
+        };
+        let path = &record[tab_pos + 1..];
+        let mut parts = meta.split_ascii_whitespace();
+        let (Some(_mode), Some(oid), Some(stage)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let entry = conflicts.entry(path.to_vec()).or_default();
+        match stage {
+            "1" => entry.base = Some(oid.to_owned()),
+            "2" => entry.current = Some(oid.to_owned()),
+            "3" => entry.incoming = Some(oid.to_owned()),
+            _ => {}
+        }
+    }
+    Ok(conflicts)
+}
+
+fn read_head_oid_opt(runner: &ProcessRunner, repo_path: &Path) -> Option<String> {
+    let output = runner
+        .run_git_output(
+            repo_path,
+            GitRunMode::Read,
+            ["rev-parse", "--verify", "--quiet", "HEAD"],
+        )
+        .ok()?;
+    if !output.success {
+        return None;
+    }
+    let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+fn conflicts_still_belong_to_apply(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    held: &HeldStashApply,
+) -> bool {
+    if read_head_oid_opt(runner, repo_path).as_deref() != Some(held.head_oid.as_str()) {
+        return false;
+    }
+    let Ok(current_conflicts) = read_unmerged_conflicts(runner, repo_path) else {
+        return false;
+    };
+    !current_conflicts.is_empty()
+        && current_conflicts
+            .iter()
+            .all(|(path, stages)| held.original_conflicts.get(path) == Some(stages))
+}
+
+/// Returns the held stash apply while at least one of its original conflicts
+/// still matches and no other operation runs; otherwise forgets it (AC-083).
 pub(crate) fn current_stash_apply(
+    runner: &ProcessRunner,
     repo_path: &Path,
     operation: RepositoryOperation,
     entries: &[WorkingCopyEntry],
+    observed_generation: Option<u64>,
 ) -> Option<StashApplyState> {
-    let mut applies = held_applies();
-    if applies.is_empty() {
-        return None;
-    }
+    let observed_gen = observed_generation?;
     let key = repo_key(repo_path);
-    let held = applies.get(&key)?;
-    if operation == RepositoryOperation::None && has_conflict_in_touched_paths(held, entries) {
-        return Some(held.state.clone());
+    let held = {
+        let store = held_store();
+        let current = store.by_repo.get(&key)?;
+        if current.generation != observed_gen {
+            return None;
+        }
+        current.clone()
+    };
+
+    let has_conflicted_entries = entries.iter().any(|entry| entry.conflicted);
+    if operation == RepositoryOperation::None
+        && has_conflicted_entries
+        && conflicts_still_belong_to_apply(runner, repo_path, &held)
+    {
+        return Some(held.state);
     }
-    applies.remove(&key);
+
+    clear_if_generation(&key, held.generation);
     None
 }
 
-fn read_paths_in_head(
+fn is_repo_ignore_case(runner: &ProcessRunner, repo_path: &Path) -> bool {
+    runner
+        .run_git(
+            repo_path,
+            GitRunMode::Read,
+            ["config", "--bool", "--get", "core.ignorecase"],
+        )
+        .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).trim() == "true")
+}
+
+fn fold_path(path: &[u8]) -> Vec<u8> {
+    match std::str::from_utf8(path) {
+        Ok(text) => text.to_lowercase().into_bytes(),
+        Err(_) => path.to_ascii_lowercase(),
+    }
+}
+
+struct HeadTreeIndex {
+    files: BTreeSet<Vec<u8>>,
+    dirs: BTreeSet<Vec<u8>>,
+    folded_files: BTreeSet<Vec<u8>>,
+    folded_dirs: BTreeSet<Vec<u8>>,
+}
+
+fn read_head_tree_index(
     runner: &ProcessRunner,
     repo_path: &Path,
-    paths: &[Vec<u8>],
-) -> Result<BTreeSet<Vec<u8>>, CommandError> {
-    let wanted: BTreeSet<&[u8]> = paths.iter().map(Vec::as_slice).collect();
-    let mut found = BTreeSet::new();
-    let mut idx = 0usize;
-    while idx < paths.len() {
-        let mut args: Vec<OsString> = [
-            "--literal-pathspecs",
-            "ls-tree",
-            "-r",
-            "-z",
-            "--name-only",
-            "--full-tree",
-            "HEAD",
-            "--",
-        ]
-        .into_iter()
-        .map(OsString::from)
-        .collect();
-        let prefix_len = args.len();
-        let mut chunk_bytes = 0usize;
-        while idx < paths.len() {
-            let next_len = paths[idx].len();
-            if args.len() > prefix_len && chunk_bytes + next_len > MAX_ARG_CHUNK_BYTES {
+    ignore_case: bool,
+) -> Result<HeadTreeIndex, CommandError> {
+    let output = runner.run_git(
+        repo_path,
+        GitRunMode::Read,
+        ["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD"],
+    )?;
+    let mut files = BTreeSet::new();
+    let mut dirs = BTreeSet::new();
+    let mut folded_files = BTreeSet::new();
+    let mut folded_dirs = BTreeSet::new();
+    for name in output.stdout.split(|&byte| byte == b'\0') {
+        if name.is_empty() {
+            continue;
+        }
+        files.insert(name.to_vec());
+        if ignore_case {
+            folded_files.insert(fold_path(name));
+        }
+        let mut slice = name;
+        while let Some(slash_idx) = slice.iter().rposition(|&byte| byte == b'/') {
+            slice = &slice[..slash_idx];
+            if !dirs.insert(slice.to_vec()) {
                 break;
             }
-            chunk_bytes += next_len;
-            args.push(OsStr::from_bytes(&paths[idx]).to_os_string());
-            idx += 1;
-        }
-        let output = runner.run_git(repo_path, GitRunMode::Read, &args)?;
-        for name in output.stdout.split(|&byte| byte == b'\0') {
-            if wanted.contains(name) {
-                found.insert(name.to_vec());
+            if ignore_case {
+                folded_dirs.insert(fold_path(slice));
             }
         }
     }
-    Ok(found)
+    Ok(HeadTreeIndex {
+        files,
+        dirs,
+        folded_files,
+        folded_dirs,
+    })
+}
+
+fn ensure_no_symlink_ancestors(repo_path: &Path, path_bytes: &[u8]) -> Result<(), CommandError> {
+    let rel_path = Path::new(OsStr::from_bytes(path_bytes));
+    let mut ancestor = rel_path.parent();
+    while let Some(rel_dir) = ancestor {
+        if rel_dir.as_os_str().is_empty() {
+            break;
+        }
+        let full_dir = repo_path.join(rel_dir);
+        match fs::symlink_metadata(&full_dir) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(CommandError::internal(format!(
+                    "Cannot abort the stash apply because `{}` traverses a symbolic link.",
+                    String::from_utf8_lossy(path_bytes)
+                )));
+            }
+            Ok(_) => {}
+            Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Err(err) => {
+                return Err(CommandError::internal(format!(
+                    "Failed to inspect `{}` before aborting the stash apply: {err}",
+                    full_dir.display()
+                )));
+            }
+        }
+        ancestor = rel_dir.parent();
+    }
+    Ok(())
 }
 
 fn ensure_removable_paths(repo_path: &Path, paths: &[Vec<u8>]) -> Result<(), CommandError> {
     for path_bytes in paths {
-        let rel_path = Path::new(OsStr::from_bytes(path_bytes));
-        let mut ancestor = rel_path.parent();
-        while let Some(rel_dir) = ancestor {
-            if rel_dir.as_os_str().is_empty() {
-                break;
-            }
-            let full_dir = repo_path.join(rel_dir);
-            match fs::symlink_metadata(&full_dir) {
-                Ok(meta) if meta.file_type().is_symlink() => {
-                    return Err(CommandError::internal(format!(
-                        "Cannot abort the stash apply because `{}` traverses a symbolic link.",
-                        String::from_utf8_lossy(path_bytes)
-                    )));
-                }
-                Ok(_) => {}
-                Err(err)
-                    if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
-                Err(err) => {
-                    return Err(CommandError::internal(format!(
-                        "Failed to inspect `{}` before aborting the stash apply: {err}",
-                        full_dir.display()
-                    )));
-                }
-            }
-            ancestor = rel_dir.parent();
-        }
-        let full_path = repo_path.join(rel_path);
+        ensure_no_symlink_ancestors(repo_path, path_bytes)?;
+        let full_path = repo_path.join(OsStr::from_bytes(path_bytes));
         match fs::symlink_metadata(&full_path) {
             Ok(meta) if meta.file_type().is_dir() => {
                 return Err(CommandError::internal(format!(
@@ -181,6 +328,140 @@ fn ensure_removable_paths(repo_path: &Path, paths: &[Vec<u8>]) -> Result<(), Com
     Ok(())
 }
 
+fn directory_contains_only_planned_removals(
+    dir: &Path,
+    rel_prefix: &[u8],
+    planned_removals: &BTreeSet<Vec<u8>>,
+    ignore_case: bool,
+) -> Result<bool, CommandError> {
+    let entries = fs::read_dir(dir).map_err(|err| {
+        CommandError::internal(format!(
+            "Failed to inspect directory `{}` before aborting the stash apply: {err}",
+            dir.display()
+        ))
+    })?;
+    let mut saw_any = false;
+    for entry_res in entries {
+        let entry = entry_res.map_err(|err| {
+            CommandError::internal(format!(
+                "Failed to read directory `{}` before aborting the stash apply: {err}",
+                dir.display()
+            ))
+        })?;
+        saw_any = true;
+        let name_bytes = entry.file_name();
+        let mut child_rel = Vec::with_capacity(rel_prefix.len() + 1 + name_bytes.len());
+        child_rel.extend_from_slice(rel_prefix);
+        child_rel.push(b'/');
+        child_rel.extend_from_slice(name_bytes.as_bytes());
+        let file_type = entry.file_type().map_err(|err| {
+            CommandError::internal(format!(
+                "Failed to inspect `{}` before aborting the stash apply: {err}",
+                entry.path().display()
+            ))
+        })?;
+        if file_type.is_dir() {
+            if !directory_contains_only_planned_removals(
+                &entry.path(),
+                &child_rel,
+                planned_removals,
+                ignore_case,
+            )? {
+                return Ok(false);
+            }
+        } else {
+            let lookup = if ignore_case {
+                fold_path(&child_rel)
+            } else {
+                child_rel
+            };
+            if !planned_removals.contains(&lookup) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(saw_any)
+}
+
+fn ensure_restore_paths_safe(
+    repo_path: &Path,
+    to_restore: &[Vec<u8>],
+    to_remove: &[Vec<u8>],
+    ignore_case: bool,
+) -> Result<(), CommandError> {
+    let planned_removals: BTreeSet<Vec<u8>> = to_remove
+        .iter()
+        .map(|path| {
+            if ignore_case {
+                fold_path(path)
+            } else {
+                path.clone()
+            }
+        })
+        .collect();
+
+    for path_bytes in to_restore {
+        let rel_path = Path::new(OsStr::from_bytes(path_bytes));
+        let full_path = repo_path.join(rel_path);
+        match fs::symlink_metadata(&full_path) {
+            Ok(meta) if meta.file_type().is_dir() => {
+                if !directory_contains_only_planned_removals(
+                    &full_path,
+                    path_bytes,
+                    &planned_removals,
+                    ignore_case,
+                )? {
+                    return Err(CommandError::internal(format!(
+                        "Cannot abort the stash apply because a directory exists at `{}`.",
+                        String::from_utf8_lossy(path_bytes)
+                    )));
+                }
+            }
+            Ok(_) => {}
+            Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Err(err) => {
+                return Err(CommandError::internal(format!(
+                    "Failed to inspect `{}` before aborting the stash apply: {err}",
+                    full_path.display()
+                )));
+            }
+        }
+
+        let mut ancestor = rel_path.parent();
+        while let Some(rel_dir) = ancestor {
+            if rel_dir.as_os_str().is_empty() {
+                break;
+            }
+            let full_dir = repo_path.join(rel_dir);
+            let dir_bytes = rel_dir.as_os_str().as_bytes();
+            let lookup = if ignore_case {
+                fold_path(dir_bytes)
+            } else {
+                dir_bytes.to_vec()
+            };
+            match fs::symlink_metadata(&full_dir) {
+                Ok(meta) if !meta.file_type().is_dir() && !planned_removals.contains(&lookup) => {
+                    return Err(CommandError::internal(format!(
+                        "Cannot abort the stash apply because `{}` is not a directory.",
+                        rel_dir.display()
+                    )));
+                }
+                Ok(_) => {}
+                Err(err)
+                    if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+                Err(err) => {
+                    return Err(CommandError::internal(format!(
+                        "Failed to inspect `{}` before aborting the stash apply: {err}",
+                        full_dir.display()
+                    )));
+                }
+            }
+            ancestor = rel_dir.parent();
+        }
+    }
+    Ok(())
+}
+
 fn remove_worktree_file(repo_path: &Path, path_bytes: &[u8]) -> Result<(), CommandError> {
     let rel_path = Path::new(OsStr::from_bytes(path_bytes));
     match fs::remove_file(repo_path.join(rel_path)) {
@@ -196,6 +477,31 @@ fn remove_worktree_file(repo_path: &Path, path_bytes: &[u8]) -> Result<(), Comma
     remove_empty_parent_dirs(repo_path, rel_path)
 }
 
+fn plan_abort_paths(
+    touched_paths: Vec<Vec<u8>>,
+    head_tree: &HeadTreeIndex,
+    ignore_case: bool,
+) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let mut to_restore = Vec::new();
+    let mut to_remove = Vec::new();
+    for path in touched_paths {
+        if head_tree.files.contains(&path) {
+            to_restore.push(path);
+        } else if head_tree.dirs.contains(&path) {
+            // Tracked HEAD directory (e.g. file-to-dir conflict left `file~Stashed changes`): keep it.
+        } else if ignore_case {
+            let folded = fold_path(&path);
+            if !head_tree.folded_files.contains(&folded) && !head_tree.folded_dirs.contains(&folded)
+            {
+                to_remove.push(path);
+            }
+        } else {
+            to_remove.push(path);
+        }
+    }
+    (to_restore, to_remove)
+}
+
 /// Aborts the conflicted stash apply held by Canopy: every path the stash
 /// touched returns to `HEAD` in the index and the working tree, paths absent
 /// from `HEAD` are removed, other files and the stash stay untouched (AC-082, D21).
@@ -205,38 +511,26 @@ pub(crate) fn abort_stash_apply(
     stash_hash: &str,
 ) -> Result<(), CommandError> {
     let key = repo_key(repo_path);
-    let (expected_head_oid, touched_paths) = {
-        let applies = held_applies();
-        let Some(held) = applies.get(&key) else {
+    let held = {
+        let store = held_store();
+        let Some(current) = store.by_repo.get(&key) else {
             return Err(CommandError::internal(
                 "No conflicted stash apply started by Canopy is in progress.",
             ));
         };
-        if held.state.stash_hash != stash_hash {
+        if current.state.stash_hash != stash_hash {
             return Err(CommandError::internal(
                 "The stash apply in progress changed before Abort started. Reload and confirm again.",
             ));
         }
-        (held.head_oid.clone(), held.touched_paths.clone())
+        current.clone()
     };
 
-    // Reading the status also forgets an apply whose conflicts are all resolved.
+    // Reading the status also verifies HEAD and conflict ownership, forgetting stale holds.
     let status = read_working_copy_status(runner, repo_path)?;
     if status.stash_apply.is_none() {
         return Err(CommandError::internal(
             "No conflicted file of this stash apply remains, so the applied changes stay in the working copy.",
-        ));
-    }
-    let head_out = runner.run_git(
-        repo_path,
-        GitRunMode::Read,
-        ["rev-parse", "--verify", "HEAD"],
-    )?;
-    let current_head = String::from_utf8_lossy(&head_out.stdout).trim().to_owned();
-    if current_head != expected_head_oid {
-        held_applies().remove(&key);
-        return Err(CommandError::internal(
-            "HEAD changed since the stash was applied, so aborting is no longer safe.",
         ));
     }
     if let Some(lock_path) = runner.detect_index_lock(repo_path) {
@@ -251,11 +545,11 @@ pub(crate) fn abort_stash_apply(
         ));
     }
 
-    let in_head = read_paths_in_head(runner, repo_path, &touched_paths)?;
-    let (to_restore, to_remove): (Vec<Vec<u8>>, Vec<Vec<u8>>) = touched_paths
-        .into_iter()
-        .partition(|path| in_head.contains(path));
+    let ignore_case = is_repo_ignore_case(runner, repo_path);
+    let head_tree = read_head_tree_index(runner, repo_path, ignore_case)?;
+    let (to_restore, to_remove) = plan_abort_paths(held.touched_paths, &head_tree, ignore_case);
     ensure_removable_paths(repo_path, &to_remove)?;
+    ensure_restore_paths_safe(repo_path, &to_restore, &to_remove, ignore_case)?;
 
     // Remove paths absent from HEAD first so file/directory replacements clear cleanly.
     if !to_remove.is_empty() {
@@ -293,14 +587,16 @@ pub(crate) fn abort_stash_apply(
         )?;
     }
 
-    held_applies().remove(&key);
+    clear_if_generation(&key, held.generation);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::git::stashes::{ApplyStashResult, CreateStashResult, apply_stash, create_stash};
+    use crate::git::stashes::{
+        ApplyStashResult, CreateStashResult, StashEntry, apply_stash, create_stash,
+    };
     use crate::shell_env::{ExecutableKind, ShellEnv};
     use std::sync::Arc;
     use tempfile::TempDir;
@@ -322,6 +618,15 @@ mod tests {
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
     }
 
+    fn init_repo(runner: &ProcessRunner, dir: &Path) {
+        fs::create_dir_all(dir).expect("create repo dir");
+        git_run(runner, dir, ["init", "-b", "main"]);
+        git_run(runner, dir, ["config", "core.hooksPath", "/dev/null"]);
+        git_run(runner, dir, ["config", "commit.gpgsign", "false"]);
+        git_run(runner, dir, ["config", "user.name", "Canopy Test"]);
+        git_run(runner, dir, ["config", "user.email", "test@example.com"]);
+    }
+
     fn write(dir: &Path, rel: &str, content: &str) {
         let path = dir.join(rel);
         if let Some(parent) = path.parent() {
@@ -334,7 +639,7 @@ mod tests {
         fs::read_to_string(dir.join(rel)).expect("read file")
     }
 
-    fn expect_created_stash(result: CreateStashResult) -> crate::git::stashes::StashEntry {
+    fn expect_created_stash(result: CreateStashResult) -> StashEntry {
         match result {
             CreateStashResult::Created { stash } => Some(stash),
             CreateStashResult::NothingToStash => None,
@@ -345,12 +650,7 @@ mod tests {
     /// Stashes a conflicting edit, an unconflicting edit, a staged new file, an
     /// untracked file and a rename, then applies it onto a diverged `main`.
     fn setup_conflicted_apply(runner: &ProcessRunner, dir: &Path) -> StashApplyState {
-        fs::create_dir_all(dir).expect("create repo dir");
-        git_run(runner, dir, ["init", "-b", "main"]);
-        git_run(runner, dir, ["config", "core.hooksPath", "/dev/null"]);
-        git_run(runner, dir, ["config", "commit.gpgsign", "false"]);
-        git_run(runner, dir, ["config", "user.name", "Canopy Test"]);
-        git_run(runner, dir, ["config", "user.email", "test@example.com"]);
+        init_repo(runner, dir);
         write(dir, "conflict.txt", "base\n");
         write(dir, "clean.txt", "clean base\n");
         write(dir, "old.txt", "rename me\n");
@@ -507,20 +807,7 @@ mod tests {
         let runner = real_git_runner();
         let temp = TempDir::new().expect("temp dir");
         let repo_dir = temp.path().join("repo");
-        fs::create_dir_all(&repo_dir).expect("create repo dir");
-        git_run(&runner, &repo_dir, ["init", "-b", "main"]);
-        git_run(
-            &runner,
-            &repo_dir,
-            ["config", "core.hooksPath", "/dev/null"],
-        );
-        git_run(&runner, &repo_dir, ["config", "commit.gpgsign", "false"]);
-        git_run(&runner, &repo_dir, ["config", "user.name", "Canopy Test"]);
-        git_run(
-            &runner,
-            &repo_dir,
-            ["config", "user.email", "test@example.com"],
-        );
+        init_repo(&runner, &repo_dir);
         write(&repo_dir, "a.txt", "line1\nline2\nline3\nline4\n");
         write(&repo_dir, "routes/[id].ts", "head route\n");
         git_run(&runner, &repo_dir, ["--literal-pathspecs", "add", "."]);
@@ -575,5 +862,171 @@ mod tests {
         let after = read_working_copy_status(&runner, &repo_dir).expect("clean after abort");
         assert_eq!(after.stash_apply, None);
         assert_eq!(after.changed_file_count, 0);
+    }
+
+    #[test]
+    fn integration_abort_preserves_unignored_files_case_aliases_and_user_collision_dirs() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+
+        // 1. Stash removing a .gitignore rule must not cause Abort to delete pre-existing ignored file.
+        let ignore_repo = temp.path().join("ignore-repo");
+        init_repo(&runner, &ignore_repo);
+        write(&ignore_repo, ".gitignore", "local.key\n");
+        write(&ignore_repo, "conflict.txt", "base\n");
+        git_run(&runner, &ignore_repo, ["add", "."]);
+        git_run(&runner, &ignore_repo, ["commit", "-m", "base"]);
+        write(&ignore_repo, ".gitignore", "");
+        write(&ignore_repo, "conflict.txt", "stash\n");
+        let ignore_stash = expect_created_stash(
+            create_stash(&runner, &ignore_repo, Some("unignore")).expect("stash"),
+        );
+        // Pre-existing ignored file created before the stash is applied (not part of the stash).
+        write(&ignore_repo, "local.key", "keep-secret\n");
+        write(&ignore_repo, "conflict.txt", "main\n");
+        git_run(&runner, &ignore_repo, ["commit", "-am", "diverge"]);
+        let applied = apply_stash(&runner, &ignore_repo, &ignore_stash.hash, None, None)
+            .expect("conflicted apply");
+        assert!(matches!(applied, ApplyStashResult::Conflicted { .. }));
+        abort_stash_apply(&runner, &ignore_repo, &ignore_stash.hash).expect("abort");
+        assert_eq!(read(&ignore_repo, "local.key"), "keep-secret\n");
+
+        // 2. Directory created by the user at a deleted-in-stash tracked path blocks Abort without deleting user work.
+        let collide_repo = temp.path().join("collide-repo");
+        init_repo(&runner, &collide_repo);
+        write(&collide_repo, "conflict.txt", "base\n");
+        write(&collide_repo, "deleted.txt", "tracked\n");
+        git_run(&runner, &collide_repo, ["add", "."]);
+        git_run(&runner, &collide_repo, ["commit", "-m", "base"]);
+        write(&collide_repo, "conflict.txt", "stash\n");
+        git_run(&runner, &collide_repo, ["rm", "deleted.txt"]);
+        let del_stash = expect_created_stash(
+            create_stash(&runner, &collide_repo, Some("del tracked")).expect("stash"),
+        );
+        write(&collide_repo, "conflict.txt", "main\n");
+        git_run(&runner, &collide_repo, ["commit", "-am", "diverge"]);
+        let _ = apply_stash(&runner, &collide_repo, &del_stash.hash, None, None).expect("apply");
+        write(&collide_repo, "deleted.txt/precious.txt", "keep\n");
+        let err = abort_stash_apply(&runner, &collide_repo, &del_stash.hash)
+            .expect_err("must refuse overwriting user directory");
+        assert!(err.message.contains("directory"));
+        assert_eq!(read(&collide_repo, "deleted.txt/precious.txt"), "keep\n");
+
+        // 3. Case-folded HEAD path must not be deleted on Abort (macOS case-insensitive volume).
+        let case_repo = temp.path().join("case-repo");
+        init_repo(&runner, &case_repo);
+        write(&case_repo, "conflict.txt", "base\n");
+        write(&case_repo, "file", "base file\n");
+        git_run(&runner, &case_repo, ["add", "."]);
+        git_run(&runner, &case_repo, ["commit", "-m", "base"]);
+        write(&case_repo, "conflict.txt", "stash\n");
+        fs::remove_file(case_repo.join("file")).expect("rm file");
+        let case_stash = expect_created_stash(
+            create_stash(&runner, &case_repo, Some("rm lowercase")).expect("stash"),
+        );
+        git_run(&runner, &case_repo, ["rm", "file"]);
+        write(&case_repo, "FILE", "upper\n");
+        write(&case_repo, "conflict.txt", "main\n");
+        git_run(&runner, &case_repo, ["add", "."]);
+        git_run(&runner, &case_repo, ["commit", "-m", "replace with FILE"]);
+        let _ = apply_stash(&runner, &case_repo, &case_stash.hash, None, None).expect("apply");
+        write(&case_repo, "FILE", "upper edited\n");
+        abort_stash_apply(&runner, &case_repo, &case_stash.hash).expect("abort");
+        assert_eq!(read(&case_repo, "FILE"), "upper edited\n");
+        let ls = git_run(&runner, &case_repo, ["ls-files"]);
+        assert!(ls.lines().any(|line| line == "FILE"));
+    }
+
+    #[test]
+    fn integration_handles_file_to_dir_conflict_replaced_conflict_ownership_and_stale_reads() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+
+        // 1. File-to-directory conflict (`file` in stash vs `file/data.txt` in HEAD) aborts cleanly.
+        let f2d_repo = temp.path().join("f2d-repo");
+        init_repo(&runner, &f2d_repo);
+        write(&f2d_repo, "file", "base\n");
+        git_run(&runner, &f2d_repo, ["add", "."]);
+        git_run(&runner, &f2d_repo, ["commit", "-m", "base"]);
+        write(&f2d_repo, "file", "stash\n");
+        let f2d_stash =
+            expect_created_stash(create_stash(&runner, &f2d_repo, Some("f2d")).expect("stash"));
+        git_run(&runner, &f2d_repo, ["rm", "file"]);
+        write(&f2d_repo, "file/data.txt", "dir data\n");
+        git_run(&runner, &f2d_repo, ["add", "."]);
+        git_run(&runner, &f2d_repo, ["commit", "-m", "replace with dir"]);
+        let _ = apply_stash(&runner, &f2d_repo, &f2d_stash.hash, None, None).expect("apply");
+        assert!(f2d_repo.join("file~Stashed changes").exists());
+        abort_stash_apply(&runner, &f2d_repo, &f2d_stash.hash).expect("abort f2d");
+        assert!(!f2d_repo.join("file~Stashed changes").exists());
+        assert_eq!(read(&f2d_repo, "file/data.txt"), "dir data\n");
+        assert_eq!(
+            read_working_copy_status(&runner, &f2d_repo)
+                .expect("clean f2d")
+                .changed_file_count,
+            0
+        );
+
+        // 2. Replacing a conflicted apply externally with a different stash releases the old hold.
+        let own_repo = temp.path().join("own-repo");
+        init_repo(&runner, &own_repo);
+        write(&own_repo, "conflict.txt", "base\n");
+        git_run(&runner, &own_repo, ["add", "."]);
+        git_run(&runner, &own_repo, ["commit", "-m", "base"]);
+        write(&own_repo, "conflict.txt", "stash one\n");
+        let stash_one = expect_created_stash(
+            create_stash(&runner, &own_repo, Some("stash one")).expect("stash one"),
+        );
+        write(&own_repo, "conflict.txt", "stash two\n");
+        let stash_two = expect_created_stash(
+            create_stash(&runner, &own_repo, Some("stash two")).expect("stash two"),
+        );
+        write(&own_repo, "conflict.txt", "main\n");
+        git_run(&runner, &own_repo, ["commit", "-am", "diverge"]);
+
+        let _ = apply_stash(&runner, &own_repo, &stash_one.hash, None, None).expect("apply one");
+        assert!(
+            read_working_copy_status(&runner, &own_repo)
+                .expect("held one")
+                .stash_apply
+                .is_some()
+        );
+        // Simulate stale concurrent status read with old generation (None): must NOT clear the new hold.
+        let stale_result =
+            current_stash_apply(&runner, &own_repo, RepositoryOperation::None, &[], None);
+        assert_eq!(stale_result, None);
+        assert!(
+            read_working_copy_status(&runner, &own_repo)
+                .expect("still held after stale read")
+                .stash_apply
+                .is_some()
+        );
+
+        // Reset in terminal and apply stash_two (same path, same HEAD, different incoming blob OID).
+        git_run(&runner, &own_repo, ["reset", "--hard", "HEAD"]);
+        let _ = runner
+            .run_git_output(
+                &own_repo,
+                GitRunMode::Mutation,
+                ["stash", "apply", "--index", &stash_two.hash],
+            )
+            .expect("terminal apply two");
+        let replaced_status = read_working_copy_status(&runner, &own_repo).expect("replaced");
+        assert_eq!(replaced_status.stash_apply, None);
+        assert!(replaced_status.entries.iter().any(|entry| entry.conflicted));
+
+        // 3. Stash apply is refused during an active rebase even when the working tree is clean.
+        let op_repo = temp.path().join("op-repo");
+        init_repo(&runner, &op_repo);
+        write(&op_repo, "f.txt", "base\n");
+        git_run(&runner, &op_repo, ["add", "."]);
+        git_run(&runner, &op_repo, ["commit", "-m", "base"]);
+        write(&op_repo, "f.txt", "stash\n");
+        let op_stash =
+            expect_created_stash(create_stash(&runner, &op_repo, Some("s")).expect("stash"));
+        fs::create_dir_all(op_repo.join(".git/rebase-merge")).expect("fake rebase-merge");
+        let op_err = apply_stash(&runner, &op_repo, &op_stash.hash, None, None)
+            .expect_err("must refuse apply during rebase");
+        assert!(op_err.message.contains("rebase is in progress"));
     }
 }
