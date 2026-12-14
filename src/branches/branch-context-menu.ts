@@ -5,8 +5,10 @@ import { menuIconTrash } from "./branch-context-menu-icons";
 import {
 	branchHistoryBlocker,
 	canCherryPickCommit,
+	canInteractiveRebaseTarget,
 	renderBranchHistoryItems,
 	renderCherryPickItem,
+	renderInteractiveRebaseItem,
 } from "./branch-context-menu-history-items";
 import {
 	busyTitle,
@@ -45,6 +47,9 @@ export function renderBranchContextMenu<Msg>(
 		Commit: ({ commitHash, commitSubject }) => {
 			const enabledOrder = [
 				BranchContextMenuFocusTarget.Create(),
+				...(canInteractiveRebaseTarget(history)
+					? [BranchContextMenuFocusTarget.InteractiveRebase()]
+					: []),
 				...(canCherryPickCommit(history, commitHash)
 					? [BranchContextMenuFocusTarget.CherryPick()]
 					: []),
@@ -58,6 +63,14 @@ export function renderBranchContextMenu<Msg>(
 					enabledOrder,
 					handlers,
 				}),
+				renderInteractiveRebaseItem(
+					h,
+					{
+						baseCommit: commitHash,
+						baseLabel: commitHash.slice(0, 7),
+					},
+					{ gate, history, enabledOrder, handlers },
+				),
 				renderCherryPickItem(h, commitHash, {
 					gate,
 					history,
@@ -83,13 +96,17 @@ export function renderBranchContextMenu<Msg>(
 					? []
 					: [BranchContextMenuFocusTarget.DeleteRemote({ index })],
 			);
-			const historyTargets =
-				branchHistoryBlocker(history, isLossyName) === null
+			const historyTargets = [
+				...(branchHistoryBlocker(history, isLossyName) === null
 					? [
 							BranchContextMenuFocusTarget.Merge(),
 							BranchContextMenuFocusTarget.Rebase(),
 						]
-					: [];
+					: []),
+				...(canInteractiveRebaseTarget(history)
+					? [BranchContextMenuFocusTarget.InteractiveRebase()]
+					: []),
+			];
 			const enabledOrder: ReadonlyArray<BranchContextMenuFocusTarget> =
 				isCurrentHead
 					? [
@@ -170,6 +187,11 @@ export function renderBranchContextMenu<Msg>(
 					},
 					{ gate, history, enabledOrder, handlers },
 				),
+				renderInteractiveRebaseItem(
+					h,
+					{ baseCommit: commitHash, baseLabel: branchName },
+					{ gate, history, enabledOrder, handlers },
+				),
 				separator(),
 				deleteBtn,
 				...remoteDeleteEntries,
@@ -201,6 +223,9 @@ export function renderBranchContextMenu<Msg>(
 							BranchContextMenuFocusTarget.Merge(),
 							BranchContextMenuFocusTarget.Rebase(),
 						]
+					: []),
+				...(canInteractiveRebaseTarget(history)
+					? [BranchContextMenuFocusTarget.InteractiveRebase()]
 					: []),
 				...(canDeleteRemote
 					? [BranchContextMenuFocusTarget.DeleteRemote({ index: 0 })]
@@ -244,6 +269,11 @@ export function renderBranchContextMenu<Msg>(
 						commitHash,
 						isLossyName,
 					},
+					{ gate, history, enabledOrder, handlers },
+				),
+				renderInteractiveRebaseItem(
+					h,
+					{ baseCommit: commitHash, baseLabel: displayName },
 					{ gate, history, enabledOrder, handlers },
 				),
 				separator(),

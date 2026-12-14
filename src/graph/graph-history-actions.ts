@@ -2,13 +2,17 @@ import { Command } from "effect/ui";
 import { type OperationStateValue, readOperationGate } from "../components";
 import {
 	CherryPickCommit,
+	InspectInteractiveRebase,
 	InspectRebase,
 	MergeBranch,
 	RebaseCurrentBranch,
 	rebaseNeedsConfirmation,
+	StartInteractiveRebase,
 } from "../history";
 import type {
 	CommandError,
+	InteractiveRebaseEntry,
+	InteractiveRebasePlan,
 	OperationActionResult,
 	RebasePlan,
 } from "../ipc/bindings";
@@ -168,6 +172,84 @@ export function planConfirmedRebase(
 		return null;
 	}
 	return rebaseCommand(repositoryId, args);
+}
+
+export function planInspectInteractiveRebase(
+	model: GraphViewModel,
+	repositoryId: string,
+	operations: OperationStateValue,
+	args: {
+		readonly baseCommit: string;
+		readonly baseLabel: string;
+		readonly expectedHeadRef: string;
+		readonly expectedHeadOid: string;
+	},
+) {
+	if (
+		readOperationGate(operations, repositoryId).busy ||
+		args.expectedHeadRef.length === 0 ||
+		args.expectedHeadOid.length === 0
+	) {
+		return { patch: { contextMenu: null }, cmd: null };
+	}
+	const generation = model.interactiveRebaseInspectGeneration + 1;
+	return {
+		patch: {
+			...CLEARED_FEEDBACK,
+			interactiveRebaseInspectGeneration: generation,
+		},
+		cmd: InspectInteractiveRebase.make({
+			repositoryId,
+			baseCommit: args.baseCommit,
+			expectedHeadRef: args.expectedHeadRef,
+			expectedHeadOid: args.expectedHeadOid,
+		}).pipe(
+			Command.match({
+				onSuccess: (plan: InteractiveRebasePlan) =>
+					GraphViewMessage.SucceededInspectInteractiveRebase({
+						plan,
+						generation,
+					}),
+				onFailure: (error: CommandError) =>
+					GraphViewMessage.FailedInspectInteractiveRebase({
+						actionLabel: `Interactive rebase from ${args.baseLabel}`,
+						error,
+						generation,
+					}),
+			}),
+		),
+	};
+}
+
+export function planConfirmedInteractiveRebase(
+	repositoryId: string,
+	operations: OperationStateValue,
+	args: {
+		readonly baseOid: string;
+		readonly expectedBranchRef: string;
+		readonly expectedHeadOid: string;
+		readonly expectedUpstreamCommitCount: number;
+		readonly entries: ReadonlyArray<InteractiveRebaseEntry>;
+	},
+) {
+	if (readOperationGate(operations, repositoryId).busy) {
+		return null;
+	}
+	return StartInteractiveRebase.make({
+		repositoryId,
+		baseOid: args.baseOid,
+		expectedBranchRef: args.expectedBranchRef,
+		expectedHeadOid: args.expectedHeadOid,
+		expectedUpstreamCommitCount: args.expectedUpstreamCommitCount,
+		entries: args.entries,
+	}).pipe(
+		Command.match({
+			onSuccess: (result: OperationActionResult) =>
+				GraphViewMessage.SucceededStartInteractiveRebase({ result }),
+			onFailure: (error: CommandError) =>
+				GraphViewMessage.FailedStartInteractiveRebase({ error }),
+		}),
+	);
 }
 
 export function planCherryPick(

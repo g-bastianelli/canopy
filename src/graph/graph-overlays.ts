@@ -12,6 +12,7 @@ import { DropStashDialog, renderStashContextMenu } from "../working-copy";
 import { BranchDialogState } from "./graph-branch-state";
 import {
 	branchContextMenuHistory,
+	renderInteractiveRebaseDialogOverlay,
 	renderOperationDialog,
 	renderRebaseDialog,
 } from "./graph-operation-overlays";
@@ -270,6 +271,18 @@ export function renderGraphOverlays(
 								expectedHeadRef,
 								expectedHeadOid,
 							}),
+						onInteractiveRebase: (
+							baseCommit,
+							baseLabel,
+							expectedHeadRef,
+							expectedHeadOid,
+						) =>
+							GraphViewMessage.RequestedInteractiveRebase({
+								baseCommit,
+								baseLabel,
+								expectedHeadRef,
+								expectedHeadOid,
+							}),
 					},
 					branchContextMenuHistory(model, model.contextMenu.target),
 				)
@@ -310,5 +323,6 @@ export function renderGraphOverlays(
 		renderOperationDialog(h, repositoryId, model),
 		renderAbortStashApplyDialog(h, repositoryId, model),
 		renderRebaseDialog(h, repositoryId, model),
+		renderInteractiveRebaseDialogOverlay(h, repositoryId, model),
 	];
 }

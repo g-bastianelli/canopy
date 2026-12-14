@@ -9,14 +9,22 @@ export {
 export {
 	CherryPickCommit,
 	historyChangeCommandLayers,
+	InspectInteractiveRebase,
 	InspectRebase,
 	MergeBranch,
 	RebaseCurrentBranch,
+	StartInteractiveRebase,
 } from "./history-changes-commands";
 export {
+	InteractiveRebaseEntrySchema,
+	InteractiveRebasePlanSchema,
 	RebasePlanSchema,
 	rebaseNeedsConfirmation,
 } from "./history-changes-ipc-schemas";
+export {
+	InteractiveRebaseDialog,
+	InteractiveRebaseDialogEvents,
+} from "./interactive-rebase-dialog";
 export {
 	formatOperationNoun,
 	type OperationBannerPendingAction,

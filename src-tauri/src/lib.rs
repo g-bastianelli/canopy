@@ -145,6 +145,8 @@ pub fn run() {
             commands::history_changes::inspect_rebase,
             commands::history_changes::rebase_current_branch,
             commands::history_changes::cherry_pick_commit,
+            commands::history_changes::inspect_interactive_rebase,
+            commands::history_changes::start_interactive_rebase,
             commands::worktrees::open_worktree,
             commands::branches::validate_new_branch_name,
             commands::branches::create_branch,

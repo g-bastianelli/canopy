@@ -244,9 +244,32 @@ impl ProcessRunner {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
+        self.run_git_output_with_env(cwd, mode, args, std::iter::empty::<(&str, &OsStr)>())
+    }
+
+    /// Runs `git` with additional environment variable overrides (such as
+    /// `GIT_SEQUENCE_EDITOR` and `GIT_EDITOR` per D8) and returns its raw
+    /// `ProcessOutput` even on non-zero exits, spawning once with no retries.
+    pub(crate) fn run_git_output_with_env<I, S, E, K, V>(
+        &self,
+        cwd: &Path,
+        mode: GitRunMode,
+        args: I,
+        extra_env: E,
+    ) -> Result<ProcessOutput, CommandError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+        E: IntoIterator<Item = (K, V)>,
+        K: AsRef<OsStr>,
+        V: AsRef<OsStr>,
+    {
         let args_vec = collect_args(args);
         let (executable, display_command) = self.prepare_git_invocation(&args_vec)?;
         let mut command = self.build_git_command(executable, cwd, mode, &args_vec);
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
         spawn_git_output(&mut command, display_command)
     }
 

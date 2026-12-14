@@ -7,6 +7,10 @@ use crate::git::error::CommandError;
 use crate::git::history_changes::{
     self, CherryPickArgs, InspectRebaseArgs, MergeBranchArgs, RebaseBranchArgs, RebasePlan,
 };
+use crate::git::interactive_rebase::{
+    self, InspectInteractiveRebaseArgs, InteractiveRebaseEntry, InteractiveRebasePlan,
+    StartInteractiveRebaseArgs,
+};
 use crate::git::operations::OperationActionResult;
 use crate::git::runner::ProcessRunner;
 use crate::repositories::events::{RepositoryEventSink, TauriEventSink};
@@ -38,6 +42,14 @@ pub(crate) struct CherryPickRequest {
     pub(crate) commit: String,
     pub(crate) expected_head_ref: Option<String>,
     pub(crate) expected_head_oid: String,
+}
+
+pub(crate) struct StartInteractiveRebaseRequest {
+    pub(crate) base_oid: String,
+    pub(crate) expected_branch_ref: String,
+    pub(crate) expected_head_oid: String,
+    pub(crate) expected_upstream_commit_count: u32,
+    pub(crate) entries: Vec<InteractiveRebaseEntry>,
 }
 
 pub(crate) async fn merge_branch_inner(
@@ -110,6 +122,33 @@ pub(crate) async fn cherry_pick_commit_inner(
                     commit: &request.commit,
                     expected_head_ref: request.expected_head_ref.as_deref(),
                     expected_head_oid: &request.expected_head_oid,
+                },
+            )
+        })
+        .await
+}
+
+pub(crate) async fn start_interactive_rebase_inner(
+    runner: &Arc<ProcessRunner>,
+    repositories: &Arc<RepositoryRegistry>,
+    repository_id: &RepositoryId,
+    request: StartInteractiveRebaseRequest,
+    events: &Arc<dyn RepositoryEventSink>,
+) -> Result<OperationActionResult, CommandError> {
+    let runner = Arc::clone(runner);
+    let branch = short_ref_name(&request.expected_branch_ref);
+    let operation = format!("interactive rebase {branch}");
+    repositories
+        .run_mutating_operation(repository_id, operation, events, move |repo_path| {
+            interactive_rebase::start_interactive_rebase(
+                &runner,
+                &repo_path,
+                &StartInteractiveRebaseArgs {
+                    base_oid: &request.base_oid,
+                    expected_branch_ref: &request.expected_branch_ref,
+                    expected_head_oid: &request.expected_head_oid,
+                    expected_upstream_commit_count: request.expected_upstream_commit_count,
+                    entries: &request.entries,
                 },
             )
         })
@@ -230,6 +269,69 @@ pub(crate) async fn cherry_pick_commit(
             commit,
             expected_head_ref,
             expected_head_oid,
+        },
+        &events,
+    )
+    .await
+}
+
+/// Inspects an ancestor-of-`HEAD` interactive rebase range, oldest first,
+/// refusing merge commits and reporting upstream commits (AC-058, AC-060, AC-061).
+#[tauri::command]
+pub(crate) async fn inspect_interactive_rebase(
+    repository_id: RepositoryId,
+    base_commit: String,
+    expected_head_ref: String,
+    expected_head_oid: String,
+    state: State<'_, BackendState>,
+) -> Result<InteractiveRebasePlan, CommandError> {
+    let runner = state.runner().await?;
+    state
+        .repositories()
+        .run_read_operation(&repository_id, move |repo_path| {
+            interactive_rebase::inspect_interactive_rebase(
+                &runner,
+                &repo_path,
+                &InspectInteractiveRebaseArgs {
+                    base_commit: &base_commit,
+                    expected_head_ref: &expected_head_ref,
+                    expected_head_oid: &expected_head_oid,
+                },
+            )
+        })
+        .await
+}
+
+/// Executes a confirmed interactive rebase through the per-repository mutating
+/// operation entry point without opening any external editor
+/// (AC-059, AC-060, AC-061, AC-071, AC-093).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri command receives flat IPC arguments from invoke()"
+)]
+#[tauri::command]
+pub(crate) async fn start_interactive_rebase(
+    repository_id: RepositoryId,
+    base_oid: String,
+    expected_branch_ref: String,
+    expected_head_oid: String,
+    expected_upstream_commit_count: u32,
+    entries: Vec<InteractiveRebaseEntry>,
+    app_handle: AppHandle,
+    state: State<'_, BackendState>,
+) -> Result<OperationActionResult, CommandError> {
+    let runner = state.runner().await?;
+    let events: Arc<dyn RepositoryEventSink> = Arc::new(TauriEventSink::new(app_handle));
+    start_interactive_rebase_inner(
+        &runner,
+        state.repositories(),
+        &repository_id,
+        StartInteractiveRebaseRequest {
+            base_oid,
+            expected_branch_ref,
+            expected_head_oid,
+            expected_upstream_commit_count,
+            entries,
         },
         &events,
     )
@@ -468,6 +570,144 @@ mod tests {
             assert!(test_sink.snapshot().contains(&RecordedEvent::OpFinished(
                 session.id.clone(),
                 "merge topic".to_owned(),
+                true,
+            )));
+        });
+    }
+
+    fn setup_interactive_rebase_repo_with_blocking_hook(
+        runner: &ProcessRunner,
+        repo_dir: &Path,
+        started_marker: &Path,
+        release_marker: &Path,
+    ) -> (String, String) {
+        fs::create_dir_all(repo_dir).expect("create repo");
+        git_run(runner, repo_dir, ["init", "-b", "main"]);
+        git_run(runner, repo_dir, ["config", "core.hooksPath", "/dev/null"]);
+        git_run(runner, repo_dir, ["config", "commit.gpgsign", "false"]);
+        git_run(runner, repo_dir, ["config", "user.name", "Canopy Test"]);
+        git_run(
+            runner,
+            repo_dir,
+            ["config", "user.email", "test@example.com"],
+        );
+
+        fs::write(repo_dir.join("base.txt"), "base\n").expect("write base");
+        git_run(runner, repo_dir, ["add", "base.txt"]);
+        git_run(runner, repo_dir, ["commit", "-m", "base"]);
+        let base_oid = git_run(runner, repo_dir, ["rev-parse", "HEAD"]);
+
+        fs::write(repo_dir.join("one.txt"), "one\n").expect("write one");
+        git_run(runner, repo_dir, ["add", "one.txt"]);
+        git_run(runner, repo_dir, ["commit", "-m", "one"]);
+        let one_oid = git_run(runner, repo_dir, ["rev-parse", "HEAD"]);
+
+        let hooks_dir = repo_dir.join(".git/hooks");
+        fs::create_dir_all(&hooks_dir).expect("create hooks dir");
+        git_run(
+            runner,
+            repo_dir,
+            ["config", "core.hooksPath", &hooks_dir.to_string_lossy()],
+        );
+        let hook_path = hooks_dir.join("post-rewrite");
+        let hook_script = format!(
+            "#!/bin/sh\ntouch '{}'\ni=0\nwhile [ ! -f '{}' ] && [ \"$i\" -lt 500 ]; do\n  sleep 0.01\n  i=$((i + 1))\ndone\nexit 0\n",
+            started_marker.display(),
+            release_marker.display()
+        );
+        fs::write(&hook_path, hook_script).expect("write hook");
+        let mut perms = fs::metadata(&hook_path).expect("stat hook").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&hook_path, perms).expect("chmod hook");
+        (base_oid, one_oid)
+    }
+
+    #[test]
+    fn interactive_rebase_holds_operation_lock_emits_events_and_delays_auto_fetch() {
+        use crate::git::interactive_rebase::InteractiveRebaseAction;
+
+        tauri::async_runtime::block_on(async {
+            let runner = real_git_runner();
+            let temp = TempDir::new().expect("temp dir");
+            let repo_dir = temp.path().join("repo");
+            let started_marker = temp.path().join("hook-started");
+            let release_marker = temp.path().join("hook-release");
+            let (base_oid, one_oid) = setup_interactive_rebase_repo_with_blocking_hook(
+                &runner,
+                &repo_dir,
+                &started_marker,
+                &release_marker,
+            );
+
+            let test_sink = Arc::new(TestEventSink::default());
+            let sink: Arc<dyn RepositoryEventSink> = test_sink.clone();
+            let repositories = Arc::new(RepositoryRegistry::with_event_sink_and_interval(
+                Arc::clone(&sink),
+                Duration::from_millis(80),
+            ));
+            let session = repositories
+                .open(&runner, repo_dir.clone())
+                .await
+                .expect("open session");
+
+            let (r1, rep1, s1, id1) = (
+                Arc::clone(&runner),
+                Arc::clone(&repositories),
+                Arc::clone(&sink),
+                session.id.clone(),
+            );
+            let rebase_handle = tauri::async_runtime::spawn(async move {
+                start_interactive_rebase_inner(
+                    &r1,
+                    &rep1,
+                    &id1,
+                    StartInteractiveRebaseRequest {
+                        base_oid,
+                        expected_branch_ref: "refs/heads/main".to_owned(),
+                        expected_head_oid: one_oid.clone(),
+                        expected_upstream_commit_count: 0,
+                        entries: vec![InteractiveRebaseEntry {
+                            oid: one_oid,
+                            action: InteractiveRebaseAction::Reword,
+                            message: Some("reworded one".to_owned()),
+                        }],
+                    },
+                    &s1,
+                )
+                .await
+            });
+
+            wait_for(Duration::from_secs(5), "post-rewrite hook starts", || {
+                started_marker.exists()
+            });
+
+            std::thread::sleep(Duration::from_millis(160));
+            let during = test_sink.snapshot();
+            let started_idx = during
+                .iter()
+                .position(|ev| {
+                    ev == &RecordedEvent::OpStarted(
+                        session.id.clone(),
+                        "interactive rebase main".to_owned(),
+                    )
+                })
+                .expect("OpStarted event must be emitted while rebase runs");
+            assert!(
+                !during[started_idx + 1..]
+                    .iter()
+                    .any(|ev| matches!(ev, RecordedEvent::AutoFetch(_, AutoFetchState::Running))),
+                "auto-fetch must wait while interactive rebase is running"
+            );
+
+            fs::write(&release_marker, b"go").expect("release hook");
+            let rebase_res = rebase_handle
+                .await
+                .expect("join rebase")
+                .expect("rebase succeeds");
+            assert_eq!(rebase_res.outcome, OperationActionOutcome::Completed);
+            assert!(test_sink.snapshot().contains(&RecordedEvent::OpFinished(
+                session.id.clone(),
+                "interactive rebase main".to_owned(),
                 true,
             )));
         });

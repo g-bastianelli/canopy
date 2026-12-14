@@ -1,6 +1,21 @@
 import { Schema } from "effect";
-import { RebasePlanSchema } from "../history";
+import {
+	InteractiveRebaseEntrySchema,
+	InteractiveRebasePlanSchema,
+	OperationActionResultSchema,
+	RebasePlanSchema,
+} from "../history";
 import { CommandErrorSchema } from "../ipc/command-error";
+
+export const historyViewModelFields = {
+	rebaseDialog: Schema.NullOr(RebasePlanSchema),
+	rebaseDialogRevision: Schema.Finite,
+	interactiveRebaseDialog: Schema.NullOr(InteractiveRebasePlanSchema),
+	interactiveRebaseDialogRevision: Schema.Finite,
+	interactiveRebaseInspectGeneration: Schema.Finite,
+	interactiveRebaseSubmitting: Schema.Boolean,
+	interactiveRebaseError: Schema.NullOr(CommandErrorSchema),
+} as const;
 
 export const historyViewMessages = {
 	RequestedMerge: {
@@ -31,6 +46,32 @@ export const historyViewMessages = {
 		expectedUpstreamCommitCount: Schema.Finite,
 	},
 	ClosedRebaseDialog: {},
+	RequestedInteractiveRebase: {
+		baseCommit: Schema.String,
+		baseLabel: Schema.String,
+		expectedHeadRef: Schema.String,
+		expectedHeadOid: Schema.String,
+	},
+	SucceededInspectInteractiveRebase: {
+		plan: InteractiveRebasePlanSchema,
+		generation: Schema.Finite,
+	},
+	FailedInspectInteractiveRebase: {
+		actionLabel: Schema.String,
+		error: CommandErrorSchema,
+		generation: Schema.Finite,
+	},
+	ConfirmedInteractiveRebase: {
+		baseOid: Schema.String,
+		expectedBranchRef: Schema.String,
+		expectedHeadOid: Schema.String,
+		expectedUpstreamCommitCount: Schema.Finite,
+		entries: Schema.Array(InteractiveRebaseEntrySchema),
+	},
+	SucceededStartInteractiveRebase: { result: OperationActionResultSchema },
+	FailedStartInteractiveRebase: { error: CommandErrorSchema },
+	DismissedInteractiveRebaseError: {},
+	ClosedInteractiveRebaseDialog: {},
 	RequestedCherryPick: {
 		commitHash: Schema.String,
 		expectedHeadRef: Schema.NullOr(Schema.String),

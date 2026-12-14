@@ -10,6 +10,7 @@ pub mod fetch;
 pub mod graph;
 pub mod history;
 pub mod history_changes;
+pub mod interactive_rebase;
 pub mod operations;
 pub(crate) mod patch;
 pub mod pull;
