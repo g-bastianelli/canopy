@@ -4,6 +4,7 @@ pub mod commit_detail;
 pub mod conflicts;
 pub mod environment;
 pub mod graph;
+pub mod history_changes;
 pub mod operations;
 pub mod pull_requests;
 pub mod repositories;

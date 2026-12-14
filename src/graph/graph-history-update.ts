@@ -1,0 +1,95 @@
+import type { CommandError, RebasePlan } from "../ipc/bindings";
+import * as historyActions from "./graph-history-actions";
+import type { GraphViewUpdateCtx } from "./graph-view-model";
+
+export const historyUpdateHandlers = {
+	RequestedMerge: (
+		$: GraphViewUpdateCtx,
+		args: {
+			readonly branchRef: string;
+			readonly displayName: string;
+			readonly commitHash: string;
+		},
+	) => {
+		const next = historyActions.planMerge(
+			$.props.repositoryId,
+			$.reads.operations,
+			args,
+		);
+		return next.cmd === null
+			? $.evolve(next.patch)
+			: $.evolve(next.patch).run(next.cmd);
+	},
+	RequestedRebase: (
+		$: GraphViewUpdateCtx,
+		args: { readonly branchRef: string; readonly displayName: string },
+	) => {
+		const next = historyActions.planInspectRebase(
+			$.props.repositoryId,
+			$.reads.operations,
+			args,
+		);
+		return next.cmd === null
+			? $.evolve(next.patch)
+			: $.evolve(next.patch).run(next.cmd);
+	},
+	SucceededInspectRebase: (
+		$: GraphViewUpdateCtx,
+		{ plan }: { readonly plan: RebasePlan },
+	) => {
+		const next = historyActions.planInspectedRebase(
+			$.model,
+			$.props.repositoryId,
+			$.reads.operations,
+			plan,
+		);
+		return next.cmd === null
+			? $.evolve(next.patch)
+			: $.evolve(next.patch).run(next.cmd);
+	},
+	FailedInspectRebase: (
+		$: GraphViewUpdateCtx,
+		{
+			actionLabel,
+			error,
+		}: { readonly actionLabel: string; readonly error: CommandError },
+	) => $.evolve({ operationError: { action: actionLabel, error } }),
+	ConfirmedRebase: (
+		$: GraphViewUpdateCtx,
+		args: {
+			readonly ontoRef: string;
+			readonly onto: string;
+			readonly expectedHeadOid: string;
+			readonly expectedOntoOid: string;
+			readonly expectedUpstreamCommitCount: number;
+		},
+	) => {
+		const cmd = historyActions.planConfirmedRebase(
+			$.props.repositoryId,
+			$.reads.operations,
+			args,
+		);
+		return cmd === null
+			? $.model
+			: $.evolve({
+					rebaseDialog: null,
+					operationError: null,
+					operationNotice: null,
+				}).run(cmd);
+	},
+	ClosedRebaseDialog: ($: GraphViewUpdateCtx) =>
+		$.evolve({ rebaseDialog: null }),
+	RequestedCherryPick: (
+		$: GraphViewUpdateCtx,
+		{ commitHash }: { readonly commitHash: string },
+	) => {
+		const next = historyActions.planCherryPick(
+			$.props.repositoryId,
+			$.reads.operations,
+			commitHash,
+		);
+		return next.cmd === null
+			? $.evolve(next.patch)
+			: $.evolve(next.patch).run(next.cmd);
+	},
+};

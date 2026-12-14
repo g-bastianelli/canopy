@@ -3,6 +3,12 @@ import type { Html } from "effect/ui/html";
 import type { OperationGate } from "../components";
 import { menuIconTrash } from "./branch-context-menu-icons";
 import {
+	branchHistoryBlocker,
+	canCherryPickCommit,
+	renderBranchHistoryItems,
+	renderCherryPickItem,
+} from "./branch-context-menu-history-items";
+import {
 	busyTitle,
 	makeOrderedMenuItemShortcuts,
 	renderCheckoutItem,
@@ -13,6 +19,7 @@ import {
 	branchContextMenuDeleteItemRef,
 	BranchContextMenuFocusTarget,
 	type BranchContextMenuHandlers,
+	type BranchContextMenuHistoryContext,
 	branchContextMenuRef,
 	type BranchContextMenuState,
 	BranchContextMenuTarget,
@@ -24,21 +31,41 @@ export function renderBranchContextMenu<Msg>(
 	menu: BranchContextMenuState,
 	gate: OperationGate,
 	handlers: BranchContextMenuHandlers<Msg>,
+	history: BranchContextMenuHistoryContext,
 ): View.Content<Msg> {
 	const disabledTitle = busyTitle(gate);
 	const clampedLeft = `max(8px, min(${Math.round(menu.x)}px, calc(100vw - 288px)))`;
+	const separator = () =>
+		h.div
+			.class("context-menu-separator")
+			.attrs({ role: "separator" })
+			.children("");
 
 	const menuItems = BranchContextMenuTarget.match(menu.target, {
-		Commit: ({ commitHash, commitSubject }) => [
-			renderCreateBranchItem(h, {
-				commitHash,
-				commitSubject,
-				busy: gate.busy,
-				disabledTitle,
-				enabledOrder: [BranchContextMenuFocusTarget.Create()],
-				handlers,
-			}),
-		],
+		Commit: ({ commitHash, commitSubject }) => {
+			const enabledOrder = [
+				BranchContextMenuFocusTarget.Create(),
+				...(canCherryPickCommit(history, commitHash)
+					? [BranchContextMenuFocusTarget.CherryPick()]
+					: []),
+			];
+			return [
+				renderCreateBranchItem(h, {
+					commitHash,
+					commitSubject,
+					busy: gate.busy,
+					disabledTitle,
+					enabledOrder,
+					handlers,
+				}),
+				renderCherryPickItem(h, commitHash, {
+					gate,
+					history,
+					enabledOrder,
+					handlers,
+				}),
+			];
+		},
 		LocalBranch: ({
 			branchName,
 			isCurrentHead,
@@ -56,6 +83,13 @@ export function renderBranchContextMenu<Msg>(
 					? []
 					: [BranchContextMenuFocusTarget.DeleteRemote({ index })],
 			);
+			const historyTargets =
+				branchHistoryBlocker(history, isLossyName) === null
+					? [
+							BranchContextMenuFocusTarget.Merge(),
+							BranchContextMenuFocusTarget.Rebase(),
+						]
+					: [];
 			const enabledOrder: ReadonlyArray<BranchContextMenuFocusTarget> =
 				isCurrentHead
 					? [
@@ -68,6 +102,7 @@ export function renderBranchContextMenu<Msg>(
 					: [
 							...(isLossyName ? [] : [BranchContextMenuFocusTarget.Checkout()]),
 							BranchContextMenuFocusTarget.Create(),
+							...historyTargets,
 							...(isLossyName
 								? []
 								: [BranchContextMenuFocusTarget.DeleteLocal()]),
@@ -110,13 +145,8 @@ export function renderBranchContextMenu<Msg>(
 					handlers,
 				}),
 			);
-			const separator = h.div
-				.class("context-menu-separator")
-				.attrs({ role: "separator" })
-				.children("");
-
 			if (isCurrentHead) {
-				return [deleteBtn, ...remoteDeleteEntries, separator, createBtn];
+				return [deleteBtn, ...remoteDeleteEntries, separator(), createBtn];
 			}
 			const checkoutBtn = renderCheckoutItem(h, {
 				label: branchName,
@@ -129,7 +159,18 @@ export function renderBranchContextMenu<Msg>(
 			return [
 				checkoutBtn,
 				createBtn,
-				separator,
+				separator(),
+				...renderBranchHistoryItems(
+					h,
+					{
+						branchRef: `refs/heads/${branchName}`,
+						displayName: branchName,
+						commitHash,
+						isLossyName,
+					},
+					{ gate, history, enabledOrder, handlers },
+				),
+				separator(),
 				deleteBtn,
 				...remoteDeleteEntries,
 			];
@@ -155,6 +196,12 @@ export function renderBranchContextMenu<Msg>(
 			const enabledOrder: ReadonlyArray<BranchContextMenuFocusTarget> = [
 				...(canCheckout ? [BranchContextMenuFocusTarget.Checkout()] : []),
 				BranchContextMenuFocusTarget.Create(),
+				...(branchHistoryBlocker(history, isLossyName) === null
+					? [
+							BranchContextMenuFocusTarget.Merge(),
+							BranchContextMenuFocusTarget.Rebase(),
+						]
+					: []),
 				...(canDeleteRemote
 					? [BranchContextMenuFocusTarget.DeleteRemote({ index: 0 })]
 					: []),
@@ -188,10 +235,18 @@ export function renderBranchContextMenu<Msg>(
 					enabledOrder,
 					handlers,
 				}),
-				h.div
-					.class("context-menu-separator")
-					.attrs({ role: "separator" })
-					.children(""),
+				separator(),
+				...renderBranchHistoryItems(
+					h,
+					{
+						branchRef: `refs/remotes/${remote}/${branch}`,
+						displayName,
+						commitHash,
+						isLossyName,
+					},
+					{ gate, history, enabledOrder, handlers },
+				),
+				separator(),
 				renderRemoteDeleteEntry(h, remoteEntry, 0, {
 					busy: gate.busy,
 					disabledTitle,

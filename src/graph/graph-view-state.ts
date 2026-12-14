@@ -82,6 +82,7 @@ export function applySnapshotLoaded(
 		openConflictViewOnReload: false,
 		reloadingFromCompletedRevision: null,
 		operationDialog: retainOperationDialog(model.operationDialog, workingCopy),
+		rebaseDialog: workingCopy.operation === "none" ? model.rebaseDialog : null,
 		workingCopyDialogOpen:
 			selectedRowId === WORKING_COPY_ROW_ID
 				? model.workingCopyDialogOpen
@@ -197,6 +198,8 @@ export function applyReloadedGraph(
 			model.operationDialog,
 			effectiveWorkingCopy,
 		),
+		rebaseDialog:
+			effectiveWorkingCopy.operation === "none" ? model.rebaseDialog : null,
 		workingCopyDialogOpen:
 			nextSelectedRowId === WORKING_COPY_ROW_ID
 				? model.workingCopyDialogOpen

@@ -8,10 +8,13 @@ import {
 	renderBranchContextMenu,
 } from "../branches";
 import { type OperationGate, renderCommandErrorNotice } from "../components";
-import { AbortOperationDialog, SkipOperationDialog } from "../history";
 import { DropStashDialog, renderStashContextMenu } from "../working-copy";
 import { BranchDialogState } from "./graph-branch-state";
-import { OperationDialogState } from "./graph-operation-state";
+import {
+	branchContextMenuHistory,
+	renderOperationDialog,
+	renderRebaseDialog,
+} from "./graph-operation-overlays";
 import { GraphViewMessage, type GraphViewModel } from "./graph-view-model";
 
 function renderBranchDialog(
@@ -149,80 +152,6 @@ function renderDropStashDialog(
 	});
 }
 
-function renderOperationDialog(
-	h: Html.H<GraphViewMessage>,
-	repositoryId: string,
-	model: GraphViewModel,
-) {
-	if (model.operationDialog === null) {
-		return View.text("");
-	}
-	const key = `operation-dialog-${model.operationDialogRevision}`;
-	return OperationDialogState.match(model.operationDialog, {
-		Abort: ({ operation, operationIdentity }) =>
-			AbortOperationDialog(h, {
-				key,
-				props: {
-					repositoryId,
-					operation,
-					operationIdentity,
-					pending: model.pendingOperationAction === "abort",
-				},
-				onEmit: {
-					Confirmed: ({ operation: confirmedOp, operationIdentity: id }) =>
-						GraphViewMessage.ConfirmedOperationDialog({
-							dialog: OperationDialogState.Abort({
-								operation: confirmedOp,
-								operationIdentity: id,
-							}),
-						}),
-					Closed: () => GraphViewMessage.ClosedOperationDialog(),
-				},
-			}),
-		Skip: ({ operation, operationIdentity }) =>
-			SkipOperationDialog(h, {
-				key,
-				props: {
-					repositoryId,
-					operation,
-					operationIdentity,
-					pending: model.pendingOperationAction === "skip",
-				},
-				onEmit: {
-					Confirmed: ({ operation: confirmedOp, operationIdentity: id }) =>
-						GraphViewMessage.ConfirmedOperationDialog({
-							dialog: OperationDialogState.Skip({
-								operation: confirmedOp,
-								operationIdentity: id,
-							}),
-						}),
-					Closed: () => GraphViewMessage.ClosedOperationDialog(),
-				},
-			}),
-		ContinueEmptyRebase: ({ operationIdentity }) =>
-			SkipOperationDialog(h, {
-				key,
-				props: {
-					repositoryId,
-					operation: "rebase",
-					operationIdentity,
-					confirmContinueEmpty: true,
-					pending: model.pendingOperationAction === "continue",
-				},
-				onEmit: {
-					Confirmed: ({ operationIdentity: id }) =>
-						GraphViewMessage.ConfirmedOperationDialog({
-							dialog: OperationDialogState.ContinueEmptyRebase({
-								operation: "rebase",
-								operationIdentity: id,
-							}),
-						}),
-					Closed: () => GraphViewMessage.ClosedOperationDialog(),
-				},
-			}),
-	});
-}
-
 export function renderGraphErrorBanners(
 	h: Html.H<GraphViewMessage>,
 	model: GraphViewModel,
@@ -265,44 +194,60 @@ export function renderGraphOverlays(
 ) {
 	return [
 		model.contextMenu !== null
-			? renderBranchContextMenu(h, model.contextMenu, gate, {
-					onClose: GraphViewMessage.ClosedContextMenu(),
-					onNavigate: (target) =>
-						GraphViewMessage.NavigatedContextMenu({ target }),
-					onCheckoutLocalBranch: (branchName, isLossyName) =>
-						GraphViewMessage.RequestedCheckoutLocalBranch({
-							branchName,
-							isLossyName,
-						}),
-					onCheckoutRemoteBranch: (
-						remote,
-						branch,
-						isLossyName,
-						hasLocalBranch,
-					) =>
-						GraphViewMessage.RequestedCheckoutRemoteBranch({
+			? renderBranchContextMenu(
+					h,
+					model.contextMenu,
+					gate,
+					{
+						onClose: GraphViewMessage.ClosedContextMenu(),
+						onNavigate: (target) =>
+							GraphViewMessage.NavigatedContextMenu({ target }),
+						onCheckoutLocalBranch: (branchName, isLossyName) =>
+							GraphViewMessage.RequestedCheckoutLocalBranch({
+								branchName,
+								isLossyName,
+							}),
+						onCheckoutRemoteBranch: (
 							remote,
 							branch,
 							isLossyName,
 							hasLocalBranch,
-						}),
-					onCreateBranch: (commitHash, commitSubject) =>
-						GraphViewMessage.RequestedCreateBranch({
-							commitHash,
-							commitSubject,
-						}),
-					onDeleteLocalBranch: (branchName, isLossyName) =>
-						GraphViewMessage.RequestedDeleteBranch({
-							branchName,
-							isLossyName,
-						}),
-					onDeleteRemoteBranch: (remote, branch, isLossyName) =>
-						GraphViewMessage.RequestedDeleteRemoteBranch({
-							remote,
-							branch,
-							isLossyName,
-						}),
-				})
+						) =>
+							GraphViewMessage.RequestedCheckoutRemoteBranch({
+								remote,
+								branch,
+								isLossyName,
+								hasLocalBranch,
+							}),
+						onCreateBranch: (commitHash, commitSubject) =>
+							GraphViewMessage.RequestedCreateBranch({
+								commitHash,
+								commitSubject,
+							}),
+						onDeleteLocalBranch: (branchName, isLossyName) =>
+							GraphViewMessage.RequestedDeleteBranch({
+								branchName,
+								isLossyName,
+							}),
+						onDeleteRemoteBranch: (remote, branch, isLossyName) =>
+							GraphViewMessage.RequestedDeleteRemoteBranch({
+								remote,
+								branch,
+								isLossyName,
+							}),
+						onMerge: (branchRef, displayName, commitHash) =>
+							GraphViewMessage.RequestedMerge({
+								branchRef,
+								displayName,
+								commitHash,
+							}),
+						onRebase: (branchRef, displayName) =>
+							GraphViewMessage.RequestedRebase({ branchRef, displayName }),
+						onCherryPick: (commitHash) =>
+							GraphViewMessage.RequestedCherryPick({ commitHash }),
+					},
+					branchContextMenuHistory(model, model.contextMenu.target),
+				)
 			: View.text(""),
 		model.stashContextMenu !== null
 			? renderStashContextMenu(h, model.stashContextMenu, gate, {
@@ -338,5 +283,6 @@ export function renderGraphOverlays(
 		),
 		renderDropStashDialog(h, repositoryId, model),
 		renderOperationDialog(h, repositoryId, model),
+		renderRebaseDialog(h, repositoryId, model),
 	];
 }

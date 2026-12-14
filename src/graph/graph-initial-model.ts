@@ -50,6 +50,8 @@ export function createInitialGraphModel(
 		operationDialogRevision: 0,
 		operationError: null,
 		operationNotice: null,
+		rebaseDialog: null,
+		rebaseDialogRevision: 0,
 		openConflictViewOnReload: false,
 		autoOpenConflictArmed: false,
 		reloadingFromCompletedRevision: null,

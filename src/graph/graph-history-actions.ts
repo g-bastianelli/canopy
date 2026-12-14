@@ -1,0 +1,159 @@
+import { Command } from "effect/ui";
+import { type OperationStateValue, readOperationGate } from "../components";
+import {
+	CherryPickCommit,
+	InspectRebase,
+	MergeBranch,
+	RebaseCurrentBranch,
+	rebaseNeedsConfirmation,
+} from "../history";
+import type {
+	CommandError,
+	OperationActionResult,
+	RebasePlan,
+} from "../ipc/bindings";
+import { GraphViewMessage, type GraphViewModel } from "./graph-view-model";
+
+const CLEARED_FEEDBACK = {
+	contextMenu: null,
+	operationError: null,
+	operationNotice: null,
+} as const;
+
+function matchOperationResult(actionLabel: string) {
+	return Command.match({
+		onSuccess: (result: OperationActionResult) =>
+			GraphViewMessage.SucceededOperationAction({ result }),
+		onFailure: (error: CommandError) =>
+			GraphViewMessage.FailedOperationAction({ actionLabel, error }),
+	});
+}
+
+function rebaseCommand(
+	repositoryId: string,
+	args: {
+		readonly ontoRef: string;
+		readonly onto: string;
+		readonly expectedHeadOid: string;
+		readonly expectedOntoOid: string;
+		readonly expectedUpstreamCommitCount: number;
+	},
+) {
+	return RebaseCurrentBranch.make({
+		repositoryId,
+		ontoRef: args.ontoRef,
+		expectedHeadOid: args.expectedHeadOid,
+		expectedOntoOid: args.expectedOntoOid,
+		expectedUpstreamCommitCount: args.expectedUpstreamCommitCount,
+	}).pipe(matchOperationResult(`Rebase onto ${args.onto}`));
+}
+
+export function planMerge(
+	repositoryId: string,
+	operations: OperationStateValue,
+	args: {
+		readonly branchRef: string;
+		readonly displayName: string;
+		readonly commitHash: string;
+	},
+) {
+	if (readOperationGate(operations, repositoryId).busy) {
+		return { patch: { contextMenu: null }, cmd: null };
+	}
+	return {
+		patch: CLEARED_FEEDBACK,
+		cmd: MergeBranch.make({
+			repositoryId,
+			branchRef: args.branchRef,
+			expectedOid: args.commitHash,
+		}).pipe(matchOperationResult(`Merge ${args.displayName}`)),
+	};
+}
+
+export function planInspectRebase(
+	repositoryId: string,
+	operations: OperationStateValue,
+	args: { readonly branchRef: string; readonly displayName: string },
+) {
+	if (readOperationGate(operations, repositoryId).busy) {
+		return { patch: { contextMenu: null }, cmd: null };
+	}
+	return {
+		patch: CLEARED_FEEDBACK,
+		cmd: InspectRebase.make({ repositoryId, ontoRef: args.branchRef }).pipe(
+			Command.match({
+				onSuccess: (plan: RebasePlan) =>
+					GraphViewMessage.SucceededInspectRebase({ plan }),
+				onFailure: (error: CommandError) =>
+					GraphViewMessage.FailedInspectRebase({
+						actionLabel: `Rebase onto ${args.displayName}`,
+						error,
+					}),
+			}),
+		),
+	};
+}
+
+/** Starts a rebase that needs no warning at once; otherwise asks first (AC-091, AC-061). */
+export function planInspectedRebase(
+	model: GraphViewModel,
+	repositoryId: string,
+	operations: OperationStateValue,
+	plan: RebasePlan,
+) {
+	if (readOperationGate(operations, repositoryId).busy) {
+		return { patch: {}, cmd: null };
+	}
+	if (rebaseNeedsConfirmation(plan)) {
+		return {
+			patch: {
+				rebaseDialog: plan,
+				rebaseDialogRevision: model.rebaseDialogRevision + 1,
+			},
+			cmd: null,
+		};
+	}
+	return {
+		patch: {},
+		cmd: rebaseCommand(repositoryId, {
+			ontoRef: plan.ontoRef,
+			onto: plan.onto,
+			expectedHeadOid: plan.headOid,
+			expectedOntoOid: plan.ontoOid,
+			expectedUpstreamCommitCount: plan.upstreamCommitCount,
+		}),
+	};
+}
+
+export function planConfirmedRebase(
+	repositoryId: string,
+	operations: OperationStateValue,
+	args: {
+		readonly ontoRef: string;
+		readonly onto: string;
+		readonly expectedHeadOid: string;
+		readonly expectedOntoOid: string;
+		readonly expectedUpstreamCommitCount: number;
+	},
+) {
+	if (readOperationGate(operations, repositoryId).busy) {
+		return null;
+	}
+	return rebaseCommand(repositoryId, args);
+}
+
+export function planCherryPick(
+	repositoryId: string,
+	operations: OperationStateValue,
+	commitHash: string,
+) {
+	if (readOperationGate(operations, repositoryId).busy) {
+		return { patch: { contextMenu: null }, cmd: null };
+	}
+	return {
+		patch: CLEARED_FEEDBACK,
+		cmd: CherryPickCommit.make({ repositoryId, commit: commitHash }).pipe(
+			matchOperationResult(`Cherry-pick ${commitHash.slice(0, 7)}`),
+		),
+	};
+}

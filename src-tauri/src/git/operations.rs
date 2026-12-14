@@ -329,6 +329,24 @@ fn classify_step_outcome(
     ))
 }
 
+/// Classifies the result of starting a merge, rebase, or cherry-pick with the
+/// rules Continue uses, so a stop on conflicts reaches the banner (AC-062).
+pub(crate) fn classify_started_operation(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    operation: RepositoryOperation,
+    output: ProcessOutput,
+) -> Result<OperationActionResult, CommandError> {
+    classify_step_outcome(
+        runner,
+        repo_path,
+        operation,
+        None,
+        &PreContinueStashState::default(),
+        output,
+    )
+}
+
 /// Continues an active merge, rebase, or cherry-pick once all conflicts are
 /// resolved, preserving git's prepared commit message and suppressing editors
 /// (AC-078, AC-079, AC-093, D8).

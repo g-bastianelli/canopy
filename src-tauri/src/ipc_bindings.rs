@@ -19,6 +19,7 @@ use crate::git::error::{CommandError, DivergentPullInfo, FailureClass, PushRejec
 use crate::git::fetch::FetchResult;
 use crate::git::graph::GraphSnapshot;
 use crate::git::history::{DEFAULT_HISTORY_PAGE_SIZE, GraphCommit, HistoryPage};
+use crate::git::history_changes::RebasePlan;
 use crate::git::operations::{OperationActionOutcome, OperationActionResult};
 use crate::git::patch::DiffLineRef;
 use crate::git::pull::{
@@ -164,6 +165,7 @@ pub fn render_typescript_bindings() -> String {
         WorkingCopyStatus::decl(&cfg),
         OperationActionOutcome::decl(&cfg),
         OperationActionResult::decl(&cfg),
+        RebasePlan::decl(&cfg),
         DiscardEntryKind::decl(&cfg),
         DiscardTarget::decl(&cfg),
         DiscardUnstagedResult::decl(&cfg),
@@ -263,6 +265,7 @@ mod tests {
         "export type WorkingCopyStatus =",
         "export type OperationActionOutcome =",
         "export type OperationActionResult =",
+        "export type RebasePlan =",
         "export type DiscardEntryKind =",
         "export type DiscardTarget =",
         "export type DiscardUnstagedResult =",

@@ -82,3 +82,42 @@ export function menuIconTrash<Msg>(h: Html.H<Msg>) {
 			}),
 		);
 }
+
+function menuIconStroke<Msg>(h: Html.H<Msg>, d: string) {
+	return h.svg
+		.class("context-menu-icon")
+		.attrs({
+			viewBox: "0 0 16 16",
+			width: "13",
+			height: "13",
+			fill: "none",
+			"aria-hidden": "true",
+		})
+		.children(
+			h.path.attrs({
+				d,
+				stroke: "currentColor",
+				"stroke-width": "1.3",
+				"stroke-linecap": "round",
+				"stroke-linejoin": "round",
+			}),
+		);
+}
+
+export function menuIconMerge<Msg>(h: Html.H<Msg>) {
+	return menuIconStroke(h, "M4.5 2.5v11M11.5 2.5v2a4 4 0 0 1-4 4h-3");
+}
+
+export function menuIconRebase<Msg>(h: Html.H<Msg>) {
+	return menuIconStroke(
+		h,
+		"M4.5 13.5v-11M4.5 6h4a3 3 0 0 1 3 3v4.5M9.5 11.5l2 2 2-2",
+	);
+}
+
+export function menuIconCherryPick<Msg>(h: Html.H<Msg>) {
+	return menuIconStroke(
+		h,
+		"M5 13.5a2 2 0 1 0 0-.01M11 13.5a2 2 0 1 0 0-.01M5 11.5c0-4 2-7 6-9M11 11.5c0-3-1-6-3-8",
+	);
+}

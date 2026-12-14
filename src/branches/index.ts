@@ -1,6 +1,7 @@
 export { renderBranchContextMenu } from "./branch-context-menu";
 export {
 	BranchContextMenuFocusTarget,
+	type BranchContextMenuHistoryContext,
 	BranchContextMenuState,
 	BranchContextMenuTarget,
 	focusBranchContextMenuCommand,

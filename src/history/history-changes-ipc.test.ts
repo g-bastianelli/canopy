@@ -1,0 +1,133 @@
+import { describe, expect, it } from "@effect/vitest";
+import { Effect } from "effect";
+import type {
+	CommandError,
+	OperationActionResult,
+	RebasePlan,
+} from "../ipc/bindings";
+import { makeHistoryChangesService } from "./history-changes-ipc";
+import { rebaseNeedsConfirmation } from "./history-changes-ipc-schemas";
+
+const plan: RebasePlan = {
+	branch: "topic",
+	onto: "main",
+	ontoRef: "refs/heads/main",
+	headOid: "a".repeat(40),
+	ontoOid: "b".repeat(40),
+	replayedCommitCount: 3,
+	mergeCommitCount: 0,
+	upstream: "origin/topic",
+	upstreamCommitCount: 0,
+};
+
+const completed: OperationActionResult = {
+	operation: "merge",
+	command: "git merge --no-edit --end-of-options topic",
+	outcome: { kind: "completed" },
+	notice: null,
+};
+
+describe("HistoryChangesIpc", () => {
+	it.effect(
+		"invokes merge, inspect, rebase and cherry-pick commands and decodes their payloads",
+		() =>
+			Effect.gen(function* () {
+				const calls: Array<{ command: string; args: unknown }> = [];
+				const service = makeHistoryChangesService({
+					invoke: async (command, args) => {
+						calls.push({ command, args });
+						return command === "inspect_rebase" ? plan : completed;
+					},
+				});
+
+				const merged = yield* service.mergeBranch(
+					"repo-1",
+					"refs/heads/topic",
+					"c".repeat(40),
+				);
+				const inspected = yield* service.inspectRebase(
+					"repo-1",
+					"refs/heads/main",
+				);
+				yield* service.rebaseCurrentBranch(
+					"repo-1",
+					"refs/heads/main",
+					plan.headOid,
+					plan.ontoOid,
+					plan.upstreamCommitCount,
+				);
+				yield* service.cherryPickCommit("repo-1", "d".repeat(40));
+
+				expect(merged).toEqual(completed);
+				expect(inspected).toEqual(plan);
+				expect(calls).toEqual([
+					{
+						command: "merge_branch",
+						args: {
+							repositoryId: "repo-1",
+							branchRef: "refs/heads/topic",
+							expectedOid: "c".repeat(40),
+						},
+					},
+					{
+						command: "inspect_rebase",
+						args: { repositoryId: "repo-1", ontoRef: "refs/heads/main" },
+					},
+					{
+						command: "rebase_current_branch",
+						args: {
+							repositoryId: "repo-1",
+							ontoRef: "refs/heads/main",
+							expectedHeadOid: plan.headOid,
+							expectedOntoOid: plan.ontoOid,
+							expectedUpstreamCommitCount: 0,
+						},
+					},
+					{
+						command: "cherry_pick_commit",
+						args: { repositoryId: "repo-1", commit: "d".repeat(40) },
+					},
+				]);
+			}),
+	);
+
+	it.effect(
+		"surfaces the refusal of a merge commit and rejects malformed plans (AC-077)",
+		() =>
+			Effect.gen(function* () {
+				const refusal: CommandError = {
+					message:
+						"Cannot cherry-pick abc1234 because it is a merge commit: picking a merge needs a choice of mainline parent, which Canopy does not offer.",
+					output: "",
+					command: null,
+					exitCode: null,
+					failureClass: { kind: "Other" },
+				};
+				const refusing = makeHistoryChangesService({
+					invoke: () => Promise.reject(refusal),
+				});
+				const error = yield* Effect.flip(
+					refusing.cherryPickCommit("repo-1", "e".repeat(40)),
+				);
+				expect(error).toEqual(refusal);
+
+				const malformed = makeHistoryChangesService({
+					invoke: async () => ({ ...plan, mergeCommitCount: -1 }),
+				});
+				const badPlan = yield* Effect.flip(
+					malformed.inspectRebase("repo-1", "refs/heads/main"),
+				);
+				expect(badPlan.message).toContain("Unexpected IPC response");
+			}),
+	);
+
+	it("asks for confirmation only when merge commits are dropped or pushed commits rewritten (AC-091, AC-061)", () => {
+		expect(rebaseNeedsConfirmation(plan)).toBe(false);
+		expect(rebaseNeedsConfirmation({ ...plan, mergeCommitCount: 1 })).toBe(
+			true,
+		);
+		expect(rebaseNeedsConfirmation({ ...plan, upstreamCommitCount: 2 })).toBe(
+			true,
+		);
+	});
+});
