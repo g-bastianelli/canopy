@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { type Mount, View } from "effect/ui";
+import { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
 import { renderDiffStatCounts, renderSplitFilePath } from "../components";
 import type { FileChangeStatus, FileDiff } from "../ipc/bindings";
@@ -186,10 +186,11 @@ export function renderDiffView<Msg>(
 	options: {
 		readonly diff: FileDiff;
 		readonly rows: ReadonlyArray<DiffRow>;
-		readonly scrollTop: number;
+		readonly gutterWidth: string;
+		readonly scrollTop: number | undefined;
 		readonly viewportHeight: number;
-		readonly onScroll: (top: number) => Msg;
-		readonly viewportMount: Mount.Issued<Msg, never, HTMLElement, number>;
+		readonly collapsed: boolean;
+		readonly onToggle: Msg;
 		readonly selection?: DiffLineSelectionConfig<Msg>;
 		readonly headerActions?: View.Content<Msg>;
 		readonly noticeBanner?: View.Content<Msg>;
@@ -202,19 +203,47 @@ export function renderDiffView<Msg>(
 		diff.oldMode !== null &&
 		diff.newMode !== null &&
 		diff.oldMode !== diff.newMode;
-	const range = computeDiffVisibleRange(rows.length, scrollTop, viewportHeight);
-	const gutterWidth = computeDiffGutterWidth(rows);
-
+	const range = computeDiffVisibleRange(
+		rows.length,
+		scrollTop ?? 0,
+		viewportHeight,
+	);
 	return h.section
 		.class("diff-viewer")
 		.attrs({ "aria-label": `Diff for ${diff.path}` })
 		.children(
 			h.div.class("diff-viewer-header").children(
-				renderFileStatusBadge(h, diff.status),
-				h.span
-					.class("diff-viewer-path")
-					.attrs({ title })
-					.children(...renderSplitFilePath(h, diff.path, diff.oldPath)),
+				h.button
+					.attr("type", "button")
+					.class("diff-file-toggle")
+					.attrs({
+						"aria-expanded": options.collapsed ? "false" : "true",
+						"aria-label": `${options.collapsed ? "Expand" : "Collapse"} ${diff.path}`,
+						title,
+					})
+					.on("click", options.onToggle)
+					.children(
+						h.svg
+							.attrs({
+								viewBox: "0 0 16 16",
+								width: "14",
+								height: "14",
+								"aria-hidden": "true",
+							})
+							.children(
+								h.path.attrs({
+									d: "M6 3.5 10.5 8 6 12.5",
+									stroke: "currentColor",
+									"stroke-width": "1.6",
+									fill: "none",
+								}),
+							),
+						renderFileStatusBadge(h, diff.status),
+						h.span
+							.class("diff-viewer-path")
+							.attrs({ title })
+							.children(...renderSplitFilePath(h, diff.path, diff.oldPath)),
+					),
 				showModes
 					? h.span
 							.class("diff-mode-badge")
@@ -229,54 +258,57 @@ export function renderDiffView<Msg>(
 							),
 				options.headerActions ?? View.text(""),
 			),
-			options.noticeBanner ?? View.text(""),
-			diff.isTruncated
-				? h.div
-						.class("diff-truncated-notice")
-						.attrs({ role: "status" })
-						.children("Large diff truncated to keep the interface responsive.")
-				: View.text(""),
-			diff.isBinary
-				? h.div
-						.class("diff-empty-notice")
-						.attrs({ role: "status" })
-						.children(
-							options.emptyNoticeOverride ??
-								"Binary file \u2014 diff not shown.",
-						)
-				: rows.length === 0
-					? h.div
-							.class("diff-empty-notice")
-							.attrs({ role: "status" })
-							.children(
-								options.emptyNoticeOverride ?? formatEmptyTextNotice(diff),
-							)
-					: h.div
-							.class("diff-viewport")
-							.attrs({
-								tabindex: "0",
-								role: "region",
-								"aria-label": "Unified diff",
-							})
-							.on("scroll", ({ top }) => options.onScroll(top))
-							.onMount(options.viewportMount)
-							.children(
-								h.div
-									.class("diff-canvas")
-									.style({ height: `${range.totalHeight}px` })
+			options.collapsed
+				? View.text("")
+				: h.div.class("diff-file-body").children(
+						options.noticeBanner ?? View.text(""),
+						diff.isTruncated
+							? h.div
+									.class("diff-truncated-notice")
+									.attrs({ role: "status" })
 									.children(
-										rows
-											.slice(range.startIndex, range.endIndex)
-											.map((row, index) =>
-												renderDiffRow(
-													h,
-													row,
-													range.startIndex + index,
-													gutterWidth,
-													options.selection,
+										"Large diff truncated to keep the interface responsive.",
+									)
+							: View.text(""),
+						diff.isBinary
+							? h.div
+									.class("diff-empty-notice")
+									.attrs({ role: "status" })
+									.children(
+										options.emptyNoticeOverride ??
+											"Binary file \u2014 diff not shown.",
+									)
+							: rows.length === 0
+								? h.div
+										.class("diff-empty-notice")
+										.attrs({ role: "status" })
+										.children(
+											options.emptyNoticeOverride ??
+												formatEmptyTextNotice(diff),
+										)
+								: h.div
+										.class("diff-horizontal")
+										.attr("tabindex", "0")
+										.children(
+											h.div
+												.class("diff-canvas")
+												.style({ height: `${range.totalHeight}px` })
+												.children(
+													scrollTop === undefined
+														? []
+														: rows
+																.slice(range.startIndex, range.endIndex)
+																.map((row, index) =>
+																	renderDiffRow(
+																		h,
+																		row,
+																		range.startIndex + index,
+																		options.gutterWidth,
+																		options.selection,
+																	),
+																),
 												),
-											),
-									),
-							),
+										),
+					),
 		);
 }

@@ -1,6 +1,6 @@
 {
 	"schemaVersion": 2,
-	"generatedAt": "2026-12-09T17:44:00Z",
+	"generatedAt": "2026-12-15T08:26:51Z",
 	"title": "Design System: Canopy",
 	"extensions": {
 		"colorMeta": {
@@ -182,12 +182,12 @@
 			{
 				"name": "duration-fast",
 				"value": "120ms",
-				"purpose": "Hover, active, and button state transitions."
+				"purpose": "Hover, active, and button state transitions and diff expansion."
 			},
 			{
 				"name": "duration-standard",
 				"value": "180ms",
-				"purpose": "Banner reveal, tab switch, and panel transitions."
+				"purpose": "Banner reveal, tab switch, and review pane transitions."
 			},
 			{
 				"name": "ease-standard",
@@ -278,6 +278,7 @@
 		"keyCharacteristics": [
 			"Deep pine neutral planes (#0f1b18 canvas, #13221d chrome, #162620 panel, #1f342d raised controls) separated by crisp 1 px borders rather than soft drop shadows.",
 			"Mint accent (#79e6ac) reserved strictly for primary actions, keyboard focus rings, working-copy indicators, and active selections.",
+			"Continuous diff review below the interactive graph, with sticky file headers and a sidebar that keeps the active file visible. The graph starts at 40% height and resizes from 20% to 70%.",
 			"High-contrast 10-lane graph palette paired with dark pine ink (#081e1e) inside commit nodes and HEAD pills.",
 			"Zero runtime network dependencies: macOS system sans and monospace fonts only, keeping the Tauri CSP intact."
 		],

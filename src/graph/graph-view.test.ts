@@ -1467,6 +1467,8 @@ describe("GraphView HtmlScene", () => {
 		() =>
 			Effect.gen(function* () {
 				const commits = makeChainCommits(4, 0);
+				const [first, parent] = commits;
+				if (!first || !parent) throw new Error("Missing commits");
 				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
 					repositoryId: "repo-detail",
 					repositoryName: "canopy",
@@ -1493,30 +1495,58 @@ describe("GraphView HtmlScene", () => {
 					.mounted(ObserveViewportHeight, 300)
 					.click(Locator.text("Commit message 0"))
 					.expectNone()
-					.expect(Locator.attr("data-commit-hash", commits[0]!.hash))
+					.expect(Locator.attr("data-commit-hash", first.hash))
 					.toHaveAttribute("aria-selected", "true");
 
 				expect(JSON.stringify(scene.view)).toContain(
-					`"key":"repo-detail:${commits[0]!.hash}"`,
+					`"key":"repo-detail:${first.hash}"`,
 				);
 
 				scene
 					.childEmit(
 						CommitDetailPanel,
-						`repo-detail:${commits[0]!.hash}`,
-						CommitDetailEvents.SelectedParent({ hash: commits[1]!.hash }),
+						`repo-detail:${first.hash}`,
+						CommitDetailEvents.RequestedReview(),
+					)
+					.childEmit(
+						CommitDetailPanel,
+						`repo-detail:${first.hash}`,
+						CommitDetailEvents.SelectedParent({ hash: parent.hash }),
 					)
 					.expectExact(HtmlCommand.Focus)
 					.resolve(HtmlCommand.Focus, { found: true })
-					.expect(Locator.attr("data-commit-hash", commits[1]!.hash))
+					.expect(Locator.attr("data-commit-hash", parent.hash))
+					.toHaveAttribute("aria-selected", "true");
+				expect(JSON.stringify(scene.view)).toContain('"reviewOpen":true');
+				scene
+					.fireDocument("keydown", { key: "Escape" })
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(Locator.attr("data-commit-hash", parent.hash))
+					.toHaveAttribute("aria-selected", "true");
+				expect(JSON.stringify(scene.view)).toContain('"reviewOpen":false');
+				scene
+					.childEmit(
+						CommitDetailPanel,
+						`repo-detail:${parent.hash}`,
+						CommitDetailEvents.RequestedReview(),
+					)
+					.childEmit(
+						CommitDetailPanel,
+						`repo-detail:${parent.hash}`,
+						CommitDetailEvents.RequestedCloseReview(),
+					)
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(Locator.attr("data-commit-hash", parent.hash))
 					.toHaveAttribute("aria-selected", "true")
 					.childEmit(
 						CommitDetailPanel,
-						`repo-detail:${commits[1]!.hash}`,
+						`repo-detail:${parent.hash}`,
 						CommitDetailEvents.RequestedClose(),
 					)
 					.expectNone()
-					.expect(Locator.attr("data-commit-hash", commits[1]!.hash))
+					.expect(Locator.attr("data-commit-hash", parent.hash))
 					.toHaveAttribute("aria-selected", "false");
 			}),
 	);

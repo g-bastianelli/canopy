@@ -154,6 +154,7 @@ export function selectWorkingCopyEntryPatch(
 		(selected.conflicted || selected.changeType === "conflicted");
 	return {
 		selectedWorkingCopyEntryKey: entryKey,
+		reviewOpen: !isConflicted,
 		conflictViewOpen: isConflicted ? true : model.conflictViewOpen,
 	};
 }
@@ -170,6 +171,7 @@ export function openConflictViewPatch(model: GraphViewModel) {
 	}
 	return {
 		selectedRowId: WORKING_COPY_ROW_ID,
+		reviewOpen: false,
 		selectedCommitHash: null,
 		selectedWorkingCopyEntryKey: activeKey,
 		conflictViewOpen: true,

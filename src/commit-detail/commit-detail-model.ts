@@ -13,14 +13,16 @@ import {
 	FileDiffSchema,
 } from "./commit-detail-ipc-schemas";
 import {
-	DEFAULT_DIFF_VIEWPORT_HEIGHT,
-	DiffRowSchema,
-	flattenDiffRows,
-} from "./diff-view";
+	finishReviewRequest,
+	initialReview,
+	prepareReviewFile,
+	Review,
+	ReviewWindow,
+	reviewFiles,
+} from "./diff-review";
 
 const DetailPhase = Schema.Literals(["loading", "ready", "error"]);
 const CopyState = Schema.Literals(["idle", "copied", "error"]);
-const DiffPhase = Schema.Literals(["idle", "loading", "ready", "error"]);
 
 export const CommitDetailModel = Schema.Struct({
 	phase: DetailPhase,
@@ -30,14 +32,8 @@ export const CommitDetailModel = Schema.Struct({
 	copyState: CopyState,
 	copyError: Schema.NullOr(CommandErrorSchema),
 	copyGeneration: Schema.Finite,
-	selectedFile: Schema.NullOr(ChangedFileSchema),
-	diffPhase: DiffPhase,
-	diff: Schema.NullOr(FileDiffSchema),
-	diffRows: Schema.Array(DiffRowSchema),
-	diffError: Schema.NullOr(CommandErrorSchema),
-	diffGeneration: Schema.Finite,
-	diffScrollTop: Schema.Finite,
-	diffViewportHeight: Schema.Finite,
+	review: Review,
+	files: reviewFiles(FileDiffSchema),
 });
 export type CommitDetailModel = typeof CommitDetailModel.Type;
 
@@ -57,7 +53,10 @@ export const CommitDetailMessage = UiSchema.TaggedEnum({
 	ClickedParentHash: { hash: Schema.String },
 	ClickedClose: {},
 	ClickedFile: { file: ChangedFileSchema },
-	RequestedRetryFileDiff: {},
+	RequestedRetryFileDiff: { file: ChangedFileSchema },
+	ClickedCloseReview: {},
+	ReviewClosed: {},
+	ToggledFile: { key: Schema.String },
 	SucceededLoadFileDiff: {
 		diff: FileDiffSchema,
 		generation: Schema.Finite,
@@ -66,14 +65,15 @@ export const CommitDetailMessage = UiSchema.TaggedEnum({
 		error: CommandErrorSchema,
 		generation: Schema.Finite,
 	},
-	ScrolledDiff: { top: Schema.Finite },
-	ResizedDiffViewport: { height: Schema.Finite },
+	MeasuredReview: { window: ReviewWindow },
 });
 export type CommitDetailMessage = typeof CommitDetailMessage.Type;
 
 export const CommitDetailEvents = UiSchema.TaggedEnum({
 	SelectedParent: { hash: Schema.String },
 	RequestedClose: {},
+	RequestedReview: {},
+	RequestedCloseReview: {},
 });
 export type CommitDetailEvents = typeof CommitDetailEvents.Type;
 
@@ -86,14 +86,8 @@ export function createInitialCommitDetailModel(): CommitDetailModel {
 		copyState: "idle",
 		copyError: null,
 		copyGeneration: 0,
-		selectedFile: null,
-		diffPhase: "idle",
-		diff: null,
-		diffRows: [],
-		diffError: null,
-		diffGeneration: 0,
-		diffScrollTop: 0,
-		diffViewportHeight: DEFAULT_DIFF_VIEWPORT_HEIGHT,
+		review: initialReview(),
+		files: {},
 	};
 }
 
@@ -239,6 +233,7 @@ export function applyDetailLoaded(
 	return {
 		...model,
 		phase: "ready",
+		review: { ...model.review, revision: model.review.revision + 1 },
 		detail,
 		detailError: null,
 	};
@@ -259,57 +254,23 @@ export function applyDetailFailure(
 	};
 }
 
-export function beginFileDiffLoad(
+export function completeCommitDiff(
 	model: CommitDetailModel,
-	file: ChangedFile,
-): { readonly model: CommitDetailModel; readonly generation: number } {
-	const generation = model.diffGeneration + 1;
+	generation: number,
+	result: { diff: FileDiff } | { error: CommandError },
+): CommitDetailModel {
+	const { review, key } = finishReviewRequest(model.review, generation);
+	if (key === null)
+		return review === model.review ? model : { ...model, review };
 	return {
-		model: {
-			...model,
-			selectedFile: file,
-			diffPhase: "loading",
-			diff: null,
-			diffRows: [],
-			diffError: null,
-			diffGeneration: generation,
-			diffScrollTop: 0,
+		...model,
+		review,
+		files: {
+			...model.files,
+			[key]:
+				"error" in result
+					? { ...result, version: 0 }
+					: prepareReviewFile(result.diff, 0),
 		},
-		generation,
-	};
-}
-
-export function applyFileDiffLoaded(
-	model: CommitDetailModel,
-	diff: FileDiff,
-	generation: number,
-): CommitDetailModel {
-	if (generation !== model.diffGeneration) {
-		return model;
-	}
-	return {
-		...model,
-		diffPhase: "ready",
-		diff,
-		diffRows: flattenDiffRows(diff),
-		diffError: null,
-		diffScrollTop: 0,
-	};
-}
-
-export function applyFileDiffFailure(
-	model: CommitDetailModel,
-	error: CommandError,
-	generation: number,
-): CommitDetailModel {
-	if (generation !== model.diffGeneration) {
-		return model;
-	}
-	return {
-		...model,
-		diffPhase: "error",
-		diff: null,
-		diffRows: [],
-		diffError: error,
 	};
 }

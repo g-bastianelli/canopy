@@ -168,7 +168,7 @@ function buildActionCommand(
 	}
 }
 
-function focusSelectedRowCmd() {
+export function focusSelectedRowCmd() {
 	return HtmlCommand.Focus.make({
 		ref: selectedRowRef,
 		options: { preventScroll: true },

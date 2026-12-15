@@ -297,7 +297,9 @@ Every interactive component specifies all states: default, hover, `:focus-visibl
 
 ### Side Panel
 
-- **Commit Detail & Working Copy:** Fixed `390px` right plane on `#162620` divided by `--color-border-subtle` sections. Displays full commit message, copyable monospace SHA chip, parent links, staged/unstaged/changed file list with `16×16px` `A`/`M`/`D`/`R` badges, and inline unified diff (`--color-diff-add-bg`, `--color-diff-del-bg`, `--color-diff-selected-bg` for line staging, `--color-diff-hunk-bg` for hunk headers).
+- **Commit Detail & Working Copy:** Fixed `390px` right plane on `#162620` divided by `--color-border-subtle` sections. Displays full commit message, copyable monospace SHA chip, parent links, and a file list with `16×16px` `A`/`M`/`D`/`R` badges. Selecting a file opens the review at its diff. The active row follows the file at the top of the review.
+- **Diff review** opens below the interactive graph. The graph starts at 40% of the available height. Drag the divider or use the up and down arrow keys to resize it between 20% and 70%. Canopy remembers the split. The sidebar stays on the right while reviewing.
+- **Unified diffs** share a single vertical scroll area. Each file has a sticky, collapsible header with its path, change counts and applicable staging actions. Use `--color-diff-add-bg` and `--color-diff-del-bg` for changes, `--color-diff-selected-bg` for line staging and `--color-diff-hunk-bg` for hunk headers.
 - **Three-Pane Conflict View:** Uses the same monospace diff surface tokens with explicit branch/commit side headers (never "ours"/"theirs"): Current (`--color-conflict-current-bg`), Editable Result, and Incoming (`--color-conflict-incoming-bg`).
 
 ### Banners

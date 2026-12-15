@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { Component } from "effect/ui";
 import { Html } from "effect/ui/html";
+import { toggleReviewFile } from "../commit-detail";
 import {
 	OperationStateKey,
 	readCompletedOperationRevision,
@@ -15,6 +16,7 @@ import {
 	UnstageWorkingCopyLines,
 	workingCopyCommandLayers,
 } from "./working-copy-commands";
+import { isConflictedEntry } from "./working-copy-node";
 import { WorkingCopyStatusSchema } from "./working-copy-ipc-schemas";
 import {
 	canStashWorkingCopy,
@@ -27,18 +29,21 @@ import {
 	WorkingCopyPanelEvents,
 	WorkingCopyPanelMessage,
 	WorkingCopyPanelModel,
-	applyFailedWorkingCopyDiff,
+	completeWorkingCopyDiff,
+	failLineMutation,
+	findWorkingCopyEntry,
+	clearedLinesPatch,
 	applyLineToggle,
-	applyLoadedWorkingCopyDiff,
 } from "./working-copy-panel-model";
 import {
 	ObserveWorkingCopySync,
-	buildWorkingCopyMounts,
+	buildWorkingCopySyncMount,
 	planEntryClickTransition,
 	planFileMutationCommand,
 	planInitialPanelTransition,
 	planLineMutationCommand,
-	planRetryDiffTransition,
+	planEntryDiff,
+	planMeasuredReview,
 	planShowMoreTransition,
 	planWorkingCopySyncTransition,
 } from "./working-copy-panel-transitions";
@@ -54,18 +59,13 @@ export {
 	UnstageWorkingCopyLines,
 };
 
-const clearedLinesPatch = {
-	mutationError: null,
-	selectedLineKeys: [],
-	selectionAnchorKey: null,
-} as const;
-
 export const WorkingCopyPanelNoDeps = Html.component({
 	name: "WorkingCopyPanel",
 	props: Schema.Struct({
 		repositoryId: Schema.String,
 		headCommitHash: Schema.NullOr(Schema.String),
 		status: WorkingCopyStatusSchema,
+		reviewOpen: Schema.optionalKey(Schema.Boolean),
 		selectedEntryKey: Schema.NullOr(Schema.String),
 		statusRevision: Schema.optionalKey(Schema.Finite),
 	}),
@@ -82,7 +82,7 @@ export const WorkingCopyPanelNoDeps = Html.component({
 	init: ($) => {
 		const initial = planInitialPanelTransition(
 			$.props.repositoryId,
-			$.props.selectedEntryKey,
+			$.props.reviewOpen === false ? null : $.props.selectedEntryKey,
 			$.props.status.entries,
 			$.props.statusRevision ?? 0,
 		);
@@ -92,22 +92,27 @@ export const WorkingCopyPanelNoDeps = Html.component({
 	},
 	update: {
 		ClickedEntry: ($, { entryKey }) => {
+			const entry = findWorkingCopyEntry($.props.status.entries, entryKey);
+			if (entry === null) return $.model;
+			if (isConflictedEntry(entry))
+				return $.emit(WorkingCopyPanelEvents.SelectedEntry({ entryKey }));
 			const plan = planEntryClickTransition(
 				$.model,
 				$.props.repositoryId,
 				$.props.status.entries,
 				entryKey,
 			);
-			return plan === null
-				? $.evolve({ focusSection: null, focusIndex: null }).emit(
-						WorkingCopyPanelEvents.SelectedEntry({ entryKey }),
-					)
-				: $.set(plan.model)
-						.emit(WorkingCopyPanelEvents.SelectedEntry({ entryKey }))
-						.run(plan.cmd);
+			const step = $.set(plan.model).emit(
+				WorkingCopyPanelEvents.SelectedEntry({ entryKey }),
+			);
+			return plan.cmd === null ? step : step.run(plan.cmd);
 		},
-		ClickedShowMore: ($, { section }) => {
-			const plan = planShowMoreTransition($.model, section);
+		ClickedCloseReview: ($) =>
+			$.emit(WorkingCopyPanelEvents.RequestedCloseReview()),
+		ToggledFile: ($, { key }) =>
+			$.evolve({ review: toggleReviewFile($.model.review, key) }),
+		ClickedShowMore: ($, { section, range, previous }) => {
+			const plan = planShowMoreTransition(section, range, previous);
 			return $.evolve(plan.patch).run(plan.cmd);
 		},
 		ClickedStash: ($) =>
@@ -202,13 +207,17 @@ export const WorkingCopyPanelNoDeps = Html.component({
 		CommittedChanges: ($, { hash, amended }) =>
 			$.emit(WorkingCopyPanelEvents.Committed({ hash, amended })),
 		RequestedReload: ($) => $.emit(WorkingCopyPanelEvents.RequestedReload()),
-		ObservedWorkingCopySync: ($, { selectedEntryKey, statusRevision }) => {
+		ObservedWorkingCopySync: (
+			$,
+			{ selectedEntryKey, statusRevision, reviewOpen },
+		) => {
 			const plan = planWorkingCopySyncTransition(
 				$.model,
 				$.props.repositoryId,
 				$.props.status.entries,
 				selectedEntryKey,
 				statusRevision,
+				reviewOpen,
 			);
 			return plan.cmd !== null
 				? $.set(plan.model).run(plan.cmd)
@@ -223,49 +232,41 @@ export const WorkingCopyPanelNoDeps = Html.component({
 				? $.model
 				: $.evolve({ lastSeenCompletedOperationRevision: completedRevision });
 		},
-		RequestedRetryFileDiff: ($) => {
-			const plan = planRetryDiffTransition(
+		RequestedRetryFileDiff: ($, { entryKey }) => {
+			const plan = planEntryDiff(
 				$.model,
 				$.props.repositoryId,
 				$.props.status.entries,
-				$.props.selectedEntryKey,
+				entryKey,
 			);
-			return plan !== null ? $.set(plan.model).run(plan.cmd) : $.model;
+			return plan.cmd === null ? $.model : $.set(plan.model).run(plan.cmd);
 		},
 		SucceededLoadFileDiff: ($, { entryKey, diff, generation }) =>
-			applyLoadedWorkingCopyDiff($.model, entryKey, diff, generation),
+			completeWorkingCopyDiff($.model, entryKey, generation, { diff }),
 		FailedLoadFileDiff: ($, { entryKey, error, generation }) =>
-			applyFailedWorkingCopyDiff($.model, entryKey, error, generation),
-		ScrolledDiff: ($, { top }) => $.evolve({ diffScrollTop: Math.max(0, top) }),
-		ResizedDiffViewport: ($, { height }) =>
-			height > 0 && height !== $.model.diffViewportHeight
-				? $.evolve({ diffViewportHeight: height })
-				: $.model,
-		ToggledDiffLine: ($, { hunkIndex, lineIndex, shiftKey }) =>
-			applyLineToggle($.model, hunkIndex, lineIndex, shiftKey),
+			completeWorkingCopyDiff($.model, entryKey, generation, { error }),
+		MeasuredReview: ($, { window }) => {
+			if ($.props.reviewOpen === false) return $.model;
+			const plan = planMeasuredReview(
+				$.model,
+				$.props.repositoryId,
+				$.props.status.entries,
+				window,
+			);
+			return plan.cmd === null
+				? $.set(plan.model)
+				: $.set(plan.model).run(plan.cmd);
+		},
+		ToggledDiffLine: ($, { entryKey, hunkIndex, lineIndex, shiftKey }) =>
+			applyLineToggle($.model, entryKey, hunkIndex, lineIndex, shiftKey),
 		ClearedLineSelection: ($) =>
 			$.evolve({ selectedLineKeys: [], selectionAnchorKey: null }),
-		ClickedStageFile: ($, { pathBytes, oldPathBytes }) => {
+		ClickedFileAction: ($, { entryKey }) => {
 			const cmd = planFileMutationCommand(
-				"unstaged",
+				findWorkingCopyEntry($.props.status.entries, entryKey),
 				$.reads.operations,
 				$.props.repositoryId,
 				$.model.discarding,
-				pathBytes,
-				oldPathBytes,
-			);
-			return cmd !== null
-				? $.evolve({ mutationError: null }).run(cmd)
-				: $.model;
-		},
-		ClickedUnstageFile: ($, { pathBytes, oldPathBytes }) => {
-			const cmd = planFileMutationCommand(
-				"staged",
-				$.reads.operations,
-				$.props.repositoryId,
-				$.model.discarding,
-				pathBytes,
-				oldPathBytes,
 			);
 			return cmd !== null
 				? $.evolve({ mutationError: null }).run(cmd)
@@ -277,7 +278,6 @@ export const WorkingCopyPanelNoDeps = Html.component({
 				$.reads.operations,
 				$.props.repositoryId,
 				$.props.status.entries,
-				$.props.selectedEntryKey,
 				$.model,
 			);
 			return cmd !== null
@@ -290,7 +290,6 @@ export const WorkingCopyPanelNoDeps = Html.component({
 				$.reads.operations,
 				$.props.repositoryId,
 				$.props.status.entries,
-				$.props.selectedEntryKey,
 				$.model,
 			);
 			return cmd !== null
@@ -313,22 +312,23 @@ export const WorkingCopyPanelNoDeps = Html.component({
 			$.evolve(clearedLinesPatch).emit(
 				WorkingCopyPanelEvents.MutatedWorkingCopy(),
 			),
-		FailedStageLines: ($, { error }) =>
-			$.evolve({ mutationError: { action: "Stage lines", error } }),
+		FailedStageLines: ($, message) =>
+			failLineMutation($.model, "Stage lines", message),
 		SucceededUnstageLines: ($) =>
 			$.evolve(clearedLinesPatch).emit(
 				WorkingCopyPanelEvents.MutatedWorkingCopy(),
 			),
-		FailedUnstageLines: ($, { error }) =>
-			$.evolve({ mutationError: { action: "Unstage lines", error } }),
+		FailedUnstageLines: ($, message) =>
+			failLineMutation($.model, "Unstage lines", message),
 		DismissedMutationError: ($) => $.evolve({ mutationError: null }),
 	},
 	view: (h, model) => {
 		const gate = readOperationGate(h.reads.operations, h.props.repositoryId);
-		const { syncMount, diffMount } = buildWorkingCopyMounts(
+		const open = h.props.reviewOpen ?? h.props.selectedEntryKey !== null;
+		const syncMount = buildWorkingCopySyncMount(
 			h.props.selectedEntryKey,
 			h.props.statusRevision,
-			model.diffScrollResetToken,
+			open,
 		);
 		return renderWorkingCopyPanel(
 			h,
@@ -340,7 +340,7 @@ export const WorkingCopyPanelNoDeps = Html.component({
 			gate,
 			isPanelBusy(h.reads.operations, h.props.repositoryId, model.discarding),
 			syncMount,
-			diffMount,
+			open,
 		);
 	},
 });

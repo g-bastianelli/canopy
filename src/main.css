@@ -1643,20 +1643,11 @@ body {
 	overflow-y: auto;
 }
 
-.commit-detail-panel-with-diff .commit-detail-body-scroll {
-	overflow: hidden;
-}
-
 .commit-detail-summary-pane {
 	display: flex;
 	flex: none;
 	flex-direction: column;
 	min-width: 0;
-}
-
-.commit-detail-panel-with-diff .commit-detail-summary-pane {
-	max-height: 55%;
-	overflow-y: auto;
 }
 
 .commit-detail-meta-section {
@@ -1691,10 +1682,6 @@ body {
 	line-height: var(--line-height-body);
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
-}
-
-.commit-detail-panel-with-diff .commit-detail-body {
-	max-height: 5.5em;
 }
 
 .commit-detail-facts {
@@ -1858,6 +1845,7 @@ body {
 
 .commit-section-header {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	justify-content: space-between;
 	gap: var(--space-2);
@@ -1891,15 +1879,10 @@ body {
 	display: flex;
 	flex-direction: column;
 	gap: 2px;
-	max-height: 156px;
 	margin: 0;
 	padding: 0;
 	overflow-y: auto;
 	list-style: none;
-}
-
-.commit-detail-panel-with-diff .commit-files-list {
-	max-height: 112px;
 }
 
 .working-copy-file-item {
@@ -2435,15 +2418,154 @@ body {
 	font-variant-numeric: tabular-nums;
 }
 
-.commit-diff-placeholder,
-.commit-diff-loading {
-	padding: var(--space-3);
+.detail-workspace {
+	display: contents;
+}
+
+.graph-workbench:has(.diff-review) {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) var(--size-side-panel-width);
+	grid-template-rows: var(--graph-height, 40%) minmax(0, 1fr);
+}
+
+.graph-workbench:has(.diff-review) .graph-surface {
+	grid-area: 1 / 1;
+	min-width: 0;
+}
+
+.graph-workbench:has(.diff-review) .detail-workspace > aside {
+	grid-area: 1 / 2 / 3 / 3;
+	box-sizing: border-box;
+	height: auto;
+	border-top: 0;
+	border-left: 1px solid var(--color-border);
+}
+
+.diff-review {
+	display: flex;
+	flex-direction: column;
+	grid-area: 2 / 1;
+	min-height: 0;
+	min-width: 0;
+	container: review / inline-size;
+	background: var(--color-chrome);
+}
+
+.review-splitter {
+	display: grid;
+	place-items: center;
+	flex: none;
+	height: 7px;
+	cursor: row-resize;
+	touch-action: none;
+	user-select: none;
+	border-top: 1px solid var(--color-border);
+}
+
+.review-splitter::after {
+	content: "";
+	width: 40px;
+	height: 3px;
+	border-radius: var(--radius-pill);
+	background: var(--color-text-subtle);
+}
+
+.review-splitter:is(:hover, :active, :focus-visible)::after {
+	background: var(--color-accent);
+}
+
+.review-splitter:focus-visible {
+	outline-offset: -2px;
+}
+
+.diff-review-toolbar {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: var(--space-3);
+	padding: 0 var(--space-3) var(--space-1);
+	border-bottom: 1px solid var(--color-border);
 	color: var(--color-text-muted);
+	font-size: var(--font-size-sm);
+}
+
+.diff-review-toolbar strong {
+	color: var(--color-text);
 	font-size: var(--font-size-row);
 }
 
-.commit-diff-error {
-	padding: var(--space-3) var(--space-4);
+.diff-review-toolbar button {
+	margin-left: auto;
+}
+
+.diff-review-file:last-child {
+	box-sizing: border-box;
+	min-height: 100%;
+}
+
+.diff-review-file + .diff-review-file {
+	border-top: 1px solid var(--color-border);
+}
+
+.diff-review-placeholder {
+	padding: var(--space-3);
+	min-height: 72px;
+	overflow-wrap: anywhere;
+	color: var(--color-text-muted);
+}
+
+.diff-file-toggle {
+	display: flex;
+	flex: 1;
+	min-width: 0;
+	align-items: center;
+	padding: var(--space-1) 0;
+	gap: var(--space-2);
+	color: var(--color-text);
+	border: 0;
+	background: transparent;
+	cursor: pointer;
+}
+
+.diff-file-toggle svg {
+	flex: none;
+	color: var(--color-text-muted);
+}
+
+.diff-file-toggle:hover svg {
+	color: var(--color-accent);
+}
+
+.diff-file-toggle[aria-expanded="true"] svg {
+	transform: rotate(90deg);
+}
+
+.diff-horizontal {
+	overflow-x: auto;
+	overflow-y: hidden;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.diff-review {
+		animation: review-enter var(--duration-standard) var(--ease-standard);
+	}
+	.diff-file-body {
+		animation: review-enter var(--duration-fast) var(--ease-standard);
+	}
+	.diff-file-toggle svg {
+		transition: transform var(--duration-fast) var(--ease-standard);
+	}
+}
+
+@keyframes review-enter {
+	from {
+		opacity: 0;
+		transform: translateY(4px);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
 }
 
 /* File diff viewer (DESIGN.md § Semantic & Diff, Spec D16) */
@@ -2457,6 +2579,10 @@ body {
 }
 
 .diff-viewer-header {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	font-family: var(--font-ui);
 	display: flex;
 	flex: none;
 	align-items: center;
@@ -2495,7 +2621,9 @@ body {
 .diff-viewport {
 	position: relative;
 	flex: 1;
-	min-height: 120px;
+	min-height: 0;
+	overflow-anchor: none;
+	scroll-padding-top: 68px;
 	overflow: auto;
 	background: var(--color-canvas);
 	font-family: var(--font-mono);
@@ -2505,7 +2633,6 @@ body {
 }
 
 .diff-viewport:focus-visible {
-	outline: var(--focus-ring-width) solid var(--color-accent);
 	outline-offset: calc(-1 * var(--focus-ring-width));
 }
 
@@ -2515,6 +2642,8 @@ body {
 }
 
 .diff-row {
+	width: max-content;
+	min-width: 100%;
 	position: absolute;
 	right: 0;
 	left: 0;
@@ -2606,7 +2735,6 @@ body {
 	}
 
 	.commit-detail-panel,
-	.commit-detail-panel-with-diff,
 	.working-copy-panel,
 	.stash-detail-panel {
 		width: 100%;
@@ -2618,25 +2746,6 @@ body {
 
 	.commit-detail-body {
 		max-height: 4.5em;
-	}
-
-	.commit-detail-panel-with-diff .commit-detail-body-scroll {
-		flex-direction: row;
-		overflow: hidden;
-	}
-
-	.commit-detail-panel-with-diff .commit-detail-summary-pane {
-		flex: none;
-		width: 330px;
-		max-height: none;
-		min-height: 0;
-		overflow-y: auto;
-		border-right: 1px solid var(--color-border-subtle);
-	}
-
-	.commit-detail-panel-with-diff .commit-files-list {
-		max-height: none;
-		overflow: visible;
 	}
 }
 
@@ -3885,50 +3994,41 @@ body {
 	border-bottom: 1px solid var(--color-border-subtle);
 }
 
-.working-copy-panel-with-diff .working-copy-body {
-	overflow: hidden;
-}
-
 .working-copy-lists-pane {
 	display: flex;
 	flex: none;
 	flex-direction: column;
 }
 
-.working-copy-panel-with-diff .working-copy-lists-pane {
-	max-height: 45%;
-	overflow-y: auto;
-	border-bottom: 1px solid var(--color-border-subtle);
-}
-
-.working-copy-diff-placeholder {
-	padding: var(--space-3);
-	color: var(--color-text-muted);
-	font-size: var(--font-size-row);
-}
-
-.working-copy-diff-pane {
-	display: flex;
-	flex: 1;
-	flex-direction: column;
-	min-width: 0;
-	min-height: 0;
-}
-
-.working-copy-diff-pane .diff-viewport {
-	min-height: 0;
+.working-copy-review-action {
+	padding: var(--space-2) var(--space-3) 0;
 }
 
 .working-copy-diff-bar {
 	display: flex;
-	flex: none;
-	flex-wrap: wrap;
-	align-items: center;
-	justify-content: space-between;
 	gap: var(--space-2);
-	padding: var(--space-2) var(--space-3);
-	border-bottom: 1px solid var(--color-border-subtle);
-	background: var(--color-surface);
+	align-items: center;
+}
+
+.working-copy-side {
+	color: var(--color-text-muted);
+	font-size: var(--font-size-xs);
+}
+
+@container review (max-width: 860px) {
+	.working-copy-diff-summary {
+		display: none;
+	}
+}
+
+@container review (max-width: 600px) {
+	.diff-viewer-header:has(.working-copy-diff-summary) {
+		flex-wrap: wrap;
+	}
+	.diff-viewer-header:has(.working-copy-diff-summary) .working-copy-diff-bar {
+		flex-basis: 100%;
+		justify-content: space-between;
+	}
 }
 
 .working-copy-diff-summary {
@@ -3965,7 +4065,6 @@ body {
 }
 
 .diff-line-selectable {
-	width: 100%;
 	padding: 0;
 	border: 0;
 	font: inherit;

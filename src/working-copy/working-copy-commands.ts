@@ -171,6 +171,7 @@ export class StageWorkingCopyLines extends Command.Service<StageWorkingCopyLines
 			repositoryId: Schema.String,
 			pathBytes: Schema.Array(Schema.Finite),
 			selectedLines: Schema.Array(DiffLineRefSchema),
+			entryKey: Schema.String,
 			expectedFingerprint: Schema.String,
 		},
 		success: WorkingCopyPanelMessage,
@@ -186,6 +187,7 @@ export class StageWorkingCopyLines extends Command.Service<StageWorkingCopyLines
 					readonly hunkIndex: number;
 					readonly lineIndex: number;
 				}>;
+				readonly entryKey: string;
 				readonly expectedFingerprint: string;
 			}) =>
 				ipc
@@ -199,7 +201,11 @@ export class StageWorkingCopyLines extends Command.Service<StageWorkingCopyLines
 						Effect.match({
 							onSuccess: () => WorkingCopyPanelMessage.SucceededStageLines(),
 							onFailure: (error) =>
-								WorkingCopyPanelMessage.FailedStageLines({ error }),
+								WorkingCopyPanelMessage.FailedStageLines({
+									entryKey: args.entryKey,
+									expectedFingerprint: args.expectedFingerprint,
+									error,
+								}),
 						}),
 					);
 		}),
@@ -214,6 +220,7 @@ export class UnstageWorkingCopyLines extends Command.Service<UnstageWorkingCopyL
 			pathBytes: Schema.Array(Schema.Finite),
 			oldPathBytes: Schema.NullOr(Schema.Array(Schema.Finite)),
 			selectedLines: Schema.Array(DiffLineRefSchema),
+			entryKey: Schema.String,
 			expectedFingerprint: Schema.String,
 		},
 		success: WorkingCopyPanelMessage,
@@ -230,6 +237,7 @@ export class UnstageWorkingCopyLines extends Command.Service<UnstageWorkingCopyL
 					readonly hunkIndex: number;
 					readonly lineIndex: number;
 				}>;
+				readonly entryKey: string;
 				readonly expectedFingerprint: string;
 			}) =>
 				ipc
@@ -244,7 +252,11 @@ export class UnstageWorkingCopyLines extends Command.Service<UnstageWorkingCopyL
 						Effect.match({
 							onSuccess: () => WorkingCopyPanelMessage.SucceededUnstageLines(),
 							onFailure: (error) =>
-								WorkingCopyPanelMessage.FailedUnstageLines({ error }),
+								WorkingCopyPanelMessage.FailedUnstageLines({
+									entryKey: args.entryKey,
+									expectedFingerprint: args.expectedFingerprint,
+									error,
+								}),
 						}),
 					);
 		}),

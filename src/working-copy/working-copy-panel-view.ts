@@ -1,5 +1,6 @@
-import { type Mount, View } from "effect/ui";
+import { View } from "effect/ui";
 import { Html } from "effect/ui/html";
+import { renderReviewButton } from "../commit-detail";
 import {
 	type OperationGate,
 	renderCloseIcon,
@@ -11,16 +12,20 @@ import { renderDiscardConfirmDialog } from "./discard-dialog";
 import { renderWorkingCopyDiffSection } from "./working-copy-diff-view";
 import { renderWorkingCopyEntryRow } from "./working-copy-entry-row";
 import {
+	isConflictedEntry,
 	isDiscardableUnstagedEntry,
 	partitionWorkingCopyEntries,
 	workingCopyEntryKey,
 } from "./working-copy-node";
 import {
+	type FileRange,
+	visibleFileRange,
 	type WorkingCopyPanelModel,
 	type WorkingCopySectionId,
 	WorkingCopyPanelMessage,
-	findWorkingCopyEntry,
 } from "./working-copy-panel-model";
+
+import type { buildWorkingCopySyncMount } from "./working-copy-panel-transitions";
 
 export const revealedUnstagedEntryRef = Html.ref(
 	"RevealedUnstagedEntry",
@@ -124,7 +129,7 @@ function renderChangeSection(
 		readonly sectionId: WorkingCopySectionId;
 		readonly emptyMessage: string;
 		readonly entries: ReadonlyArray<WorkingCopyEntry>;
-		readonly visibleLimit: number;
+		readonly range: FileRange;
 		readonly selectedKey: string | null;
 		readonly focusIndex: number | null;
 		readonly focusRef: ReturnType<typeof Html.ref<"button">>;
@@ -135,18 +140,30 @@ function renderChangeSection(
 		readonly busy: boolean;
 	},
 ) {
-	const selectedIndex =
-		options.selectedKey !== null
-			? options.entries.findIndex(
-					(entry) => workingCopyEntryKey(entry) === options.selectedKey,
-				)
-			: -1;
-	const effectiveLimit =
-		selectedIndex >= options.visibleLimit
-			? selectedIndex + 1
-			: options.visibleLimit;
-	const visibleEntries = options.entries.slice(0, effectiveLimit);
-	const remainingCount = options.entries.length - visibleEntries.length;
+	const { start, end } = visibleFileRange(
+		options.range,
+		options.entries,
+		options.selectedKey,
+	);
+	const visibleEntries = options.entries.slice(start, end);
+	const remainingCount = options.entries.length - end;
+	const pageButton = (previous: boolean) =>
+		h.button
+			.attr("type", "button")
+			.class("shell-button", "shell-button-secondary", "working-copy-show-more")
+			.on(
+				"click",
+				WorkingCopyPanelMessage.ClickedShowMore({
+					section: options.sectionId,
+					range: { start, end },
+					previous,
+				}),
+			)
+			.children(
+				previous
+					? `Show previous (${start} hidden)`
+					: `Show more (${remainingCount} remaining)`,
+			);
 
 	return h.section
 		.class("working-copy-section")
@@ -177,6 +194,7 @@ function renderChangeSection(
 							)
 						: View.text(""),
 				),
+			start > 0 ? pageButton(true) : View.text(""),
 			options.entries.length === 0
 				? h.p.class("working-copy-files-empty").children(options.emptyMessage)
 				: h.ul
@@ -187,29 +205,14 @@ function renderChangeSection(
 									h,
 									entry,
 									options.selectedKey,
-									options.focusIndex === idx ? options.focusRef : null,
+									options.focusIndex === start + idx ? options.focusRef : null,
 									options.selectedForDiscard,
 									options.gate,
 									options.busy,
 								),
 							),
 						),
-			remainingCount > 0
-				? h.button
-						.attr("type", "button")
-						.class(
-							"shell-button",
-							"shell-button-secondary",
-							"working-copy-show-more",
-						)
-						.on(
-							"click",
-							WorkingCopyPanelMessage.ClickedShowMore({
-								section: options.sectionId,
-							}),
-						)
-						.children(`Show more (${remainingCount} remaining)`)
-				: View.text(""),
+			remainingCount > 0 ? pageButton(false) : View.text(""),
 		);
 }
 
@@ -222,19 +225,15 @@ export function renderWorkingCopyPanel(
 	model: WorkingCopyPanelModel,
 	gate: OperationGate,
 	busy: boolean,
-	syncMount: Mount.Issued<
-		WorkingCopyPanelMessage,
-		never,
-		HTMLElement,
-		{
-			readonly selectedEntryKey: string | null;
-			readonly statusRevision: number;
-		}
-	>,
-	diffMount: Mount.Issued<WorkingCopyPanelMessage, never, HTMLElement, number>,
+	syncMount: ReturnType<typeof buildWorkingCopySyncMount>,
+	open: boolean,
 ) {
 	const { unstaged, staged } = partitionWorkingCopyEntries(status.entries);
-	const selectedEntry = findWorkingCopyEntry(status.entries, selectedEntryKey);
+	const activeKey = open
+		? (model.review.window.activeKey ?? selectedEntryKey)
+		: null;
+	const entries = [...unstaged, ...staged];
+	const first = entries.find((entry) => !isConflictedEntry(entry));
 	const selectedForDiscard = new Set(model.selectedForDiscardKeys);
 	let discardableCount = 0;
 	let selectedDiscardableCount = 0;
@@ -248,11 +247,8 @@ export function renderWorkingCopyPanel(
 		}
 	}
 
-	return h.aside
-		.class(
-			"working-copy-panel",
-			...(selectedEntry !== null ? ["working-copy-panel-with-diff"] : []),
-		)
+	const panel = h.aside
+		.class("working-copy-panel")
 		.attrs({
 			"aria-label": "Working copy changes",
 			"data-panel": "working-copy",
@@ -261,6 +257,16 @@ export function renderWorkingCopyPanel(
 		.onMount(syncMount)
 		.children(
 			renderPanelHeader(h, status.changedFileCount, gate, busy),
+			!open && first !== undefined
+				? h.div.class("working-copy-review-action").children(
+						renderReviewButton(
+							h,
+							WorkingCopyPanelMessage.ClickedEntry({
+								entryKey: workingCopyEntryKey(first),
+							}),
+						),
+					)
+				: View.text(""),
 			model.discardError !== null
 				? h.div.class("working-copy-discard-error").children(
 						renderCommandErrorNotice(h, {
@@ -286,8 +292,8 @@ export function renderWorkingCopyPanel(
 						sectionId: "unstaged",
 						emptyMessage: "No unstaged changes.",
 						entries: unstaged,
-						visibleLimit: model.unstagedLimit,
-						selectedKey: selectedEntryKey,
+						range: model.unstagedRange,
+						selectedKey: activeKey,
 						focusIndex:
 							model.focusSection === "unstaged" ? model.focusIndex : null,
 						focusRef: revealedUnstagedEntryRef,
@@ -302,8 +308,8 @@ export function renderWorkingCopyPanel(
 						sectionId: "staged",
 						emptyMessage: "No staged changes.",
 						entries: staged,
-						visibleLimit: model.stagedLimit,
-						selectedKey: selectedEntryKey,
+						range: model.stagedRange,
+						selectedKey: activeKey,
 						focusIndex:
 							model.focusSection === "staged" ? model.focusIndex : null,
 						focusRef: revealedStagedEntryRef,
@@ -313,14 +319,6 @@ export function renderWorkingCopyPanel(
 						gate,
 						busy,
 					}),
-				),
-				renderWorkingCopyDiffSection(
-					h,
-					selectedEntry,
-					model,
-					gate,
-					busy,
-					diffMount,
 				),
 			),
 			CommitForm(h, {
@@ -342,6 +340,15 @@ export function renderWorkingCopyPanel(
 						onConfirm: WorkingCopyPanelMessage.ConfirmedDiscard(),
 						onCancel: WorkingCopyPanelMessage.CancelledDiscard(),
 					})
+				: View.text(""),
+		);
+
+	return h.div
+		.class("detail-workspace")
+		.children(
+			panel,
+			open
+				? renderWorkingCopyDiffSection(h, entries, model, gate, busy)
 				: View.text(""),
 		);
 }

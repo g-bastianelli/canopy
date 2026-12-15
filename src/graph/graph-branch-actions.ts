@@ -147,6 +147,7 @@ function resolveEscapeMessage(model: GraphViewModel): GraphViewMessage | null {
 	if (model.openOverflowRowId !== null || model.hoverOverflowRowId !== null) {
 		return GraphViewMessage.ClosedOverflow();
 	}
+	if (model.reviewOpen) return GraphViewMessage.ClosedReview();
 	if (model.selectedRowId !== null) {
 		return GraphViewMessage.ClearedSelection();
 	}

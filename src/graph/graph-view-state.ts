@@ -40,11 +40,7 @@ export function applySnapshotLoaded(
 	workingCopyError: CommandError | null,
 ): GraphViewModel {
 	const data = buildInitialGraphData(snapshot, workingCopy);
-	const selectedRowId =
-		model.selectedRowId !== null &&
-		data.rows.some((row) => row.id === model.selectedRowId)
-			? model.selectedRowId
-			: null;
+	const selectedRowId = retainExistingRowId(model.selectedRowId, data);
 	const openOverflowRowId = retainExistingRowId(model.openOverflowRowId, data);
 	const hoverOverflowRowId = retainExistingRowId(
 		model.hoverOverflowRowId,
@@ -75,10 +71,7 @@ export function applySnapshotLoaded(
 		loadedPageCount: 1,
 		selectedRowId,
 		selectedCommitHash: resolveCommitHashForRowId(data.rows, selectedRowId),
-		selectedWorkingCopyEntryKey: conflictSync.selectedWorkingCopyEntryKey,
-		conflictViewOpen: conflictSync.conflictViewOpen,
-		conflictStepRevision: conflictSync.conflictStepRevision,
-		conflictDraftsByKey: conflictSync.conflictDraftsByKey,
+		...conflictSync,
 		openConflictViewOnReload: false,
 		reloadingFromCompletedRevision: null,
 		...retainOperationDialogs(model, snapshot.refs.head, workingCopy),
@@ -184,11 +177,12 @@ export function applyReloadedGraph(
 		loadingNextPage: false,
 		loadedPageCount: 1 + extraPages.length,
 		selectedRowId: nextSelectedRowId,
+		reviewOpen:
+			model.reviewOpen &&
+			nextSelectedRowId !== null &&
+			!conflictSync.conflictViewOpen,
 		selectedCommitHash: nextSelectedCommitHash,
-		selectedWorkingCopyEntryKey: conflictSync.selectedWorkingCopyEntryKey,
-		conflictViewOpen: conflictSync.conflictViewOpen,
-		conflictStepRevision: conflictSync.conflictStepRevision,
-		conflictDraftsByKey: conflictSync.conflictDraftsByKey,
+		...conflictSync,
 		openConflictViewOnReload: model.pendingReload
 			? model.openConflictViewOnReload
 			: false,
@@ -283,6 +277,7 @@ export function pruneVisibleOverflow(model: GraphViewModel): GraphViewModel {
 }
 
 export const CLEARED_SELECTION_PATCH = {
+	reviewOpen: false,
 	selectedRowId: null,
 	selectedCommitHash: null,
 	selectedWorkingCopyEntryKey: null,
@@ -293,6 +288,7 @@ export const CLEARED_SELECTION_PATCH = {
 export function selectRowPatch(model: GraphViewModel, rowId: string) {
 	return {
 		selectedRowId: rowId,
+		reviewOpen: model.reviewOpen && !rowId.startsWith("stash:"),
 		selectedCommitHash: resolveCommitHashForRowId(model.data?.rows, rowId),
 		selectedWorkingCopyEntryKey:
 			rowId === WORKING_COPY_ROW_ID ? model.selectedWorkingCopyEntryKey : null,
@@ -327,6 +323,7 @@ export function applyNextPageToModel(
 		nextPageError: null,
 		blockedNextPageOffset: null,
 		selectedRowId: nextSelectedRowId,
+		reviewOpen: model.reviewOpen && nextSelectedRowId !== null,
 		selectedCommitHash:
 			nextSelectedRowId === null
 				? null

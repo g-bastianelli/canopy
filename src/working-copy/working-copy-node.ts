@@ -67,16 +67,21 @@ export function formatWorkingCopyRowLabel(changedFileCount: number): string {
 		: `Working copy \u00B7 ${changedFileCount} changed files`;
 }
 
-export function workingCopyEntryKey(entry: WorkingCopyEntry): string {
+// A partial unstage can turn a deletion into a modification at the same path.
+export function workingCopyAnchor(entry: WorkingCopyEntry): string {
 	return `${entry.side}:${entry.pathBytes.join(",")}`;
 }
 
+export function workingCopyEntryKey(entry: WorkingCopyEntry): string {
+	return `${workingCopyAnchor(entry)}:${entry.changeType}:${entry.oldPathBytes?.join(",") ?? ""}`;
+}
+
+export function isConflictedEntry(entry: WorkingCopyEntry): boolean {
+	return entry.conflicted || entry.changeType === "conflicted";
+}
+
 export function isDiscardableUnstagedEntry(entry: WorkingCopyEntry): boolean {
-	if (
-		entry.side !== "unstaged" ||
-		entry.conflicted ||
-		entry.changeType === "conflicted"
-	) {
+	if (entry.side !== "unstaged" || isConflictedEntry(entry)) {
 		return false;
 	}
 	if (

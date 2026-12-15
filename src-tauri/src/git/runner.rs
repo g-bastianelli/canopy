@@ -600,7 +600,12 @@ impl ProcessRunner {
             .env("PATH", self.shell_env.path())
             .env("GIT_TERMINAL_PROMPT", "0");
         if kind == ExecutableKind::Gh {
-            command.env("GH_PROMPT_DISABLED", "1");
+            // Forced terminal colors can prefix piped JSON with ANSI escapes even with NO_COLOR.
+            command
+                .env("GH_PROMPT_DISABLED", "1")
+                .env_remove("CLICOLOR_FORCE")
+                .env_remove("GH_FORCE_TTY")
+                .env("NO_COLOR", "1");
         }
         let raw = command
             .output()
@@ -1227,11 +1232,36 @@ exit 128
 
     #[test]
     fn runs_gh_and_paradev_with_argument_arrays_and_errors_when_missing() {
+        // Give the runner inherited overrides without changing other tests' environment.
+        if std::env::var("CLICOLOR_FORCE").as_deref() != Ok("1")
+            || std::env::var("GH_FORCE_TTY").as_deref() != Ok("1")
+        {
+            let output = Command::new(std::env::current_exe().expect("test binary"))
+                .arg("--exact")
+                .arg(std::thread::current().name().expect("test name"))
+                .env("CLICOLOR_FORCE", "1")
+                .env("GH_FORCE_TTY", "1")
+                .output()
+                .expect("run with forced terminal output");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
         let temp = TempDir::new().expect("temp dir");
         let fake_gh = write_script(
             temp.path(),
             "gh",
-            "#!/bin/sh\nprintf 'GH:%s|%s\\n' \"$GIT_TERMINAL_PROMPT\" \"$*\"\n",
+            r#"#!/bin/sh
+if [ "$NO_COLOR" != 1 ] || [ -n "$CLICOLOR_FORCE" ] || [ -n "$GH_FORCE_TTY" ]; then
+  printf '\033[1;37m'
+fi
+printf 'GH:%s|%s\n' "$GIT_TERMINAL_PROMPT" "$*"
+"#,
         );
         let fake_paradev = write_script(
             temp.path(),

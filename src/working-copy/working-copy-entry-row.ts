@@ -1,8 +1,10 @@
 import type { Html } from "effect/ui/html";
+import { RevealReviewFile } from "../commit-detail";
 import { type OperationGate, renderSplitFilePath } from "../components";
 import type { WorkingCopyEntry } from "../ipc/bindings";
 import {
 	describeWorkingCopyChangeType,
+	isConflictedEntry,
 	isDiscardableUnstagedEntry,
 	workingCopyEntryKey,
 } from "./working-copy-node";
@@ -22,11 +24,12 @@ function renderEntryButton(
 	focusRef: ReturnType<typeof Html.ref<"button">> | null,
 ) {
 	const isSelected = key === selectedKey;
+	const conflicted = isConflictedEntry(entry);
 	const descriptor = describeWorkingCopyChangeType(
-		entry.conflicted ? "conflicted" : entry.changeType,
+		conflicted ? "conflicted" : entry.changeType,
 	);
 	const displayPath = formatDiffTitle(entry.path, entry.oldPath);
-	const labelText = entry.conflicted ? "Conflicted" : descriptor.label;
+	const labelText = conflicted ? "Conflicted" : descriptor.label;
 
 	const baseButton = h.button
 		.attr("type", "button")
@@ -39,14 +42,17 @@ function renderEntryButton(
 			"data-file-path": entry.path,
 			"data-change-type": entry.changeType,
 			"data-side": entry.side,
-			...(entry.conflicted ? { "data-conflicted": "true" } : {}),
+			...(conflicted ? { "data-conflicted": "true" } : {}),
 			title: `${displayPath} (${labelText})`,
 		})
 		.on("click", WorkingCopyPanelMessage.ClickedEntry({ entryKey: key }));
 	const buttonWithRef =
 		focusRef !== null ? baseButton.ref(focusRef) : baseButton;
 
-	return buttonWithRef.children(
+	const row = isSelected
+		? buttonWithRef.onMount(RevealReviewFile())
+		: buttonWithRef;
+	return row.children(
 		h.span
 			.class("file-status-badge", descriptor.badgeClass)
 			.attrs({
@@ -59,7 +65,7 @@ function renderEntryButton(
 			.children(...renderSplitFilePath(h, entry.path, entry.oldPath)),
 		h.span
 			.class(
-				entry.conflicted
+				conflicted
 					? "working-copy-conflicted-chip"
 					: "working-copy-change-label",
 			)
@@ -87,6 +93,9 @@ export function renderWorkingCopyEntryRow(
 ) {
 	const key = workingCopyEntryKey(entry);
 	const fileButton = renderEntryButton(h, entry, key, selectedKey, focusRef);
+	if (isConflictedEntry(entry)) {
+		return h.li.key(key).class("working-copy-file-item").children(fileButton);
+	}
 	const isUnstaged = entry.side === "unstaged";
 	const disabledTitle = busyTitle(gate);
 	const stageActionButton = h.button
@@ -100,20 +109,7 @@ export function renderWorkingCopyEntryRow(
 			"data-action": isUnstaged ? "stage-file" : "unstage-file",
 			...(disabledTitle ? { title: disabledTitle } : {}),
 		})
-		.on(
-			"click",
-			isUnstaged
-				? WorkingCopyPanelMessage.ClickedStageFile({
-						pathBytes: entry.pathBytes,
-						oldPathBytes:
-							entry.changeType === "renamed" ? entry.oldPathBytes : null,
-					})
-				: WorkingCopyPanelMessage.ClickedUnstageFile({
-						pathBytes: entry.pathBytes,
-						oldPathBytes:
-							entry.changeType === "renamed" ? entry.oldPathBytes : null,
-					}),
-		)
+		.on("click", WorkingCopyPanelMessage.ClickedFileAction({ entryKey: key }))
 		.children(isUnstaged ? "Stage" : "Unstage");
 
 	if (!isDiscardableUnstagedEntry(entry)) {
