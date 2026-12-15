@@ -259,17 +259,15 @@ export function completeCommitDiff(
 	generation: number,
 	result: { diff: FileDiff } | { error: CommandError },
 ): CommitDetailModel {
-	const { review } = model;
-	if (generation !== review.generation || review.loadingKey === null)
-		return model;
-	const { review: completed, visible } = finishReviewRequest(review);
-	if (!visible) return { ...model, review: completed };
+	const { review, key } = finishReviewRequest(model.review, generation);
+	if (key === null)
+		return review === model.review ? model : { ...model, review };
 	return {
 		...model,
-		review: completed,
+		review,
 		files: {
 			...model.files,
-			[review.loadingKey]:
+			[key]:
 				"error" in result
 					? { ...result, version: 0 }
 					: prepareReviewFile(result.diff, 0),

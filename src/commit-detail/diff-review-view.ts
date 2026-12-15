@@ -100,7 +100,11 @@ export function renderDiffReview<
 				options.files.map((file) => {
 					const key = options.keyOf(file);
 					const anchor = options.anchorOf?.(file);
-					const result = options.results[key];
+					const cached = options.results[key];
+					const result =
+						cached && "error" in cached && review.loadingKey === key
+							? undefined
+							: cached;
 					const notice = options.renderNotice?.(file);
 					const height =
 						measuredHeights.get(anchor ?? key) ?? review.heights[key];

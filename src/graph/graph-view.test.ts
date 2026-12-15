@@ -1520,10 +1520,26 @@ describe("GraphView HtmlScene", () => {
 				expect(JSON.stringify(scene.view)).toContain('"reviewOpen":true');
 				scene
 					.fireDocument("keydown", { key: "Escape" })
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
 					.expect(Locator.attr("data-commit-hash", parent.hash))
 					.toHaveAttribute("aria-selected", "true");
 				expect(JSON.stringify(scene.view)).toContain('"reviewOpen":false');
 				scene
+					.childEmit(
+						CommitDetailPanel,
+						`repo-detail:${parent.hash}`,
+						CommitDetailEvents.RequestedReview(),
+					)
+					.childEmit(
+						CommitDetailPanel,
+						`repo-detail:${parent.hash}`,
+						CommitDetailEvents.RequestedCloseReview(),
+					)
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(Locator.attr("data-commit-hash", parent.hash))
+					.toHaveAttribute("aria-selected", "true")
 					.childEmit(
 						CommitDetailPanel,
 						`repo-detail:${parent.hash}`,

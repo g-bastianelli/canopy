@@ -239,17 +239,20 @@ export const CommitDetailPanelNoDeps = Html.component({
 		ClickedFile: ($, { file }) => {
 			const key = changedFileKey(file);
 			const jumped = jumpToFile($.model.review, key);
-			const cached = $.model.files[key] !== undefined;
-			const review = cached ? jumped : requestDiff(jumped, key);
+			const needsLoad =
+				$.model.files[key] === undefined && jumped.loadingKey !== key;
+			const review = needsLoad ? requestDiff(jumped, key) : jumped;
 			const step = $.evolve({ review }).emit(
 				CommitDetailEvents.RequestedReview(),
 			);
-			return cached
-				? step
-				: step.run(loadDiff($.props, file, review.generation));
+			return needsLoad
+				? step.run(loadDiff($.props, file, review.generation))
+				: step;
 		},
 		RequestedRetryFileDiff: ($, { file }) => {
-			const review = requestDiff($.model.review, changedFileKey(file));
+			const key = changedFileKey(file);
+			if ($.model.review.loadingKey === key) return $.model;
+			const review = requestDiff($.model.review, key);
 			return $.evolve({ review }).run(
 				loadDiff($.props, file, review.generation),
 			);

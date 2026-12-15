@@ -30,6 +30,7 @@ import {
 	applyGraphPlan,
 	applySelectionPlan,
 	focusContextMenuOpenerCommand,
+	focusSelectedRowCmd,
 	graphViewIpcLayers,
 	LoadGraphSnapshot,
 	LoadNextHistoryPage,
@@ -167,7 +168,9 @@ export const GraphViewNoDeps = Html.component({
 		ClickedRow: ($, { rowId }) => $.evolve(selectRowPatch($.model, rowId)),
 		OpenedReview: ($) => $.evolve({ reviewOpen: true }),
 		ClosedReview: ($) =>
-			$.evolve({ reviewOpen: false, selectedWorkingCopyEntryKey: null }),
+			$.evolve({ reviewOpen: false, selectedWorkingCopyEntryKey: null }).run(
+				focusSelectedRowCmd(),
+			),
 		ClearedSelection: ($) => $.evolve(CLEARED_SELECTION_PATCH),
 		SelectedWorkingCopyEntry: ($, { entryKey }) =>
 			$.evolve(selectWorkingCopyEntryPatch($.model, entryKey)),

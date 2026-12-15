@@ -73,6 +73,12 @@ export const WorkingCopyPanelModel = Schema.Struct({
 });
 export type WorkingCopyPanelModel = typeof WorkingCopyPanelModel.Type;
 
+const lineMutationFailure = {
+	entryKey: Schema.String,
+	expectedFingerprint: Schema.String,
+	error: CommandErrorSchema,
+};
+
 export const WorkingCopyPanelMessage = UiSchema.TaggedEnum({
 	ClickedEntry: { entryKey: Schema.String },
 	ClickedShowMore: {
@@ -128,9 +134,9 @@ export const WorkingCopyPanelMessage = UiSchema.TaggedEnum({
 	SucceededUnstageFile: {},
 	FailedUnstageFile: { error: CommandErrorSchema },
 	SucceededStageLines: {},
-	FailedStageLines: { error: CommandErrorSchema },
+	FailedStageLines: lineMutationFailure,
 	SucceededUnstageLines: {},
-	FailedUnstageLines: { error: CommandErrorSchema },
+	FailedUnstageLines: lineMutationFailure,
 	DismissedMutationError: {},
 });
 export type WorkingCopyPanelMessage = typeof WorkingCopyPanelMessage.Type;
@@ -232,11 +238,13 @@ export function completeWorkingCopyDiff(
 		| { diff: WorkingCopyFileDiff }
 		| { error: WorkingCopyMutationError["error"] },
 ): WorkingCopyPanelModel {
-	const { review } = model;
-	if (generation !== review.generation || entryKey !== review.loadingKey)
-		return model;
-	const { review: completed, visible } = finishReviewRequest(review);
-	if (!visible) return { ...model, review: completed };
+	const { review, key } = finishReviewRequest(
+		model.review,
+		generation,
+		entryKey,
+	);
+	if (key === null)
+		return review === model.review ? model : { ...model, review };
 	const previous = model.files[entryKey];
 	const same =
 		previous !== undefined &&
@@ -247,7 +255,7 @@ export function completeWorkingCopyDiff(
 	const version = model.lastSeenStatusRevision;
 	return {
 		...model,
-		review: completed,
+		review,
 		files: {
 			...model.files,
 			[entryKey]:
@@ -291,6 +299,27 @@ export function applyLineToggle(
 		selectedLineKeys: next.selectedKeys,
 		selectionAnchorKey: next.anchorKey,
 	};
+}
+
+export function failLineMutation(
+	model: WorkingCopyPanelModel,
+	action: "Stage lines" | "Unstage lines",
+	{
+		entryKey,
+		expectedFingerprint,
+		error,
+	}: Extract<
+		WorkingCopyPanelMessage,
+		{ _tag: "FailedStageLines" | "FailedUnstageLines" }
+	>,
+) {
+	const file = model.files[entryKey];
+	// Git reports stale fingerprints as generic failures. Revalidate only the rejected snapshot.
+	const files =
+		file && "diff" in file && file.diff.diffFingerprint === expectedFingerprint
+			? { ...model.files, [entryKey]: { ...file, version: null } }
+			: model.files;
+	return { ...model, files, mutationError: { action, error } };
 }
 
 export const clearedLinesPatch = {

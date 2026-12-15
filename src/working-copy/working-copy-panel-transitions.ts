@@ -121,6 +121,7 @@ export function planEntryDiff(
 	entries: ReadonlyArray<WorkingCopyEntry>,
 	entryKey: string,
 ) {
+	if (model.review.loadingKey === entryKey) return { model, cmd: null };
 	const entry = findWorkingCopyEntry(entries, entryKey);
 	if (entry === null || isConflictedEntry(entry)) return { model, cmd: null };
 	const review = requestDiff(model.review, entryKey);
@@ -282,9 +283,9 @@ export function planLineMutationCommand(
 		return null;
 	}
 	const selectedEntryKey = model.lineEntryKey;
+	if (selectedEntryKey === null) return null;
 	const entry = findWorkingCopyEntry(entries, selectedEntryKey);
-	const file =
-		selectedEntryKey === null ? undefined : model.files[selectedEntryKey];
+	const file = model.files[selectedEntryKey];
 	if (
 		file === undefined ||
 		"error" in file ||
@@ -313,6 +314,7 @@ export function planLineMutationCommand(
 				repositoryId,
 				pathBytes: entry.pathBytes,
 				selectedLines,
+				entryKey: selectedEntryKey,
 				expectedFingerprint: diff.diffFingerprint,
 			})
 		: UnstageWorkingCopyLines.make({
@@ -321,6 +323,7 @@ export function planLineMutationCommand(
 				oldPathBytes:
 					entry.changeType === "renamed" ? entry.oldPathBytes : null,
 				selectedLines,
+				entryKey: selectedEntryKey,
 				expectedFingerprint: diff.diffFingerprint,
 			});
 }

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+	finishReviewRequest,
+	requestDiff,
 	initialReview,
 	measureReview,
 	nextReviewFile,
@@ -44,6 +46,33 @@ describe("Continuous review", () => {
 			),
 		).toBeLessThan(32_000_000);
 		expect(review.revision).toBeGreaterThan(0);
+	});
+
+	it("prioritizes the active file only after the pending file leaves the window", () => {
+		const window = windowAt("visible");
+		const pending = { ...initialReview(), loadingKey: "first", window };
+		expect(nextReviewFile(pending, {}, 0)).toBe("visible");
+		const nearby = {
+			...pending,
+			window: {
+				...window,
+				files: [{ key: "first", top: 50 }, ...window.files],
+			},
+		};
+		expect(nextReviewFile(nearby, {}, 0)).toBeNull();
+		expect(nextReviewFile(pending, {}, 0, new Set(["visible"]))).toBeNull();
+	});
+
+	it("bounds automatic reads during fast scroll and discards the superseded result", () => {
+		const first = requestDiff(initialReview(), "first");
+		const second = requestDiff(first, "second");
+		const scrolled = { ...second, window: windowAt("third") };
+		expect(nextReviewFile(scrolled, {}, 0)).toBeNull();
+		const completed = finishReviewRequest(scrolled, first.generation);
+		expect(completed.key).toBeNull();
+		expect(completed.review.loadingKey).toBe("second");
+		expect(completed.review.revision).toBeGreaterThan(scrolled.revision);
+		expect(nextReviewFile(completed.review, {}, 0)).toBe("third");
 	});
 
 	it("retains a replacement spacer when the reader moves on before the diff arrives", () => {

@@ -115,6 +115,148 @@ function makeTextDiff(
 }
 
 describe("WorkingCopyPanel Scene", () => {
+	it.effect("shows one pending retry until the working copy read settles", () =>
+		Effect.gen(function* () {
+			const entry = makeEntry("app.ts", "unstaged", "modified");
+			const entryKey = workingCopyEntryKey(entry);
+			const scene = yield* HtmlScene.make(WorkingCopyPanelNoDeps, {
+				repositoryId: "repo-1",
+				headCommitHash: null,
+				selectedEntryKey: entryKey,
+				status: {
+					entries: [entry],
+					changedFileCount: 1,
+					operation: "none",
+					operationIdentity: null,
+					canSkipOperation: false,
+				},
+			});
+			const error: CommandError = {
+				message: "missing blob",
+				output: "",
+				command: "git diff",
+				exitCode: 128,
+				failureClass: { kind: "Other" },
+			};
+			const retry = HtmlLocator.role("button", { name: "Retry" });
+			scene
+				.shared(OperationStateKey, { runningByRepository: {} })
+				.expectMount(
+					ObserveWorkingCopySync({
+						reviewOpen: true,
+						selectedEntryKey: entryKey,
+						statusRevision: 0,
+					}),
+				)
+				.resolve(
+					LoadWorkingCopyFileDiff,
+					WorkingCopyPanelMessage.FailedLoadFileDiff({
+						entryKey,
+						generation: 1,
+						error,
+					}),
+				)
+				.expectMount(RevealReviewFile())
+				.expectMount(ObserveDiffViewport({ jump: 1, revision: 1 }))
+				.click(retry)
+				.expect(retry)
+				.toBeAbsent()
+				.expect(Locator.text("Loading…"))
+				.toExist()
+				.expectExact(LoadWorkingCopyFileDiff)
+				.resolve(
+					LoadWorkingCopyFileDiff,
+					WorkingCopyPanelMessage.FailedLoadFileDiff({
+						entryKey,
+						generation: 2,
+						error,
+					}),
+				)
+				.expectMount(ObserveDiffViewport({ jump: 1, revision: 2 }))
+				.expect(retry)
+				.toExist();
+		}),
+	);
+
+	it.effect(
+		"reloads a rejected diff on reselection without a status update",
+		() =>
+			Effect.gen(function* () {
+				const entry = makeEntry("app.ts", "unstaged", "modified");
+				const entryKey = workingCopyEntryKey(entry);
+				const diff = makeTextDiff(entry.path, entry.side);
+				const story = yield* Story.make(WorkingCopyPanelNoDeps, {
+					repositoryId: "repo-1",
+					headCommitHash: null,
+					selectedEntryKey: entryKey,
+					status: {
+						entries: [entry],
+						changedFileCount: 1,
+						operation: "none",
+						operationIdentity: null,
+						canSkipOperation: false,
+					},
+				});
+				const click = WorkingCopyPanelMessage.ClickedEntry({ entryKey });
+				const selected = WorkingCopyPanelEvents.SelectedEntry({ entryKey });
+				story
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.resolve(
+						LoadWorkingCopyFileDiff,
+						WorkingCopyPanelMessage.SucceededLoadFileDiff({
+							entryKey,
+							generation: 1,
+							diff,
+						}),
+					)
+					.send(click)
+					.emitted(selected)
+					.expectNone()
+					.send(
+						WorkingCopyPanelMessage.ToggledDiffLine({
+							entryKey,
+							hunkIndex: 0,
+							lineIndex: 1,
+							shiftKey: false,
+						}),
+					)
+					.send(WorkingCopyPanelMessage.ClickedStageLines())
+					.resolve(
+						StageWorkingCopyLines,
+						WorkingCopyPanelMessage.FailedStageLines({
+							entryKey,
+							expectedFingerprint: diff.diffFingerprint,
+							error: {
+								message: "The file changed since its diff was loaded.",
+								output: "",
+								command: "",
+								exitCode: null,
+								failureClass: { kind: "Other" },
+							},
+						}),
+					)
+					.send(WorkingCopyPanelMessage.ClickedStageLines())
+					.expectNone()
+					.send(click)
+					.emitted(selected)
+					.keepPending(LoadWorkingCopyFileDiff)
+					.send(WorkingCopyPanelMessage.RequestedRetryFileDiff({ entryKey }))
+					.expectExact(LoadWorkingCopyFileDiff)
+					.resolve(
+						LoadWorkingCopyFileDiff,
+						WorkingCopyPanelMessage.SucceededLoadFileDiff({
+							entryKey,
+							generation: 2,
+							diff: { ...diff, diffFingerprint: "updated" },
+						}),
+					);
+				expect(story.model.selectedLineKeys).toEqual([]);
+				expect(story.model.files[entryKey]).toMatchObject({
+					diff: { diffFingerprint: "updated" },
+				});
+			}),
+	);
+
 	it("counts only the replacement height after a partial unstage and a jump", () => {
 		const deletion = makeEntry("a.ts", "staged", "deleted");
 		const modified = makeEntry("a.ts", "staged", "modified");
@@ -438,6 +580,7 @@ describe("WorkingCopyPanel Scene", () => {
 						UnstageWorkingCopyLines.make({
 							repositoryId: "repo-1",
 							pathBytes: staged.pathBytes,
+							entryKey: second,
 							oldPathBytes: null,
 							selectedLines: [{ hunkIndex: 0, lineIndex: 1 }],
 							expectedFingerprint: stagedDiff.diffFingerprint,
@@ -1123,6 +1266,7 @@ describe("WorkingCopyPanel Scene", () => {
 						StageWorkingCopyLines.make({
 							repositoryId: "repo-1",
 							pathBytes: unstagedEntry.pathBytes,
+							entryKey: unstagedKey,
 							selectedLines: [
 								{ hunkIndex: 0, lineIndex: 1 },
 								{ hunkIndex: 0, lineIndex: 2 },
@@ -1205,6 +1349,7 @@ describe("WorkingCopyPanel Scene", () => {
 						UnstageWorkingCopyLines.make({
 							repositoryId: "repo-1",
 							pathBytes: stagedEntry.pathBytes,
+							entryKey: stagedKey,
 							oldPathBytes: stagedEntry.oldPathBytes,
 							selectedLines: [{ hunkIndex: 0, lineIndex: 2 }],
 							expectedFingerprint: stagedDiff.diffFingerprint,

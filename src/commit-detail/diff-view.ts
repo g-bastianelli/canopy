@@ -286,26 +286,29 @@ export function renderDiffView<Msg>(
 											options.emptyNoticeOverride ??
 												formatEmptyTextNotice(diff),
 										)
-								: h.div.class("diff-horizontal").children(
-										h.div
-											.class("diff-canvas")
-											.style({ height: `${range.totalHeight}px` })
-											.children(
-												scrollTop === undefined
-													? []
-													: rows
-															.slice(range.startIndex, range.endIndex)
-															.map((row, index) =>
-																renderDiffRow(
-																	h,
-																	row,
-																	range.startIndex + index,
-																	options.gutterWidth,
-																	options.selection,
+								: h.div
+										.class("diff-horizontal")
+										.attr("tabindex", "0")
+										.children(
+											h.div
+												.class("diff-canvas")
+												.style({ height: `${range.totalHeight}px` })
+												.children(
+													scrollTop === undefined
+														? []
+														: rows
+																.slice(range.startIndex, range.endIndex)
+																.map((row, index) =>
+																	renderDiffRow(
+																		h,
+																		row,
+																		range.startIndex + index,
+																		options.gutterWidth,
+																		options.selection,
+																	),
 																),
-															),
-											),
-									),
+												),
+										),
 					),
 		);
 }

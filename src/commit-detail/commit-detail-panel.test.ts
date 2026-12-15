@@ -503,6 +503,8 @@ describe("CommitDetailPanel Story", () => {
 				story
 					.send(CommitDetailMessage.ClickedFile({ file }))
 					.emitted(CommitDetailEvents.RequestedReview())
+					.keepPending(LoadCommitFileDiff)
+					.send(CommitDetailMessage.RequestedRetryFileDiff({ file }))
 					.expectExact(LoadCommitFileDiff)
 					.resolve(
 						LoadCommitFileDiff,
@@ -510,7 +512,9 @@ describe("CommitDetailPanel Story", () => {
 							diff: sampleTextDiff,
 							generation: 3,
 						}),
-					)
+					);
+				expect(story.model.files[key]).toMatchObject({ diff: sampleTextDiff });
+				story
 					.send(CommitDetailMessage.ClickedCloseReview())
 					.emitted(CommitDetailEvents.RequestedCloseReview());
 				expect(story.model.files).toEqual({});
@@ -620,6 +624,8 @@ describe("CommitDetailPanel HtmlScene", () => {
 					.expectMount(ObserveCommitReview({ open: true }))
 					.expectMount(ObserveDiffViewport({ jump: 1, revision: 2 }))
 					.expect(HtmlLocator.role("region", { name: "Unified diff" }))
+					.toHaveAttribute("tabindex", "0")
+					.expect(Locator.className("diff-horizontal"))
 					.toHaveAttribute("tabindex", "0")
 					.expect(Locator.text("@@ -1,2 +1,4 @@"))
 					.toExist()
@@ -834,7 +840,25 @@ describe("CommitDetailPanel HtmlScene", () => {
 					.toHaveText(/fatal: missing blob/u)
 					.expectMount(RevealReviewFile())
 					.expectMount(ObserveCommitReview({ open: true }))
-					.expectMount(ObserveDiffViewport({ jump: 1, revision: 2 }));
+					.expectMount(ObserveDiffViewport({ jump: 1, revision: 2 }))
+					.click(HtmlLocator.role("button", { name: "Retry" }))
+					.expect(HtmlLocator.role("alert"))
+					.toBeAbsent()
+					.expect(HtmlLocator.role("button", { name: "Retry" }))
+					.toBeAbsent()
+					.expect(Locator.text("Loading…"))
+					.toExist()
+					.expectExact(LoadCommitFileDiff)
+					.resolve(
+						LoadCommitFileDiff,
+						CommitDetailMessage.FailedLoadFileDiff({
+							error: diffError,
+							generation: 2,
+						}),
+					)
+					.expectMount(ObserveDiffViewport({ jump: 1, revision: 3 }))
+					.expect(HtmlLocator.role("button", { name: "Retry" }))
+					.toExist();
 			}),
 	);
 });

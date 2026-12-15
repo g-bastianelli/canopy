@@ -1232,6 +1232,26 @@ exit 128
 
     #[test]
     fn runs_gh_and_paradev_with_argument_arrays_and_errors_when_missing() {
+        // Give the runner inherited overrides without changing other tests' environment.
+        if std::env::var("CLICOLOR_FORCE").as_deref() != Ok("1")
+            || std::env::var("GH_FORCE_TTY").as_deref() != Ok("1")
+        {
+            let output = Command::new(std::env::current_exe().expect("test binary"))
+                .arg("--exact")
+                .arg(std::thread::current().name().expect("test name"))
+                .env("CLICOLOR_FORCE", "1")
+                .env("GH_FORCE_TTY", "1")
+                .output()
+                .expect("run with forced terminal output");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
         let temp = TempDir::new().expect("temp dir");
         let fake_gh = write_script(
             temp.path(),

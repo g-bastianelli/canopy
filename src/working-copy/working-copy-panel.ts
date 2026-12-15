@@ -30,6 +30,7 @@ import {
 	WorkingCopyPanelMessage,
 	WorkingCopyPanelModel,
 	completeWorkingCopyDiff,
+	failLineMutation,
 	findWorkingCopyEntry,
 	clearedLinesPatch,
 	applyLineToggle,
@@ -311,14 +312,14 @@ export const WorkingCopyPanelNoDeps = Html.component({
 			$.evolve(clearedLinesPatch).emit(
 				WorkingCopyPanelEvents.MutatedWorkingCopy(),
 			),
-		FailedStageLines: ($, { error }) =>
-			$.evolve({ mutationError: { action: "Stage lines", error } }),
+		FailedStageLines: ($, message) =>
+			failLineMutation($.model, "Stage lines", message),
 		SucceededUnstageLines: ($) =>
 			$.evolve(clearedLinesPatch).emit(
 				WorkingCopyPanelEvents.MutatedWorkingCopy(),
 			),
-		FailedUnstageLines: ($, { error }) =>
-			$.evolve({ mutationError: { action: "Unstage lines", error } }),
+		FailedUnstageLines: ($, message) =>
+			failLineMutation($.model, "Unstage lines", message),
 		DismissedMutationError: ($) => $.evolve({ mutationError: null }),
 	},
 	view: (h, model) => {

@@ -25,6 +25,7 @@ export type ReviewWindow = typeof ReviewWindow.Type;
 export const Review = Schema.Struct({
 	generation: Schema.Finite,
 	loadingKey: Schema.NullOr(Schema.String),
+	supersededGeneration: Schema.NullOr(Schema.Finite),
 	target: Schema.NullOr(Schema.String),
 	jump: Schema.Finite,
 	revision: Schema.Finite,
@@ -43,7 +44,7 @@ export function reviewFiles<S extends Schema.Top>(schema: S) {
 				diff: schema,
 				rows: Schema.Array(DiffRowSchema),
 				gutterWidth: Schema.String,
-				version: Schema.Finite,
+				version: Schema.NullOr(Schema.Finite),
 			}),
 		]),
 	);
@@ -51,7 +52,7 @@ export function reviewFiles<S extends Schema.Top>(schema: S) {
 
 export function prepareReviewFile<
 	D extends FileDiff | { readonly diff: FileDiff },
->(diff: D, version: number) {
+>(diff: D, version: number | null) {
 	const rows = flattenDiffRows("diff" in diff ? diff.diff : diff);
 	return { diff, rows, gutterWidth: computeDiffGutterWidth(rows), version };
 }
@@ -60,6 +61,7 @@ export function initialReview(generation = 0): Review {
 	return {
 		generation,
 		loadingKey: null,
+		supersededGeneration: null,
 		target: null,
 		jump: 0,
 		revision: 0,
@@ -98,14 +100,43 @@ export function toggleReviewFile(review: Review, key: string): Review {
 }
 
 export function requestDiff(review: Review, key: string): Review {
-	return { ...review, loadingKey: key, generation: review.generation + 1 };
+	return {
+		...review,
+		loadingKey: key,
+		generation: review.generation + 1,
+		supersededGeneration:
+			review.loadingKey === null
+				? review.supersededGeneration
+				: review.generation,
+	};
 }
 
 // A response that arrives after its placeholder left the window must not resize it.
-export function finishReviewRequest(review: Review) {
+export function finishReviewRequest(
+	review: Review,
+	generation: number,
+	key = review.loadingKey,
+) {
+	if (generation === review.supersededGeneration) {
+		// Free the second slot and measure again in case the reader has moved on.
+		return {
+			review: {
+				...review,
+				supersededGeneration: null,
+				revision: review.revision + 1,
+			},
+			key: null,
+		};
+	}
+	if (
+		generation !== review.generation ||
+		key === null ||
+		key !== review.loadingKey
+	)
+		return { review, key: null };
 	return {
 		review: { ...review, loadingKey: null, revision: review.revision + 1 },
-		visible: review.window.files.some((file) => file.key === review.loadingKey),
+		key: review.window.files.some((file) => file.key === key) ? key : null,
 	};
 }
 
@@ -155,19 +186,25 @@ export function measureReview<T>(
 	};
 }
 
-// Serialize prefetches. A jump can supersede an in-flight request.
+// Serialize nearby reads. Only the active file can supersede an offscreen read.
 export function nextReviewFile(
 	review: Review,
-	files: Readonly<Record<string, { readonly version: number }>>,
+	files: Readonly<Record<string, { readonly version: number | null }>>,
 	version: number,
 	skip?: ReadonlySet<string>,
 ) {
-	if (review.loadingKey !== null) return null;
 	const needsDiff = (key: string) =>
 		!skip?.has(key) &&
 		(files[key] === undefined ||
 			(files[key].version !== version && !review.collapsed.includes(key)));
 	const active = review.window.activeKey;
+	if (review.loadingKey !== null) {
+		if (review.supersededGeneration !== null) return null;
+		const nearby = review.window.files.some(
+			({ key }) => key === review.loadingKey,
+		);
+		return !nearby && active !== null && needsDiff(active) ? active : null;
+	}
 	if (active !== null && needsDiff(active)) return active;
 	return review.window.files.find(({ key }) => needsDiff(key))?.key ?? null;
 }
