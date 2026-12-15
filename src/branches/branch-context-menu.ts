@@ -173,14 +173,16 @@ export function renderBranchContextMenu<Msg>(
 							action: "checkout-branch",
 							text: `Checkout ${branchName}`,
 							onClick: handlers.onCheckoutLocalBranch(branchName, isLossyName),
+							disabled: actionDisabled,
+							title: lossyTitle,
 						}
 					: {
 							action: "open-worktree",
 							text: `Open worktree ${worktree.name}`,
 							onClick: handlers.onOpenWorktree(worktree),
+							disabled: false,
+							title: undefined,
 						}),
-				disabled: actionDisabled,
-				title: lossyTitle,
 				enabledOrder,
 				onNavigate: handlers.onNavigate,
 			});

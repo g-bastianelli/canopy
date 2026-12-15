@@ -69,7 +69,6 @@ export function planWorktreeActivation(
 	model: RepositoryShellModel,
 	repositoryId: string,
 	worktree: WorktreeActivation,
-	repositoryBusy: boolean,
 ): {
 	readonly patch: Partial<RepositoryShellModel>;
 	readonly command: ReturnType<typeof OpenWorktree.make> | null;
@@ -105,14 +104,10 @@ export function planWorktreeActivation(
 		};
 	}
 
-	// Switching closes the source session, which would hide a running operation's
-	// result and reject any activation still aimed at that session.
-	if (worktree.destination === "canopy" && repositoryBusy) {
-		return null;
-	}
+	// A Canopy switch closes the source session, so nothing else can start from it.
 	const opening = model.openingWorktree;
 	if (
-		opening !== null &&
+		opening?.repositoryId === repositoryId &&
 		(opening.destination === "canopy" ||
 			(worktree.destination === "paradev" && opening.path === worktree.path))
 	) {
@@ -124,6 +119,7 @@ export function planWorktreeActivation(
 			...clearStaleWorktreeError,
 			worktreeActivationRevision: nextRevision,
 			openingWorktree: {
+				repositoryId,
 				destination: worktree.destination,
 				path: worktree.path,
 				activationRevision: nextRevision,

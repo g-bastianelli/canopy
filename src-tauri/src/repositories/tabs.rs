@@ -12,6 +12,7 @@ use ts_rs::TS;
 
 use crate::git::error::CommandError;
 use crate::git::runner::ProcessRunner;
+use crate::repositories::events::OperationStartedEvent;
 use crate::repositories::registry::{
     RepositoryId, RepositoryRegistry, RepositorySession, display_name_for_path,
 };
@@ -172,6 +173,45 @@ impl TabState {
             active_tab_id: self.active_tab_id.clone(),
             revision: self.snapshot_revision,
         }
+    }
+
+    /// Finds the tab that `path` takes over: its own when already open, else the
+    /// active `source` tab. `None` appends a new tab.
+    fn slot_for(
+        &self,
+        path: &Path,
+        source: Option<&RepositoryId>,
+        source_operation: Option<&OperationStartedEvent>,
+    ) -> Result<Option<usize>, CommandError> {
+        // A slow worktree lookup must never replace a different or closed tab.
+        let source_slot = source
+            .map(|source| {
+                self.tabs
+                    .iter()
+                    .position(|tab| {
+                        matches!(tab, StoredTab::Open { id, repository, .. }
+                            if &repository.id == source && Some(id) == self.active_tab_id.as_ref())
+                    })
+                    .ok_or_else(|| CommandError::internal("The source tab is no longer active."))
+            })
+            .transpose()?;
+        let existing = self.tabs.iter().position(|tab| match tab {
+            StoredTab::Open { canonical_path, .. } => canonical_path == path,
+            StoredTab::NotFound {
+                path: stored_path, ..
+            } => Path::new(stored_path) == path,
+        });
+        // Replacing the source closes its session, which would hide the result of
+        // an operation still running there.
+        if existing.is_none()
+            && let Some(running) = source_operation
+        {
+            return Err(CommandError::internal(format!(
+                "Unavailable while {} is running.",
+                running.operation
+            )));
+        }
+        Ok(existing.or(source_slot))
     }
 
     fn bump_snapshot(&mut self) -> TabsSnapshot {
@@ -382,28 +422,16 @@ impl TabManager {
         tauri::async_runtime::spawn(async move {
             let _drain_guard = drain_guard;
             let _op_guard = op_guard;
+            let source_operation = source.as_ref().and_then(|source| {
+                repositories
+                    .running_operations()
+                    .into_iter()
+                    .find(|running| &running.repository_id == source)
+            });
             let (slot, candidate_persisted, persistence_path) = {
                 let guard = lock_state(&state);
-                // A slow worktree lookup must never replace a different or closed tab.
-                let source_slot = if let Some(source) = &source {
-                    let index = guard.tabs.iter().position(|tab| {
-                        matches!(tab, StoredTab::Open { id, repository, .. }
-                            if &repository.id == source && Some(id) == guard.active_tab_id.as_ref())
-                    });
-                    Some(index.ok_or_else(|| {
-                        CommandError::internal("The source tab is no longer active.")
-                    })?)
-                } else {
-                    None
-                };
-                let existing = guard.tabs.iter().position(|tab| match tab {
-                    StoredTab::Open {
-                        canonical_path: path,
-                        ..
-                    } => path == &canonical_path,
-                    StoredTab::NotFound { path, .. } => Path::new(path) == canonical_path,
-                });
-                let slot = existing.or(source_slot);
+                let slot =
+                    guard.slot_for(&canonical_path, source.as_ref(), source_operation.as_ref())?;
                 let mut next_paths: Vec<String> =
                     guard.tabs.iter().map(StoredTab::persisted_path).collect();
                 let canonical_string = canonical_path.to_string_lossy().into_owned();
@@ -451,6 +479,7 @@ impl TabManager {
             if let Some(StoredTab::Open { repository, .. }) = replaced
                 && repository.id != session_id
             {
+                repositories.carry_auto_fetch_timer(&repository.id, &session_id);
                 let _ = repositories.close(&repository.id);
             }
             repositories

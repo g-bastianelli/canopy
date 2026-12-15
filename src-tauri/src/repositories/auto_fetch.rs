@@ -20,9 +20,8 @@ struct CoordinatorInner {
     active_mutations: usize,
     fetch_in_flight: bool,
     running_fetch: Option<Arc<ProcessCancelToken>>,
-    manual_fetch_completed_at: HashMap<RepositoryId, Instant>,
-    /// Outlives each worker, so switching worktrees in a tab keeps the timer.
-    timer_started_at: Option<Instant>,
+    /// Start of each session's current interval: tab open or last fetch.
+    timer_started_at: HashMap<RepositoryId, Instant>,
 }
 
 /// Coordinates per-repository user mutating operations with background
@@ -69,22 +68,21 @@ impl AutoFetchCoordinator {
         }
     }
 
-    fn timer_start(&self) -> Instant {
-        *self
-            .inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .timer_started_at
-            .get_or_insert_with(Instant::now)
-    }
-
-    fn restart_timer(&self) -> Instant {
-        let now = Instant::now();
+    fn restart_timer(&self, repository_id: &RepositoryId) {
         self.inner
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .timer_started_at = Some(now);
-        now
+            .timer_started_at
+            .insert(repository_id.clone(), Instant::now());
+    }
+
+    /// Hands the timer of a session replaced in its tab to the new session, so
+    /// switching worktrees never postpones the next automatic fetch (AC-039).
+    pub(crate) fn carry_timer(&self, from: &RepositoryId, to: &RepositoryId) {
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(started_at) = guard.timer_started_at.remove(from) {
+            guard.timer_started_at.insert(to.clone(), started_at);
+        }
     }
 
     pub(crate) fn notify_all(&self) {
@@ -114,11 +112,9 @@ impl Drop for UserMutationGuard {
             .unwrap_or_else(PoisonError::into_inner);
         guard.active_mutations = guard.active_mutations.saturating_sub(1);
         if self.record_manual_fetch {
-            let now = Instant::now();
-            guard.timer_started_at = Some(now);
             guard
-                .manual_fetch_completed_at
-                .insert(self.repository_id.clone(), now);
+                .timer_started_at
+                .insert(self.repository_id.clone(), Instant::now());
         }
         self.coordinator.cv.notify_all();
     }
@@ -342,11 +338,7 @@ impl WorkerContext {
     }
 }
 
-fn acquire_fetch_slot(
-    ctx: &WorkerContext,
-    last_fetch_at: &mut Instant,
-) -> Option<Arc<ProcessCancelToken>> {
-    let mut next_due = *last_fetch_at + ctx.interval;
+fn acquire_fetch_slot(ctx: &WorkerContext) -> Option<Arc<ProcessCancelToken>> {
     let mut guard = ctx
         .coordinator
         .inner
@@ -358,17 +350,12 @@ fn acquire_fetch_slot(
             return None;
         }
 
-        if let Some(manual_at) = guard
-            .manual_fetch_completed_at
-            .get(&ctx.repository_id)
-            .copied()
-            && manual_at > *last_fetch_at
-        {
-            *last_fetch_at = manual_at;
-            next_due = *last_fetch_at + ctx.interval;
-        }
-
         let now = Instant::now();
+        let next_due = *guard
+            .timer_started_at
+            .entry(ctx.repository_id.clone())
+            .or_insert(now)
+            + ctx.interval;
         if now < next_due {
             let remaining = next_due.saturating_duration_since(now);
             let (next_guard, _) = ctx
@@ -403,9 +390,7 @@ fn acquire_fetch_slot(
 }
 
 fn run_auto_fetch_loop(ctx: &WorkerContext) {
-    let mut last_fetch_at = ctx.coordinator.timer_start();
-
-    while let Some(cancel_token) = acquire_fetch_slot(ctx, &mut last_fetch_at) {
+    while let Some(cancel_token) = acquire_fetch_slot(ctx) {
         let in_flight_guard = FetchInFlightGuard {
             coordinator: Arc::clone(&ctx.coordinator),
             worker_cancel: Arc::clone(&ctx.worker_cancel),
@@ -416,7 +401,7 @@ fn run_auto_fetch_loop(ctx: &WorkerContext) {
 
         let stopped = ctx.is_stopped();
         if !stopped {
-            last_fetch_at = ctx.coordinator.restart_timer();
+            ctx.coordinator.restart_timer(&ctx.repository_id);
             match outcome {
                 CancellableGitOutcome::Cancelled => {
                     // Preempted by a user mutating action (AC-080): emit no failure
@@ -444,20 +429,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_timer_outlives_a_worker_and_restarts_after_a_manual_fetch() {
+    fn a_replaced_session_hands_over_its_timer_and_other_sessions_keep_theirs() {
         let coordinator = Arc::new(AutoFetchCoordinator::new());
-        let repository_id: RepositoryId =
-            serde_json::from_str("\"repo-1\"").expect("repository id");
-        let started_at = coordinator.timer_start();
+        let [first, second, other]: [RepositoryId; 3] =
+            serde_json::from_str(r#"["repo-1", "repo-2", "repo-3"]"#).expect("repository ids");
+        let timer = |id: &RepositoryId| {
+            let guard = coordinator.inner.lock().expect("coordinator");
+            guard.timer_started_at.get(id).copied()
+        };
+
+        coordinator.restart_timer(&first);
+        let started_at = timer(&first);
+        assert!(started_at.is_some());
+        coordinator.carry_timer(&first, &second);
+        assert_eq!(timer(&second), started_at);
+        assert_eq!(timer(&first), None);
+        assert_eq!(timer(&other), None);
+
         thread::sleep(Duration::from_millis(2));
-        assert_eq!(coordinator.timer_start(), started_at);
-
-        drop(coordinator.begin_user_mutation(&repository_id));
-        assert_eq!(coordinator.timer_start(), started_at);
-
-        let mut guard = coordinator.begin_user_mutation(&repository_id);
+        let mut guard = coordinator.begin_user_mutation(&second);
         guard.mark_manual_fetch();
         drop(guard);
-        assert!(coordinator.timer_start() > started_at);
+        assert!(timer(&second) > started_at);
     }
 }

@@ -83,6 +83,7 @@ export const RepositoryShellModel = Schema.Struct({
 	worktreeNotice: Schema.NullOr(WorktreeNotice),
 	openingWorktree: Schema.NullOr(
 		Schema.Struct({
+			repositoryId: Schema.String,
 			destination: WorktreeDestinationSchema,
 			path: Schema.String,
 			activationRevision: Schema.Finite,

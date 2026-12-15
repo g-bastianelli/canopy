@@ -258,12 +258,23 @@ mod tests {
     use super::*;
     use crate::git::graph::read_graph_snapshot;
     use crate::git::runner::GitRunMode;
+    use crate::repositories::events::{
+        OperationFinishedEvent, OperationStartedEvent, RepositoryChangedEvent, RepositoryEventSink,
+    };
     use crate::repositories::tabs::TabEntry;
     use crate::shell_env::{ExecutableKind, PathSource, ResolvedExecutables, ShellEnv};
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
     use tempfile::TempDir;
+
+    struct SilentEventSink;
+
+    impl RepositoryEventSink for SilentEventSink {
+        fn emit_repository_changed(&self, _payload: &RepositoryChangedEvent) {}
+        fn emit_operation_started(&self, _payload: &OperationStartedEvent) {}
+        fn emit_operation_finished(&self, _payload: &OperationFinishedEvent) {}
+    }
 
     fn detect_git_path() -> PathBuf {
         let env = ShellEnv::detect();
@@ -665,6 +676,60 @@ exit 1"#
                 .expect("focus detached");
             assert_eq!(snapshot.active_tab_id, other.active_tab_id);
             assert_eq!(snapshot.tabs, other.tabs);
+        });
+    }
+
+    #[test]
+    fn a_running_operation_keeps_its_tab_but_still_allows_focusing_an_open_worktree() {
+        tauri::async_runtime::block_on(async {
+            let fx = MultiWorktreeFixture::new().await;
+            let detached = fx
+                .tabs
+                .open(
+                    &fx.base_runner,
+                    &fx.repositories,
+                    PathBuf::from(&fx.detached_wt_str),
+                )
+                .await
+                .expect("open detached");
+            fx.tabs
+                .set_active(&fx.primary_tab_id, None, None)
+                .await
+                .expect("select primary");
+
+            let (started, wait_started) = std::sync::mpsc::channel();
+            let (release, wait_release) = std::sync::mpsc::channel::<()>();
+            let (repositories, id) = (Arc::clone(&fx.repositories), fx.primary_repo_id.clone());
+            let sink: Arc<dyn RepositoryEventSink> = Arc::new(SilentEventSink);
+            let push = tauri::async_runtime::spawn(async move {
+                repositories
+                    .run_mutating_operation(&id, "push", &sink, move |_| {
+                        started.send(()).expect("announce start");
+                        wait_release.recv().expect("wait for release");
+                        Ok(())
+                    })
+                    .await
+            });
+            wait_started.recv().expect("push started");
+
+            let switch = |path: &str| {
+                fx.tabs.open_worktree(
+                    &fx.base_runner,
+                    &fx.repositories,
+                    &fx.primary_repo_id,
+                    PathBuf::from(path),
+                )
+            };
+            let refused = switch(&fx.branch_wt_str)
+                .await
+                .expect_err("push is running");
+            assert!(refused.message.contains("while push is running"));
+            assert!(fx.repositories.path_for(&fx.primary_repo_id).is_ok());
+            let focused = switch(&fx.detached_wt_str).await.expect("focus detached");
+            assert_eq!(focused.active_tab_id, detached.active_tab_id);
+
+            release.send(()).expect("release push");
+            push.await.expect("join push").expect("push succeeds");
         });
     }
 

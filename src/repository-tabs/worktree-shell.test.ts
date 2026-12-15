@@ -23,7 +23,12 @@ function modelOpening(destination: WorktreeActivation["destination"]) {
 	return {
 		...createInitialShellModel(),
 		worktreeActivationRevision: 1,
-		openingWorktree: { destination, path: "/wt-a", activationRevision: 1 },
+		openingWorktree: {
+			repositoryId: "repo-1",
+			destination,
+			path: "/wt-a",
+			activationRevision: 1,
+		},
 	};
 }
 
@@ -34,19 +39,13 @@ describe("planWorktreeActivation", () => {
 			model,
 			"repo-1",
 			activation("canopy", "/wt-a"),
-			false,
 		);
 		expect(planned?.command?.args).toMatchObject({
 			destination: "canopy",
 			activationRevision: 2,
 		});
 		expect(
-			planWorktreeActivation(
-				model,
-				"repo-1",
-				activation("paradev", "/wt-a"),
-				false,
-			),
+			planWorktreeActivation(model, "repo-1", activation("paradev", "/wt-a")),
 		).toBeNull();
 	});
 
@@ -57,30 +56,16 @@ describe("planWorktreeActivation", () => {
 					modelOpening("canopy"),
 					"repo-1",
 					activation(destination, "/wt-b"),
-					false,
 				),
 			).toBeNull();
 		}
-	});
-
-	it("keeps the source session while one of its operations is running", () => {
-		const model = createInitialShellModel();
 		expect(
 			planWorktreeActivation(
-				model,
-				"repo-1",
-				activation("canopy", "/wt-a"),
-				true,
-			),
-		).toBeNull();
-		expect(
-			planWorktreeActivation(
-				model,
-				"repo-1",
-				activation("paradev", "/wt-a"),
-				true,
-			)?.command,
-		).not.toBeNull();
+				modelOpening("canopy"),
+				"repo-2",
+				activation("paradev", "/wt-b"),
+			)?.command?.args,
+		).toMatchObject({ repositoryId: "repo-2" });
 	});
 
 	it("settles only the activation that finished", () => {

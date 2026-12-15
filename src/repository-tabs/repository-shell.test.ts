@@ -2013,47 +2013,6 @@ describe("RepositoryShell Scene", () => {
 			}),
 	);
 
-	it.effect("keeps the source tab while its push is running", () =>
-		Effect.gen(function* () {
-			const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
-			scene
-				.shared(OperationStateKey, {
-					runningByRepository: { "repo-1": "push" },
-				})
-				.shared(SyncStateKey, EMPTY_SYNC_STATE)
-				.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
-				.expectExact(LoadEnvironment.make({}))
-				.resolve(
-					LoadEnvironment,
-					RepositoryShellMessage.SucceededLoadEnvironment({
-						executables: installedEnv,
-					}),
-				)
-				.expectExact(RestoreTabs.make({}))
-				.resolve(
-					RestoreTabs,
-					RepositoryShellMessage.SucceededRestoreTabs({
-						snapshot: twoTabsSnapshot,
-					}),
-				)
-				.childEmit(
-					GraphView,
-					"repo-1",
-					GraphViewEvents.WorktreeActivated({
-						repositoryId: "repo-1",
-						worktree: {
-							destination: "canopy",
-							name: "wt-branch",
-							path: "/repos/wt-branch",
-							isMissing: false,
-							missingReason: null,
-						},
-					}),
-				)
-				.expectNone();
-		}),
-	);
-
 	it.effect(
 		"preserves a newer missing-worktree notice when an earlier Paradev open fails",
 		() =>

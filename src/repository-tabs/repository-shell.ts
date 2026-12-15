@@ -2,7 +2,7 @@ import { Component, Subscription } from "effect/ui";
 import { Html, HtmlSubscription } from "effect/ui/html";
 import { PullRequestStateKey } from "../pull-requests";
 import { SyncStateKey } from "../sync";
-import { OperationStateKey, readOperationGate } from "./operation-gate";
+import { OperationStateKey } from "./operation-gate";
 import { pushUpdateHandlers } from "./repository-shell-push";
 import {
 	applySetActiveFailure,
@@ -198,13 +198,7 @@ export const RepositoryShellNoDeps = Html.component({
 			}),
 		ClickedDismissError: ($) => $.evolve({ shellError: null }),
 		ActivatedWorktree: ($, { repositoryId, worktree }) => {
-			const planned = planWorktreeActivation(
-				$.model,
-				repositoryId,
-				worktree,
-				readOperationGate($.reads.operations, repositoryId).busy ||
-					repositoryId in $.model.pendingSyncByRepository,
-			);
+			const planned = planWorktreeActivation($.model, repositoryId, worktree);
 			if (planned === null) {
 				return $.model;
 			}

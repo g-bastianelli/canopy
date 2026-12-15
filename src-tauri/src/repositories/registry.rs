@@ -294,6 +294,12 @@ impl RepositoryRegistry {
         }
     }
 
+    pub(crate) fn carry_auto_fetch_timer(&self, from: &RepositoryId, to: &RepositoryId) {
+        if let Ok(handle) = self.handle_for(to) {
+            handle.auto_fetch_coordinator.carry_timer(from, to);
+        }
+    }
+
     /// Stops all active watchers and automatic-fetch workers without removing
     /// persisted tabs (called during registry teardown and app exit).
     pub(crate) fn shutdown(&self) {
