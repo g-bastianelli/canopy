@@ -84,6 +84,7 @@ export function renderBranchContextMenu<Msg>(
 			isCurrentHead,
 			isLossyName,
 			remoteBranches,
+			worktree,
 			commitHash,
 			commitSubject,
 		}) => {
@@ -166,10 +167,20 @@ export function renderBranchContextMenu<Msg>(
 				return [deleteBtn, ...remoteDeleteEntries, separator(), createBtn];
 			}
 			const checkoutBtn = renderCheckoutItem(h, {
-				label: branchName,
+				// Git refuses to check out a branch that another worktree holds.
+				...(worktree === undefined
+					? {
+							action: "checkout-branch",
+							text: `Checkout ${branchName}`,
+							onClick: handlers.onCheckoutLocalBranch(branchName, isLossyName),
+						}
+					: {
+							action: "open-worktree",
+							text: `Open worktree ${worktree.name}`,
+							onClick: handlers.onOpenWorktree(worktree),
+						}),
 				disabled: actionDisabled,
 				title: lossyTitle,
-				onClick: handlers.onCheckoutLocalBranch(branchName, isLossyName),
 				enabledOrder,
 				onNavigate: handlers.onNavigate,
 			});
@@ -240,7 +251,8 @@ export function renderBranchContextMenu<Msg>(
 			};
 			return [
 				renderCheckoutItem(h, {
-					label: displayName,
+					action: "checkout-branch",
+					text: `Checkout ${displayName}`,
 					disabled: checkoutDisabled,
 					title: checkoutTitle,
 					onClick: handlers.onCheckoutRemoteBranch(

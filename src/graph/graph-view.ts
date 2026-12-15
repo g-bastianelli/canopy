@@ -181,7 +181,7 @@ export const GraphViewNoDeps = Html.component({
 				transitions.transitionSelectedParentCommit($.model, hash),
 			),
 		ClickedWorktree: ($, { worktree }) =>
-			$.evolve(CLEAR_OVERFLOW_PATCH).emit(
+			$.evolve({ ...CLEAR_OVERFLOW_PATCH, contextMenu: null }).emit(
 				GraphViewEvents.WorktreeActivated({
 					repositoryId: $.props.repositoryId,
 					worktree,

@@ -9,6 +9,7 @@ import {
 import {
 	OpenWorktreeResultSchema,
 	WorktreeActivation,
+	WorktreeDestinationSchema,
 	WorktreeNotice,
 } from "../worktrees";
 import {
@@ -80,7 +81,13 @@ export const RepositoryShellModel = Schema.Struct({
 		Schema.Finite,
 	),
 	worktreeNotice: Schema.NullOr(WorktreeNotice),
-	openingWorktreePath: Schema.NullOr(Schema.String),
+	openingWorktree: Schema.NullOr(
+		Schema.Struct({
+			destination: WorktreeDestinationSchema,
+			path: Schema.String,
+			activationRevision: Schema.Finite,
+		}),
+	),
 	worktreeActivationRevision: Schema.Finite,
 	paradevAvailable: Schema.Boolean,
 	openingFolder: Schema.Boolean,
@@ -127,12 +134,10 @@ export const RepositoryShellMessage = UiSchema.TaggedEnum({
 	},
 	SucceededOpenWorktree: {
 		result: OpenWorktreeResultSchema,
-		worktreePath: Schema.String,
 		activationRevision: Schema.Finite,
 	},
 	FailedOpenWorktree: {
 		error: CommandErrorSchema,
-		worktreePath: Schema.String,
 		activationRevision: Schema.Finite,
 	},
 	ClickedDismissWorktreeNotice: {},
@@ -231,7 +236,7 @@ export function createInitialShellModel(): RepositoryShellModel {
 		expandedAutoFetchErrorRepositoryId: null,
 		dismissedPrNoticeRevisionByRepository: {},
 		worktreeNotice: null,
-		openingWorktreePath: null,
+		openingWorktree: null,
 		worktreeActivationRevision: 0,
 		paradevAvailable: false,
 		openingFolder: false,

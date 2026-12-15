@@ -2,7 +2,7 @@ import { Component, Subscription } from "effect/ui";
 import { Html, HtmlSubscription } from "effect/ui/html";
 import { PullRequestStateKey } from "../pull-requests";
 import { SyncStateKey } from "../sync";
-import { OperationStateKey } from "./operation-gate";
+import { OperationStateKey, readOperationGate } from "./operation-gate";
 import { pushUpdateHandlers } from "./repository-shell-push";
 import {
 	applySetActiveFailure,
@@ -36,6 +36,7 @@ import {
 	applyWorktreeOpenResult,
 	OpenWorktree,
 	planWorktreeActivation,
+	settleOpeningWorktree,
 } from "./worktree-shell";
 
 export {
@@ -197,21 +198,23 @@ export const RepositoryShellNoDeps = Html.component({
 			}),
 		ClickedDismissError: ($) => $.evolve({ shellError: null }),
 		ActivatedWorktree: ($, { repositoryId, worktree }) => {
-			const planned = planWorktreeActivation($.model, repositoryId, worktree);
+			const planned = planWorktreeActivation(
+				$.model,
+				repositoryId,
+				worktree,
+				readOperationGate($.reads.operations, repositoryId).busy ||
+					repositoryId in $.model.pendingSyncByRepository,
+			);
 			if (planned === null) {
 				return $.model;
 			}
 			const next = $.evolve(planned.patch);
 			return planned.command !== null ? next.run(planned.command) : next;
 		},
-		SucceededOpenWorktree: (
-			$,
-			{ result, worktreePath, activationRevision },
-		) => {
+		SucceededOpenWorktree: ($, { result, activationRevision }) => {
 			const { patch, focusTargetTabId } = applyWorktreeOpenResult(
 				$.model,
 				result,
-				worktreePath,
 				activationRevision,
 			);
 			const next = $.evolve(patch);
@@ -219,12 +222,9 @@ export const RepositoryShellNoDeps = Html.component({
 				? next
 				: next.run(makeFocusCommand(focusTargetTabId));
 		},
-		FailedOpenWorktree: ($, { error, worktreePath, activationRevision }) =>
+		FailedOpenWorktree: ($, { error, activationRevision }) =>
 			$.evolve({
-				openingWorktreePath:
-					$.model.openingWorktreePath === worktreePath
-						? null
-						: $.model.openingWorktreePath,
+				openingWorktree: settleOpeningWorktree($.model, activationRevision),
 				...(activationRevision === $.model.worktreeActivationRevision
 					? { shellError: { action: "Open worktree", error } }
 					: {}),

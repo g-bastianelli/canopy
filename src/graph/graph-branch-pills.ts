@@ -97,6 +97,10 @@ export function renderBranchPillWithMenu(
 	} | null,
 	isOpener = false,
 ): View.Content<GraphViewMessage> {
+	const worktree =
+		options.worktree === undefined
+			? undefined
+			: toWorktreeActivation(options.worktree, "canopy");
 	const rawBase = h.span
 		.key(options.key)
 		.class(
@@ -106,9 +110,9 @@ export function renderBranchPillWithMenu(
 		)
 		.attrs({
 			title:
-				options.worktree === undefined
+				worktree === undefined
 					? options.title
-					: `${options.title} — Double-click to open worktree ${options.worktree.name} in Canopy`,
+					: `${options.title} — Double-click to open worktree ${worktree.name} in Canopy`,
 			"data-ref-kind": options.isCurrentHead ? "head" : "local",
 			"data-branch-name": options.labelName,
 			...(options.hasRemote ? { "data-has-remote": "true" } : {}),
@@ -127,10 +131,8 @@ export function renderBranchPillWithMenu(
 		!options.isCurrentHead && commitContext !== null
 			? base.on(
 					"dblclick",
-					options.worktree !== undefined
-						? GraphViewMessage.ClickedWorktree({
-								worktree: toWorktreeActivation(options.worktree, "canopy"),
-							})
+					worktree !== undefined
+						? GraphViewMessage.ClickedWorktree({ worktree })
 						: GraphViewMessage.RequestedCheckoutLocalBranch({
 								branchName: options.labelName,
 								isLossyName: options.isLossyName,
@@ -140,33 +142,23 @@ export function renderBranchPillWithMenu(
 	if (commitContext === null) {
 		return withDblClick;
 	}
-	const keyboardOpen = GraphViewMessage.OpenedBranchMenu({
-		branchName: options.labelName,
-		isCurrentHead: options.isCurrentHead,
-		isLossyName: options.isLossyName,
-		remoteBranches: options.remoteBranches,
-		commitHash: commitContext.commitHash,
-		commitSubject: commitContext.commitSubject,
-		x: 24,
-		y: 24,
-	});
+	const openMenu = (x: number, y: number) =>
+		GraphViewMessage.OpenedBranchMenu({
+			branchName: options.labelName,
+			isCurrentHead: options.isCurrentHead,
+			isLossyName: options.isLossyName,
+			remoteBranches: options.remoteBranches,
+			...(worktree !== undefined ? { worktree } : {}),
+			commitHash: commitContext.commitHash,
+			commitSubject: commitContext.commitSubject,
+			x,
+			y,
+		});
 	return withDblClick
-		.on(
-			"contextmenu",
-			({ x, y }) =>
-				GraphViewMessage.OpenedBranchMenu({
-					branchName: options.labelName,
-					isCurrentHead: options.isCurrentHead,
-					isLossyName: options.isLossyName,
-					remoteBranches: options.remoteBranches,
-					commitHash: commitContext.commitHash,
-					commitSubject: commitContext.commitSubject,
-					x,
-					y,
-				}),
-			{ preventDefault: true },
-		)
-		.on("keydown", makePillShortcuts(keyboardOpen), { preventDefault: true });
+		.on("contextmenu", ({ x, y }) => openMenu(x, y), { preventDefault: true })
+		.on("keydown", makePillShortcuts(openMenu(24, 24)), {
+			preventDefault: true,
+		});
 }
 
 export function renderRemoteBranchPillWithMenu(

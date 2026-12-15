@@ -21,6 +21,8 @@ struct CoordinatorInner {
     fetch_in_flight: bool,
     running_fetch: Option<Arc<ProcessCancelToken>>,
     manual_fetch_completed_at: HashMap<RepositoryId, Instant>,
+    /// Outlives each worker, so switching worktrees in a tab keeps the timer.
+    timer_started_at: Option<Instant>,
 }
 
 /// Coordinates per-repository user mutating operations with background
@@ -67,6 +69,24 @@ impl AutoFetchCoordinator {
         }
     }
 
+    fn timer_start(&self) -> Instant {
+        *self
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .timer_started_at
+            .get_or_insert_with(Instant::now)
+    }
+
+    fn restart_timer(&self) -> Instant {
+        let now = Instant::now();
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .timer_started_at = Some(now);
+        now
+    }
+
     pub(crate) fn notify_all(&self) {
         self.cv.notify_all();
     }
@@ -94,9 +114,11 @@ impl Drop for UserMutationGuard {
             .unwrap_or_else(PoisonError::into_inner);
         guard.active_mutations = guard.active_mutations.saturating_sub(1);
         if self.record_manual_fetch {
+            let now = Instant::now();
+            guard.timer_started_at = Some(now);
             guard
                 .manual_fetch_completed_at
-                .insert(self.repository_id.clone(), Instant::now());
+                .insert(self.repository_id.clone(), now);
         }
         self.coordinator.cv.notify_all();
     }
@@ -381,7 +403,7 @@ fn acquire_fetch_slot(
 }
 
 fn run_auto_fetch_loop(ctx: &WorkerContext) {
-    let mut last_fetch_at = Instant::now();
+    let mut last_fetch_at = ctx.coordinator.timer_start();
 
     while let Some(cancel_token) = acquire_fetch_slot(ctx, &mut last_fetch_at) {
         let in_flight_guard = FetchInFlightGuard {
@@ -391,10 +413,10 @@ fn run_auto_fetch_loop(ctx: &WorkerContext) {
 
         ctx.publish_status(AutoFetchState::Running);
         let outcome = fetch::run_cancellable_fetch(&ctx.runner, &ctx.repo_path, &cancel_token);
-        last_fetch_at = Instant::now();
 
         let stopped = ctx.is_stopped();
         if !stopped {
+            last_fetch_at = ctx.coordinator.restart_timer();
             match outcome {
                 CancellableGitOutcome::Cancelled => {
                     // Preempted by a user mutating action (AC-080): emit no failure
@@ -414,5 +436,28 @@ fn run_auto_fetch_loop(ctx: &WorkerContext) {
         if stopped {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_timer_outlives_a_worker_and_restarts_after_a_manual_fetch() {
+        let coordinator = Arc::new(AutoFetchCoordinator::new());
+        let repository_id: RepositoryId =
+            serde_json::from_str("\"repo-1\"").expect("repository id");
+        let started_at = coordinator.timer_start();
+        thread::sleep(Duration::from_millis(2));
+        assert_eq!(coordinator.timer_start(), started_at);
+
+        drop(coordinator.begin_user_mutation(&repository_id));
+        assert_eq!(coordinator.timer_start(), started_at);
+
+        let mut guard = coordinator.begin_user_mutation(&repository_id);
+        guard.mark_manual_fetch();
+        drop(guard);
+        assert!(coordinator.timer_start() > started_at);
     }
 }

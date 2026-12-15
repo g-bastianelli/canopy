@@ -5457,6 +5457,31 @@ describe("GraphView HtmlScene", () => {
 							},
 						}),
 					)
+					// Keyboard users reach the same switch from the branch menu, in place of a checkout git refuses.
+					.keydown(Locator.attr("data-branch-name", "feat/merged"), "F10", {
+						shift: true,
+					})
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(HtmlLocator.role("menuitem", { name: /^Checkout/u }))
+					.toBeAbsent()
+					.click(
+						HtmlLocator.role("menuitem", { name: "Open worktree wt-merged" }),
+					)
+					.emitted(
+						GraphViewEvents.WorktreeActivated({
+							repositoryId: "repo-pr",
+							worktree: {
+								destination: "canopy",
+								name: worktree.name,
+								path: worktree.path,
+								isMissing: false,
+								missingReason: null,
+							},
+						}),
+					)
+					.expect(HtmlLocator.role("menu"))
+					.toBeAbsent()
 					// Clicking badge opens PR URL without selecting the row if handled cleanly, and surfaces failure banner on error.
 					.click(Locator.attr("data-pr-number", "101"))
 					.expectExact(OpenPullRequestUrl)
