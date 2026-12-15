@@ -841,7 +841,6 @@ describe("generated IPC bindings", () => {
 		const openedTab: OpenWorktreeResult = {
 			kind: "openedInCanopyTab",
 			snapshot: { tabs: [], activeTabId: "tab-1", revision: 1 },
-			paradevError: null,
 		};
 		const missing: OpenWorktreeResult = {
 			kind: "missing",

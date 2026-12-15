@@ -5,6 +5,7 @@ import {
 	describeMissingWorktree,
 	describeUnresolvedWorktree,
 	type WorktreeActivation,
+	WorktreeDestinationSchema,
 	WorktreeIpc,
 } from "../worktrees";
 import {
@@ -17,6 +18,7 @@ export class OpenWorktree extends Command.Service<OpenWorktree>()(
 	"repository-tabs/OpenWorktree",
 	{
 		args: {
+			destination: WorktreeDestinationSchema,
 			repositoryId: Schema.String,
 			worktreePath: Schema.String,
 			activationRevision: Schema.Finite,
@@ -30,24 +32,27 @@ export class OpenWorktree extends Command.Service<OpenWorktree>()(
 			return (args: {
 				readonly repositoryId: string;
 				readonly worktreePath: string;
+				readonly destination: WorktreeActivation["destination"];
 				readonly activationRevision: number;
 			}) =>
-				ipc.openWorktree(args.repositoryId, args.worktreePath).pipe(
-					Effect.match({
-						onSuccess: (result) =>
-							RepositoryShellMessage.SucceededOpenWorktree({
-								result,
-								worktreePath: args.worktreePath,
-								activationRevision: args.activationRevision,
-							}),
-						onFailure: (error) =>
-							RepositoryShellMessage.FailedOpenWorktree({
-								error,
-								worktreePath: args.worktreePath,
-								activationRevision: args.activationRevision,
-							}),
-					}),
-				);
+				ipc
+					.openWorktree(args.repositoryId, args.worktreePath, args.destination)
+					.pipe(
+						Effect.match({
+							onSuccess: (result) =>
+								RepositoryShellMessage.SucceededOpenWorktree({
+									result,
+									worktreePath: args.worktreePath,
+									activationRevision: args.activationRevision,
+								}),
+							onFailure: (error) =>
+								RepositoryShellMessage.FailedOpenWorktree({
+									error,
+									worktreePath: args.worktreePath,
+									activationRevision: args.activationRevision,
+								}),
+						}),
+					);
 		}),
 	);
 }
@@ -59,11 +64,7 @@ function assertNeverResult(value: never): never {
 function isWorktreeShellError(
 	shellError: RepositoryShellModel["shellError"],
 ): boolean {
-	return (
-		shellError !== null &&
-		(shellError.action === "Open worktree in Paradev" ||
-			shellError.action === "Open worktree")
-	);
+	return shellError?.action === "Open worktree";
 }
 
 export function planWorktreeActivation(
@@ -117,6 +118,7 @@ export function planWorktreeActivation(
 			worktreeNotice: null,
 		},
 		command: OpenWorktree.make({
+			destination: worktree.destination,
 			repositoryId,
 			worktreePath: worktree.path,
 			activationRevision: nextRevision,
@@ -159,19 +161,10 @@ export function applyWorktreeOpenResult(
 				model,
 				result.snapshot,
 			);
-			const errorPatch =
-				result.paradevError !== null
-					? {
-							shellError: {
-								action: "Open worktree in Paradev",
-								error: result.paradevError,
-							},
-						}
-					: clearStaleWorktreeError;
 			return {
 				patch: {
 					...patch,
-					...errorPatch,
+					...clearStaleWorktreeError,
 					openingWorktreePath: nextOpeningPath,
 					...(ownsFeedback ? { worktreeNotice: null } : {}),
 				},

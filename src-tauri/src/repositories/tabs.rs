@@ -338,6 +338,27 @@ impl TabManager {
         repositories: &Arc<RepositoryRegistry>,
         path: PathBuf,
     ) -> Result<TabsSnapshot, CommandError> {
+        self.open_path(runner, repositories, path, None).await
+    }
+
+    pub(crate) async fn open_worktree(
+        &self,
+        runner: &Arc<ProcessRunner>,
+        repositories: &Arc<RepositoryRegistry>,
+        source: &RepositoryId,
+        path: PathBuf,
+    ) -> Result<TabsSnapshot, CommandError> {
+        self.open_path(runner, repositories, path, Some(source.clone()))
+            .await
+    }
+
+    async fn open_path(
+        &self,
+        runner: &Arc<ProcessRunner>,
+        repositories: &Arc<RepositoryRegistry>,
+        path: PathBuf,
+        source: Option<RepositoryId>,
+    ) -> Result<TabsSnapshot, CommandError> {
         let runner_clone = Arc::clone(runner);
         let (canonical_path, common_git_dir) =
             spawn_blocking(move || runner_clone.resolve_working_copy_paths(&path))
@@ -361,21 +382,38 @@ impl TabManager {
         tauri::async_runtime::spawn(async move {
             let _drain_guard = drain_guard;
             let _op_guard = op_guard;
-            let (candidate_persisted, persistence_path) = {
+            let (slot, candidate_persisted, persistence_path) = {
                 let guard = lock_state(&state);
+                // A slow worktree lookup must never replace a different or closed tab.
+                let source_slot = if let Some(source) = &source {
+                    let index = guard.tabs.iter().position(|tab| {
+                        matches!(tab, StoredTab::Open { id, repository, .. }
+                            if &repository.id == source && Some(id) == guard.active_tab_id.as_ref())
+                    });
+                    Some(index.ok_or_else(|| {
+                        CommandError::internal("The source tab is no longer active.")
+                    })?)
+                } else {
+                    None
+                };
+                let existing = guard.tabs.iter().position(|tab| match tab {
+                    StoredTab::Open {
+                        canonical_path: path,
+                        ..
+                    } => path == &canonical_path,
+                    StoredTab::NotFound { path, .. } => Path::new(path) == canonical_path,
+                });
+                let slot = existing.or(source_slot);
                 let mut next_paths: Vec<String> =
                     guard.tabs.iter().map(StoredTab::persisted_path).collect();
                 let canonical_string = canonical_path.to_string_lossy().into_owned();
-                if !guard.tabs.iter().any(|tab| match tab {
-                    StoredTab::Open {
-                        canonical_path: existing_path,
-                        ..
-                    } => existing_path == &canonical_path,
-                    StoredTab::NotFound { path, .. } => Path::new(path) == canonical_path,
-                }) {
+                if let Some(index) = slot {
+                    next_paths[index].clone_from(&canonical_string);
+                } else {
                     next_paths.push(canonical_string.clone());
                 }
                 (
+                    slot,
                     PersistedTabs {
                         tabs: next_paths,
                         active_tab: Some(canonical_string),
@@ -389,43 +427,32 @@ impl TabManager {
             let session =
                 repositories.register_repository_paths(canonical_path.clone(), common_git_dir);
             let session_id = session.id.clone();
-            let snapshot = {
+            let (snapshot, replaced) = {
                 let mut guard = lock_state(&state);
-                if let Some(existing_id) = guard.tabs.iter_mut().find_map(|tab| match tab {
-                    StoredTab::Open {
-                        id,
-                        repository,
-                        canonical_path: existing_path,
-                    } if existing_path == &canonical_path => {
-                        *repository = session.clone();
-                        Some(id.clone())
-                    }
-                    _ => None,
-                }) {
-                    guard.active_tab_id = Some(existing_id);
-                } else if let Some(slot) = guard.tabs.iter_mut().find(|tab| match tab {
-                    StoredTab::NotFound { path, .. } => Path::new(path) == canonical_path,
-                    StoredTab::Open { .. } => false,
-                }) {
-                    let id = slot.id().clone();
-                    *slot = StoredTab::Open {
-                        id: id.clone(),
-                        repository: session,
-                        canonical_path,
-                    };
-                    guard.active_tab_id = Some(id);
+                let id = match slot {
+                    Some(index) => guard.tabs[index].id().clone(),
+                    None => guard.next_tab_id(),
+                };
+                let tab = StoredTab::Open {
+                    id: id.clone(),
+                    repository: session,
+                    canonical_path,
+                };
+                let replaced = if let Some(index) = slot {
+                    Some(std::mem::replace(&mut guard.tabs[index], tab))
                 } else {
-                    let id = guard.next_tab_id();
-                    guard.tabs.push(StoredTab::Open {
-                        id: id.clone(),
-                        repository: session,
-                        canonical_path,
-                    });
-                    guard.active_tab_id = Some(id);
-                }
+                    guard.tabs.push(tab);
+                    None
+                };
+                guard.active_tab_id = Some(id);
                 guard.restored = true;
-                guard.bump_snapshot()
+                (guard.bump_snapshot(), replaced)
             };
+            if let Some(StoredTab::Open { repository, .. }) = replaced
+                && repository.id != session_id
+            {
+                let _ = repositories.close(&repository.id);
+            }
             repositories
                 .ensure_watching(&runner_for_watch, &session_id)
                 .await;

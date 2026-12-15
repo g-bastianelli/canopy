@@ -35,13 +35,6 @@ describe("makeWorktreeService", () => {
 							activeTabId: "tab-2",
 							revision: 3,
 						},
-						paradevError: {
-							message: "paradev failed",
-							output: "paradev failed",
-							command: "paradev ws list --local --json",
-							exitCode: 1,
-							failureClass: { kind: "Other" },
-						},
 					},
 					{
 						kind: "missing",
@@ -58,22 +51,46 @@ describe("makeWorktreeService", () => {
 					},
 				});
 
-				const first = yield* service.openWorktree("repo-1", "/repos/wt-1");
-				const second = yield* service.openWorktree("repo-1", "/repos/wt-2");
-				const third = yield* service.openWorktree("repo-1", "/repos/wt-gone");
+				const first = yield* service.openWorktree(
+					"repo-1",
+					"/repos/wt-1",
+					"paradev",
+				);
+				const second = yield* service.openWorktree(
+					"repo-1",
+					"/repos/wt-2",
+					"canopy",
+				);
+				const third = yield* service.openWorktree(
+					"repo-1",
+					"/repos/wt-gone",
+					"canopy",
+				);
 
 				expect(calls).toEqual([
 					{
 						command: "open_worktree",
-						args: { repositoryId: "repo-1", worktreePath: "/repos/wt-1" },
+						args: {
+							repositoryId: "repo-1",
+							worktreePath: "/repos/wt-1",
+							destination: "paradev",
+						},
 					},
 					{
 						command: "open_worktree",
-						args: { repositoryId: "repo-1", worktreePath: "/repos/wt-2" },
+						args: {
+							repositoryId: "repo-1",
+							worktreePath: "/repos/wt-2",
+							destination: "canopy",
+						},
 					},
 					{
 						command: "open_worktree",
-						args: { repositoryId: "repo-1", worktreePath: "/repos/wt-gone" },
+						args: {
+							repositoryId: "repo-1",
+							worktreePath: "/repos/wt-gone",
+							destination: "canopy",
+						},
 					},
 				]);
 				expect(first.kind).toBe("openedInParadev");
@@ -90,7 +107,7 @@ describe("makeWorktreeService", () => {
 					invoke: () => Promise.resolve({ kind: "unknown" }),
 				});
 				const malformed = yield* Effect.flip(
-					malformedService.openWorktree("repo-1", "/repos/wt-1"),
+					malformedService.openWorktree("repo-1", "/repos/wt-1", "paradev"),
 				);
 				expect(malformed.message).toContain("Unexpected IPC response");
 
@@ -105,7 +122,7 @@ describe("makeWorktreeService", () => {
 					invoke: () => Promise.reject(backendError),
 				});
 				const failure = yield* Effect.flip(
-					failingService.openWorktree("repo-1", "/repos/wt-1"),
+					failingService.openWorktree("repo-1", "/repos/wt-1", "paradev"),
 				);
 				expect(failure).toEqual(backendError);
 			}),

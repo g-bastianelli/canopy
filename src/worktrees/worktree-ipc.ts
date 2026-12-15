@@ -4,6 +4,7 @@ import type {
 	CommandError,
 	OpenWorktreeResult,
 	RepositoryId,
+	WorktreeDestination,
 } from "../ipc/bindings";
 import { toCommandError } from "../ipc/command-error";
 import { OpenWorktreeResultSchema } from "./worktree-ipc-schemas";
@@ -19,6 +20,7 @@ export interface WorktreeService {
 	readonly openWorktree: (
 		repositoryId: RepositoryId,
 		worktreePath: string,
+		destination: WorktreeDestination,
 	) => Effect.Effect<OpenWorktreeResult, CommandError>;
 }
 
@@ -26,11 +28,15 @@ export function makeWorktreeService(
 	transport: WorktreeTransport,
 ): WorktreeService {
 	return {
-		openWorktree: (repositoryId, worktreePath) => {
+		openWorktree: (repositoryId, worktreePath, destination) => {
 			const fallbackMessage = `Could not open worktree \`${worktreePath}\`.`;
 			return Effect.tryPromise({
 				try: () =>
-					transport.invoke("open_worktree", { repositoryId, worktreePath }),
+					transport.invoke("open_worktree", {
+						repositoryId,
+						worktreePath,
+						destination,
+					}),
 				catch: (cause) => toCommandError(cause, fallbackMessage),
 			}).pipe(
 				Effect.flatMap((raw) =>

@@ -1,5 +1,6 @@
 import { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
+import paradevIcon from "./paradev.png";
 import {
 	describeWorktreeLabelTitle,
 	type WorktreeLabel,
@@ -69,6 +70,34 @@ function warningTriangleIcon<Msg>(h: Html.H<Msg>, className: string) {
 				stroke: "currentColor",
 				"stroke-width": "1.4",
 				"stroke-linecap": "round",
+			}),
+		);
+}
+
+export function renderParadevButton<Msg>(
+	h: Html.H<Msg>,
+	label: WorktreeLabel,
+	onOpen: Msg,
+): View.Content<Msg> {
+	const title = `Open in Paradev — ${describeWorktreeLabelTitle(label)}`;
+	return h.button
+		.key(`paradev:${label.key}`)
+		.attr("type", "button")
+		.class("paradev-button")
+		.attrs({
+			title,
+			"aria-label": title,
+			"data-worktree-name": label.name,
+		})
+		.on("click", onOpen)
+		.on("keydown", () => undefined)
+		.children(
+			h.img.attrs({
+				src: paradevIcon,
+				alt: "",
+				width: "16",
+				height: "16",
+				draggable: "false",
 			}),
 		);
 }

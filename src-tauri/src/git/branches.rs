@@ -13,7 +13,7 @@ use crate::git::error::{CommandError, FailureClass, combine_output};
 use crate::git::history::is_valid_commit_oid;
 use crate::git::runner::{GitRunMode, ProcessRunner};
 use crate::git::worktrees::read_worktrees;
-use crate::paradev::{self, ParadevWorkspace, WorkspaceLookupOutcome};
+use crate::paradev::{self, ParadevWorkspace};
 
 /// Validation outcome for a proposed new local branch name (AC-035).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -716,12 +716,7 @@ fn check_local_branch_delete_refusal(
             && let Some(wt_path) = worktree.path.as_deref()
             && Path::new(wt_path).is_dir()
         {
-            match paradev::lookup_workspace_for_worktree(runner, repo_path, Path::new(wt_path)) {
-                WorkspaceLookupOutcome::Matched(workspace) => Some(workspace),
-                WorkspaceLookupOutcome::NotFound
-                | WorkspaceLookupOutcome::NotInstalled
-                | WorkspaceLookupOutcome::Failed(_) => None,
-            }
+            paradev::lookup_workspace_for_worktree(runner, repo_path, Path::new(wt_path)).ok()
         } else {
             None
         };

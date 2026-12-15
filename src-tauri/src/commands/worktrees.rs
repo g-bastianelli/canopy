@@ -5,16 +5,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tauri::async_runtime::spawn_blocking;
 use tauri::{AppHandle, State};
 use ts_rs::TS;
 
 use crate::commands::BackendState;
-use crate::commands::tabs::emit_active_operations_for_snapshot;
+use crate::commands::tabs::{
+    emit_active_operations_for_snapshot, emit_closed_repositories, open_repository_ids,
+};
 use crate::git::error::{CommandError, FailureClass};
 use crate::git::runner::{GitRunMode, ProcessRunner};
 use crate::git::worktrees::{WorktreeInfo, read_worktrees};
-use crate::paradev::{self, ParadevWorkspace, WorkspaceLookupOutcome};
+use crate::paradev::{self, ParadevWorkspace};
 use crate::repositories::registry::{RepositoryId, RepositoryRegistry};
 use crate::repositories::tabs::{TabManager, TabsSnapshot};
 
@@ -25,10 +26,7 @@ pub enum OpenWorktreeResult {
     #[serde(rename_all = "camelCase")]
     OpenedInParadev { workspace: ParadevWorkspace },
     #[serde(rename_all = "camelCase")]
-    OpenedInCanopyTab {
-        snapshot: TabsSnapshot,
-        paradev_error: Option<CommandError>,
-    },
+    OpenedInCanopyTab { snapshot: TabsSnapshot },
     #[serde(rename_all = "camelCase")]
     Missing {
         name: String,
@@ -39,7 +37,6 @@ pub enum OpenWorktreeResult {
 
 enum WorktreeTarget {
     Ready {
-        repo_path: PathBuf,
         resolved_path: PathBuf,
     },
     Missing {
@@ -49,9 +46,11 @@ enum WorktreeTarget {
     },
 }
 
-enum ParadevAttempt {
-    Opened(ParadevWorkspace),
-    Fallback(Option<CommandError>),
+#[derive(Debug, Clone, Copy, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum WorktreeDestination {
+    Canopy,
+    Paradev,
 }
 
 fn find_worktree_entry<'a>(
@@ -124,10 +123,10 @@ fn canonical_git_common_dir(
 
 fn resolve_worktree_target(
     runner: &ProcessRunner,
-    repo_path: PathBuf,
+    repo_path: &Path,
     requested_path: String,
 ) -> Result<WorktreeTarget, CommandError> {
-    let worktrees = read_worktrees(runner, &repo_path)?;
+    let worktrees = read_worktrees(runner, repo_path)?;
     let requested = Path::new(&requested_path);
     let Some(entry) = find_worktree_entry(&worktrees, requested) else {
         if !requested.is_dir() {
@@ -167,18 +166,15 @@ fn resolve_worktree_target(
         });
     }
 
-    let source_common_dir = canonical_git_common_dir(runner, &repo_path, &repo_path)?;
-    let target_common_dir = canonical_git_common_dir(runner, &repo_path, &resolved_path)?;
+    let source_common_dir = canonical_git_common_dir(runner, repo_path, repo_path)?;
+    let target_common_dir = canonical_git_common_dir(runner, repo_path, &resolved_path)?;
     if target_common_dir != source_common_dir {
         return Err(CommandError::internal(format!(
             "Worktree folder `{resolved_str}` now belongs to a different git repository."
         )));
     }
 
-    Ok(WorktreeTarget::Ready {
-        repo_path,
-        resolved_path,
-    })
+    Ok(WorktreeTarget::Ready { resolved_path })
 }
 
 pub(crate) async fn open_worktree_inner(
@@ -187,91 +183,70 @@ pub(crate) async fn open_worktree_inner(
     tabs: &Arc<TabManager>,
     repository_id: &RepositoryId,
     worktree_path: String,
+    destination: WorktreeDestination,
 ) -> Result<OpenWorktreeResult, CommandError> {
     let runner_for_read = Arc::clone(runner);
     let target = repositories
         .run_read_operation(repository_id, move |repo_path| {
-            resolve_worktree_target(&runner_for_read, repo_path, worktree_path)
+            resolve_worktree_target(&runner_for_read, &repo_path, worktree_path)
         })
         .await?;
 
-    let (repo_path, resolved_path) = match target {
+    let resolved_path = match target {
         WorktreeTarget::Missing { name, path, reason } => {
             return Ok(OpenWorktreeResult::Missing { name, path, reason });
         }
-        WorktreeTarget::Ready {
-            repo_path,
-            resolved_path,
-        } => (repo_path, resolved_path),
+        WorktreeTarget::Ready { resolved_path } => resolved_path,
     };
 
-    let runner_for_paradev = Arc::clone(runner);
-    let path_for_paradev = resolved_path.clone();
-    let paradev_attempt = spawn_blocking(move || {
-        match paradev::lookup_workspace_for_worktree(
-            &runner_for_paradev,
-            &repo_path,
-            &path_for_paradev,
-        ) {
-            WorkspaceLookupOutcome::Matched(workspace) => {
-                match paradev::open_workspace(&runner_for_paradev, &repo_path, &workspace.id) {
-                    Ok(()) => ParadevAttempt::Opened(workspace),
-                    Err(error) => ParadevAttempt::Fallback(Some(error)),
-                }
-            }
-            WorkspaceLookupOutcome::NotFound | WorkspaceLookupOutcome::NotInstalled => {
-                ParadevAttempt::Fallback(None)
-            }
-            WorkspaceLookupOutcome::Failed(error) => ParadevAttempt::Fallback(Some(error)),
+    match destination {
+        WorktreeDestination::Canopy => {
+            let snapshot = tabs
+                .open_worktree(runner, repositories, repository_id, resolved_path)
+                .await?;
+            Ok(OpenWorktreeResult::OpenedInCanopyTab { snapshot })
         }
-    })
-    .await
-    .map_err(|error| CommandError::internal(format!("Backend worker failed: {error}")))?;
-
-    let paradev_error = match paradev_attempt {
-        ParadevAttempt::Opened(workspace) => {
-            return Ok(OpenWorktreeResult::OpenedInParadev { workspace });
-        }
-        ParadevAttempt::Fallback(error) => error,
-    };
-
-    match tabs.open(runner, repositories, resolved_path).await {
-        Ok(snapshot) => Ok(OpenWorktreeResult::OpenedInCanopyTab {
-            snapshot,
-            paradev_error,
-        }),
-        Err(mut tab_error) => {
-            if let Some(paradev_err) = paradev_error {
-                tab_error.message = format!(
-                    "{}; fallback to Canopy tab also failed: {}",
-                    paradev_err.message, tab_error.message
-                );
-            }
-            Err(tab_error)
+        WorktreeDestination::Paradev => {
+            let runner = Arc::clone(runner);
+            repositories
+                .run_read_operation(repository_id, move |repo_path| {
+                    let workspace = paradev::lookup_workspace_for_worktree(
+                        &runner,
+                        &repo_path,
+                        &resolved_path,
+                    )?;
+                    paradev::open_workspace(&runner, &repo_path, &workspace.id)?;
+                    Ok(OpenWorktreeResult::OpenedInParadev { workspace })
+                })
+                .await
         }
     }
 }
 
-/// Opens a worktree in its matching Paradev workspace, or falls back to opening
-/// or focusing its working copy in a Canopy tab (AC-052, AC-053, AC-054).
+/// Opens a verified worktree at the requested destination (AC-052 to AC-054).
 #[tauri::command]
 pub(crate) async fn open_worktree(
     repository_id: RepositoryId,
     worktree_path: String,
+    destination: WorktreeDestination,
     app_handle: AppHandle,
     state: State<'_, BackendState>,
 ) -> Result<OpenWorktreeResult, CommandError> {
     let runner = state.runner().await?;
+    let before_ids = open_repository_ids(&state);
     let result = open_worktree_inner(
         &runner,
         state.repositories(),
         state.tabs(),
         &repository_id,
         worktree_path,
+        destination,
     )
     .await?;
 
-    if let OpenWorktreeResult::OpenedInCanopyTab { ref snapshot, .. } = result {
+    if let OpenWorktreeResult::OpenedInCanopyTab { ref snapshot } = result {
+        // The switch closes the replaced session, so the UI must drop its state.
+        emit_closed_repositories(&app_handle, &state, &before_ids);
         emit_active_operations_for_snapshot(&app_handle, &state, snapshot);
     }
 
@@ -477,17 +452,6 @@ mod tests {
         }
     }
 
-    fn expect_canopy_tab(result: OpenWorktreeResult) -> (TabsSnapshot, Option<CommandError>) {
-        let OpenWorktreeResult::OpenedInCanopyTab {
-            snapshot,
-            paradev_error,
-        } = result
-        else {
-            unreachable!("expected OpenedInCanopyTab, got {result:?}");
-        };
-        (snapshot, paradev_error)
-    }
-
     #[test]
     fn snapshot_reports_branch_detached_and_missing_worktrees() {
         tauri::async_runtime::block_on(async {
@@ -558,6 +522,7 @@ exit 1"#
                 &fx.tabs,
                 &fx.primary_repo_id,
                 fx.branch_wt_str.clone(),
+                WorktreeDestination::Paradev,
             )
             .await
             .expect("open in paradev");
@@ -586,6 +551,7 @@ exit 1"#
                 &fx.tabs,
                 &fx.primary_repo_id,
                 fx.missing_wt_str.clone(),
+                WorktreeDestination::Paradev,
             )
             .await
             .expect("missing worktree result");
@@ -599,111 +565,148 @@ exit 1"#
     }
 
     #[test]
-    fn fallback_opens_and_focuses_canopy_tab_and_surfaces_paradev_failures() {
+    fn switching_worktrees_reuses_the_tab_and_never_invokes_paradev() {
         tauri::async_runtime::block_on(async {
             let fx = MultiWorktreeFixture::new().await;
-
-            // 1. No Paradev match opens a new Canopy tab; absent Paradev focuses it.
-            let no_match_runner = runner_with(
-                fx.git_path.clone(),
-                Some(write_fake_paradev(fx.temp_dir(), r"printf '[]\n'")),
-            );
-            let (snapshot_open, err_open) = expect_canopy_tab(
-                open_worktree_inner(
-                    &no_match_runner,
-                    &fx.repositories,
-                    &fx.tabs,
-                    &fx.primary_repo_id,
-                    fx.detached_wt_str.clone(),
-                )
-                .await
-                .expect("fallback open tab"),
-            );
-            assert_eq!(err_open, None);
-            assert_eq!(snapshot_open.tabs.len(), 2);
-            let detached_tab_id = snapshot_open.active_tab_id.expect("active tab");
-
-            fx.tabs
-                .set_active(&fx.primary_tab_id, None, None)
-                .await
-                .expect("focus primary tab");
-            let (snapshot_focus, err_focus) = expect_canopy_tab(
-                open_worktree_inner(
-                    &fx.base_runner,
-                    &fx.repositories,
-                    &fx.tabs,
-                    &fx.primary_repo_id,
-                    fx.detached_wt_str.clone(),
-                )
-                .await
-                .expect("focus existing tab without paradev"),
-            );
-            assert_eq!(err_focus, None);
-            assert_eq!(snapshot_focus.tabs.len(), 2);
-            assert_eq!(
-                snapshot_focus.active_tab_id.as_ref(),
-                Some(&detached_tab_id)
-            );
-
-            // 2. Failing `ws list` falls back to Canopy tab AND preserves paradev error.
-            let fail_list_runner = runner_with(
+            let primary = fx
+                .repositories
+                .path_for(&fx.primary_repo_id)
+                .expect("primary");
+            fs::write(primary.join("draft.txt"), "unsaved work").expect("draft");
+            let log = fx.temp_dir().join("paradev.log");
+            let runner = runner_with(
                 fx.git_path.clone(),
                 Some(write_fake_paradev(
                     fx.temp_dir(),
-                    r#"echo "paradev socket offline" >&2; exit 7"#,
+                    &format!("touch '{}'; exit 1", log.display()),
                 )),
             );
-            let (snapshot_fail_list, err_fail_list) = expect_canopy_tab(
-                open_worktree_inner(
-                    &fail_list_runner,
+            let result = open_worktree_inner(
+                &runner,
+                &fx.repositories,
+                &fx.tabs,
+                &fx.primary_repo_id,
+                fx.branch_wt_str.clone(),
+                WorktreeDestination::Canopy,
+            )
+            .await
+            .expect("switch to branch worktree");
+            let OpenWorktreeResult::OpenedInCanopyTab { snapshot } = result else {
+                unreachable!("expected an in-place switch");
+            };
+            assert_eq!(snapshot.active_tab_id.as_ref(), Some(&fx.primary_tab_id));
+            let [TabEntry::Open { id, repository }] = snapshot.tabs.as_slice() else {
+                unreachable!("expected one open tab");
+            };
+            assert_eq!(id, &fx.primary_tab_id);
+            assert_eq!(
+                fx.repositories.path_for(&repository.id).expect("path"),
+                Path::new(&fx.branch_wt_str)
+            );
+            assert!(fx.repositories.path_for(&fx.primary_repo_id).is_err());
+            assert_eq!(fx.repositories.list().len(), 1);
+            let back = open_worktree_inner(
+                &runner,
+                &fx.repositories,
+                &fx.tabs,
+                &repository.id,
+                primary.to_string_lossy().into_owned(),
+                WorktreeDestination::Canopy,
+            )
+            .await
+            .expect("return to primary worktree");
+            assert!(
+                matches!(back, OpenWorktreeResult::OpenedInCanopyTab { snapshot } if snapshot.active_tab_id == Some(fx.primary_tab_id) && snapshot.tabs.len() == 1)
+            );
+            assert_eq!(
+                fs::read_to_string(primary.join("draft.txt")).expect("draft"),
+                "unsaved work"
+            );
+            assert!(!log.exists());
+        });
+    }
+
+    #[test]
+    fn switching_requires_the_original_active_tab_and_reuses_an_open_target() {
+        tauri::async_runtime::block_on(async {
+            let fx = MultiWorktreeFixture::new().await;
+            let other = fx
+                .tabs
+                .open(
+                    &fx.base_runner,
                     &fx.repositories,
-                    &fx.tabs,
-                    &fx.primary_repo_id,
-                    fx.branch_wt_str.clone(),
+                    PathBuf::from(&fx.detached_wt_str),
                 )
                 .await
-                .expect("fallback on ws list failure"),
-            );
-            assert_eq!(snapshot_fail_list.tabs.len(), 3);
-            assert!(
-                err_fail_list
-                    .expect("paradev error must be surfaced")
-                    .message
-                    .contains("paradev socket offline")
-            );
+                .expect("open detached");
+            let stale = fx
+                .tabs
+                .open_worktree(
+                    &fx.base_runner,
+                    &fx.repositories,
+                    &fx.primary_repo_id,
+                    PathBuf::from(&fx.branch_wt_str),
+                )
+                .await;
+            assert!(stale.is_err());
+            fx.tabs
+                .set_active(&fx.primary_tab_id, None, None)
+                .await
+                .expect("select primary");
+            let snapshot = fx
+                .tabs
+                .open_worktree(
+                    &fx.base_runner,
+                    &fx.repositories,
+                    &fx.primary_repo_id,
+                    PathBuf::from(&fx.detached_wt_str),
+                )
+                .await
+                .expect("focus detached");
+            assert_eq!(snapshot.active_tab_id, other.active_tab_id);
+            assert_eq!(snapshot.tabs, other.tabs);
+        });
+    }
 
-            // 3. Failing `ws open` falls back to Canopy tab AND preserves paradev error.
-            let branch_wt_str = &fx.branch_wt_str;
-            let fail_open_script = format!(
-                r#"if [ "$1" = "ws" ] && [ "$2" = "list" ]; then
-  printf '[{{"id":"ws-branch","worktreePath":"{branch_wt_str}","branch":"feat/wt-branch"}}]\n'
+    #[test]
+    fn unavailable_paradev_never_switches_worktrees() {
+        tauri::async_runtime::block_on(async {
+            let fx = MultiWorktreeFixture::new().await;
+            for (script, message) in [
+                (None, "not installed"),
+                (Some("printf '[]'".to_owned()), "No Paradev workspace"),
+                (Some("echo offline >&2; exit 7".to_owned()), "offline"),
+                (
+                    Some(format!(
+                        r#"if [ "$2" = "list" ]; then
+  printf '[{{"id":"ws-branch","worktreePath":"{}"}}]'
   exit 0
 fi
 echo "failed to focus Paradev window" >&2
-exit 9"#
-            );
-            let fail_open_runner = runner_with(
-                fx.git_path.clone(),
-                Some(write_fake_paradev(fx.temp_dir(), &fail_open_script)),
-            );
-            let (snapshot_fail_open, err_fail_open) = expect_canopy_tab(
-                open_worktree_inner(
-                    &fail_open_runner,
+exit 9"#,
+                        fx.branch_wt_str
+                    )),
+                    "failed to focus Paradev window",
+                ),
+            ] {
+                let runner = runner_with(
+                    fx.git_path.clone(),
+                    script.map(|body| write_fake_paradev(fx.temp_dir(), &body)),
+                );
+                let error = open_worktree_inner(
+                    &runner,
                     &fx.repositories,
                     &fx.tabs,
                     &fx.primary_repo_id,
                     fx.branch_wt_str.clone(),
+                    WorktreeDestination::Paradev,
                 )
                 .await
-                .expect("fallback on ws open failure"),
-            );
-            assert_eq!(snapshot_fail_open.tabs.len(), 3);
-            assert!(
-                err_fail_open
-                    .expect("paradev open error must be surfaced")
-                    .message
-                    .contains("failed to focus Paradev window")
-            );
+                .expect_err("cannot open in Paradev");
+                assert!(error.message.contains(message), "{}", error.message);
+                assert_eq!(fx.repositories.list().len(), 1);
+                assert!(fx.repositories.path_for(&fx.primary_repo_id).is_ok());
+            }
         });
     }
 
@@ -731,6 +734,7 @@ exit 9"#
                 &fx.tabs,
                 &fx.primary_repo_id,
                 fx.branch_wt_str.clone(),
+                WorktreeDestination::Canopy,
             )
             .await
             .expect_err("replaced worktree must return repository mismatch error");
@@ -752,6 +756,7 @@ exit 9"#
                 &fx.tabs,
                 &fx.primary_repo_id,
                 fx.branch_wt_str.clone(),
+                WorktreeDestination::Canopy,
             )
             .await
             .expect_err("non-git replacement must preserve git failure");

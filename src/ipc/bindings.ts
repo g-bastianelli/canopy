@@ -131,7 +131,9 @@ export type DiscardUnstagedResult = { restoredTrackedCount: number, deletedUntra
 
 export type ParadevWorkspace = { id: string, worktreePath: string, branch: string | null, url: string | null, };
 
-export type OpenWorktreeResult = { "kind": "openedInParadev", workspace: ParadevWorkspace, } | { "kind": "openedInCanopyTab", snapshot: TabsSnapshot, paradevError: CommandError | null, } | { "kind": "missing", name: string, path: string, reason: string | null, };
+export type WorktreeDestination = "canopy" | "paradev";
+
+export type OpenWorktreeResult = { "kind": "openedInParadev", workspace: ParadevWorkspace, } | { "kind": "openedInCanopyTab", snapshot: TabsSnapshot, } | { "kind": "missing", name: string, path: string, reason: string | null, };
 
 export type BranchNameValidation = { "kind": "valid", branch: string, } | { "kind": "invalidName", branch: string, reason: string, } | { "kind": "alreadyExists", branch: string, reason: string, };
 

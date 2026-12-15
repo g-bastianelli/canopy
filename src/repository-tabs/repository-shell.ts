@@ -63,7 +63,9 @@ export const RepositoryShellNoDeps = Html.component({
 		SucceededLoadEnvironment: ($, { executables }) =>
 			executables.git === null
 				? $.evolve({ phase: "missingGit", shellError: null })
-				: $.run(RestoreTabs.make({})),
+				: $.evolve({ paradevAvailable: executables.paradev !== null }).run(
+						RestoreTabs.make({}),
+					),
 		FailedLoadEnvironment: ($, { error }) =>
 			$.evolve({
 				phase: "ready",

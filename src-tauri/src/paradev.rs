@@ -18,15 +18,6 @@ pub struct ParadevWorkspace {
     pub url: Option<String>,
 }
 
-/// Outcome of looking up a Paradev workspace for a git worktree path.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum WorkspaceLookupOutcome {
-    Matched(ParadevWorkspace),
-    NotFound,
-    NotInstalled,
-    Failed(CommandError),
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawParadevWorkspace {
@@ -117,28 +108,28 @@ pub(crate) fn list_local_workspaces(
     parse_workspaces_json(&output.stdout)
 }
 
-/// Looks up a local Paradev workspace matching `worktree_path`, distinguishing
-/// missing `paradev` installation from lookup failures.
+/// Looks up the local Paradev workspace matching `worktree_path`. The error says
+/// whether `paradev` is missing, failed, or knows no such workspace.
 pub(crate) fn lookup_workspace_for_worktree(
     runner: &ProcessRunner,
     cwd: &Path,
     worktree_path: &Path,
-) -> WorkspaceLookupOutcome {
+) -> Result<ParadevWorkspace, CommandError> {
     if runner
         .shell_env()
         .executable(ExecutableKind::Paradev)
         .is_none()
     {
-        return WorkspaceLookupOutcome::NotInstalled;
+        return Err(CommandError::internal("Paradev is not installed."));
     }
 
-    match list_local_workspaces(runner, cwd) {
-        Ok(workspaces) => match find_matching_workspace(&workspaces, worktree_path) {
-            Some(workspace) => WorkspaceLookupOutcome::Matched(workspace),
-            None => WorkspaceLookupOutcome::NotFound,
-        },
-        Err(error) => WorkspaceLookupOutcome::Failed(error),
-    }
+    let workspaces = list_local_workspaces(runner, cwd)?;
+    find_matching_workspace(&workspaces, worktree_path).ok_or_else(|| {
+        CommandError::internal(format!(
+            "No Paradev workspace matches {}.",
+            worktree_path.display()
+        ))
+    })
 }
 
 /// Opens a local Paradev workspace by ID using `paradev ws open <id> --local`.
@@ -312,10 +303,9 @@ mod tests {
 
         // 1. Absent paradev
         let absent_runner = runner_with_paradev(None);
-        assert_eq!(
-            lookup_workspace_for_worktree(&absent_runner, &work_dir, &wt_dir),
-            WorkspaceLookupOutcome::NotInstalled
-        );
+        let absent_err = lookup_workspace_for_worktree(&absent_runner, &work_dir, &wt_dir)
+            .expect_err("absent paradev must fail");
+        assert!(absent_err.message.contains("not installed"));
 
         // 2. Success: matches and invokes `paradev ws open <id> --local` with closed stdin
         let log_file = temp.path().join("paradev-invocations.log");
@@ -340,11 +330,9 @@ exit 1"#,
             wt_str
         );
         let ok_runner = runner_with_paradev(Some(write_fake_paradev(temp.path(), &success_script)));
-        let outcome = lookup_workspace_for_worktree(&ok_runner, &work_dir, &wt_dir);
-        assert!(matches!(
-            outcome,
-            WorkspaceLookupOutcome::Matched(ref ws) if ws.id == "ws-123"
-        ));
+        let matched = lookup_workspace_for_worktree(&ok_runner, &work_dir, &wt_dir)
+            .expect("matching workspace");
+        assert_eq!(matched.id, "ws-123");
         open_workspace(&ok_runner, &work_dir, "ws-123").expect("open workspace");
         let logged = fs::read_to_string(&log_file).expect("read log");
         assert_eq!(logged, "ws list --local --json\nws open ws-123 --local\n");
@@ -353,21 +341,18 @@ exit 1"#,
         let nomatch_script = r#"printf '[{"id":"ws-other","worktreePath":"/tmp/unrelated"}]\n'"#;
         let nomatch_runner =
             runner_with_paradev(Some(write_fake_paradev(temp.path(), nomatch_script)));
-        assert_eq!(
-            lookup_workspace_for_worktree(&nomatch_runner, &work_dir, &wt_dir),
-            WorkspaceLookupOutcome::NotFound
-        );
+        let nomatch_err = lookup_workspace_for_worktree(&nomatch_runner, &work_dir, &wt_dir)
+            .expect_err("unmatched worktree must fail");
+        assert!(nomatch_err.message.contains("No Paradev workspace"));
 
         // 4. Failing `ws list`
         let fail_list_script = r#"echo "paradev daemon unreachable" >&2; exit 1"#;
         let fail_list_runner =
             runner_with_paradev(Some(write_fake_paradev(temp.path(), fail_list_script)));
-        let outcome = lookup_workspace_for_worktree(&fail_list_runner, &work_dir, &wt_dir);
-        assert!(matches!(
-            outcome,
-            WorkspaceLookupOutcome::Failed(ref err)
-                if err.message.contains("paradev daemon unreachable") && err.exit_code == Some(1)
-        ));
+        let list_err = lookup_workspace_for_worktree(&fail_list_runner, &work_dir, &wt_dir)
+            .expect_err("ws list failure must return CommandError");
+        assert!(list_err.message.contains("paradev daemon unreachable"));
+        assert_eq!(list_err.exit_code, Some(1));
 
         // 5. Failing `ws open`
         let fail_open_script = r#"echo "workspace ws-123 failed to focus" >&2; exit 3"#;

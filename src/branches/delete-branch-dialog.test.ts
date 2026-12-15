@@ -157,6 +157,7 @@ describe("DeleteBranchDialog", () => {
 					.emitted(
 						DeleteBranchDialogEvents.RequestedOpenWorktree({
 							worktree: {
+								destination: "paradev",
 								name: "wt-feature",
 								path: "/repos/wt-feature",
 								isMissing: false,

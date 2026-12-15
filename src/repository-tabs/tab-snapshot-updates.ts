@@ -37,6 +37,7 @@ function reconcileSnapshotUpdate(
 	);
 	const basePatch: Partial<RepositoryShellModel> = {
 		...patch,
+		...pruneSyncShellForTabs(model, snapshot.tabs),
 		dismissedPrNoticeRevisionByRepository: prunedPrNotices,
 	};
 	const resolvedActiveTabId =
@@ -171,6 +172,5 @@ export function applyCloseTabUpdate(
 			: snapshot.activeTabId,
 		pendingSelection: preservePendingSelection,
 		closingTabIds: remainingClosing,
-		...pruneSyncShellForTabs(model, snapshot.tabs),
 	});
 }

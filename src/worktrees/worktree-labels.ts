@@ -1,5 +1,9 @@
 import { Schema } from "effect";
-import type { RepositoryRefs, WorktreeInfo } from "../ipc/bindings";
+import type {
+	RepositoryRefs,
+	WorktreeDestination,
+	WorktreeInfo,
+} from "../ipc/bindings";
 
 export interface WorktreeLabel {
 	readonly key: string;
@@ -12,7 +16,10 @@ export interface WorktreeLabel {
 	readonly worktree: WorktreeInfo;
 }
 
+export const WorktreeDestinationSchema = Schema.Literals(["canopy", "paradev"]);
+
 export const WorktreeActivation = Schema.Struct({
+	destination: WorktreeDestinationSchema,
 	name: Schema.String,
 	path: Schema.NullOr(Schema.String),
 	isMissing: Schema.Boolean,
@@ -125,8 +132,12 @@ export function describeUnresolvedWorktree(name: string): WorktreeNotice {
 	};
 }
 
-export function toWorktreeActivation(label: WorktreeLabel): WorktreeActivation {
+export function toWorktreeActivation(
+	label: WorktreeLabel,
+	destination: WorktreeDestination,
+): WorktreeActivation {
 	return {
+		destination,
 		name: label.name,
 		path: label.path,
 		isMissing: label.isMissing,

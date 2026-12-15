@@ -1,8 +1,9 @@
 import { View } from "effect/ui";
 import { type Html, HtmlKeyboard } from "effect/ui/html";
 import type { RemoteBranchMenuEntry } from "../branches";
+import { toWorktreeActivation, type WorktreeLabel } from "../worktrees";
 import { branchContextMenuPillOpenerRef } from "./graph-branch-state";
-import { cloudIcon } from "./graph-ref-icons";
+import { cloudIcon, monitorIcon } from "./graph-ref-icons";
 import { GraphViewMessage } from "./graph-view-model";
 import type { GraphRefLabel } from "./ref-labels";
 
@@ -81,9 +82,8 @@ export function renderBranchPillWithMenu(
 	h: Html.H<GraphViewMessage>,
 	options: {
 		readonly key: string;
-		readonly pillClass: "ref-pill-head" | "ref-pill-local";
-		readonly refKind: "head" | "local";
 		readonly isCurrentHead: boolean;
+		readonly worktree: WorktreeLabel | undefined;
 		readonly labelName: string;
 		readonly isLossyName: boolean;
 		readonly hasRemote: boolean;
@@ -101,12 +101,15 @@ export function renderBranchPillWithMenu(
 		.key(options.key)
 		.class(
 			"ref-pill",
-			options.pillClass,
+			options.isCurrentHead ? "ref-pill-head" : "ref-pill-local",
 			...(options.isMergedPr === true ? ["ref-pill-merged"] : []),
 		)
 		.attrs({
-			title: options.title,
-			"data-ref-kind": options.refKind,
+			title:
+				options.worktree === undefined
+					? options.title
+					: `${options.title} — Double-click to open worktree ${options.worktree.name} in Canopy`,
+			"data-ref-kind": options.isCurrentHead ? "head" : "local",
 			"data-branch-name": options.labelName,
 			...(options.hasRemote ? { "data-has-remote": "true" } : {}),
 			...(options.isMergedPr === true ? { "data-pr-merged": "true" } : {}),
@@ -115,6 +118,7 @@ export function renderBranchPillWithMenu(
 				: {}),
 		})
 		.children(
+			monitorIcon(h),
 			options.hasRemote ? cloudIcon(h) : View.text(""),
 			renderPillName(h, options.labelName),
 		);
@@ -123,10 +127,14 @@ export function renderBranchPillWithMenu(
 		!options.isCurrentHead && commitContext !== null
 			? base.on(
 					"dblclick",
-					GraphViewMessage.RequestedCheckoutLocalBranch({
-						branchName: options.labelName,
-						isLossyName: options.isLossyName,
-					}),
+					options.worktree !== undefined
+						? GraphViewMessage.ClickedWorktree({
+								worktree: toWorktreeActivation(options.worktree, "canopy"),
+							})
+						: GraphViewMessage.RequestedCheckoutLocalBranch({
+								branchName: options.labelName,
+								isLossyName: options.isLossyName,
+							}),
 				)
 			: base;
 	if (commitContext === null) {
