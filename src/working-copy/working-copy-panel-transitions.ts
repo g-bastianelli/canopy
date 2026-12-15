@@ -1,9 +1,21 @@
-import { Effect, Queue, Schema, Stream } from "effect";
+import { Schema, Stream } from "effect";
 import { Command, Mount } from "effect/ui";
 import { HtmlCommand } from "effect/ui/html";
-import { ObserveDiffViewport } from "../commit-detail";
+import {
+	initialReview,
+	requestDiff,
+	jumpToFile,
+	measureReview,
+	nextReviewFile,
+	type ReviewWindow,
+} from "../commit-detail";
 import type { OperationStateValue } from "../components";
 import type { WorkingCopyEntry } from "../ipc/bindings";
+import {
+	isConflictedEntry,
+	workingCopyAnchor,
+	workingCopyEntryKey,
+} from "./working-copy-node";
 import { selectedKeysToDiffLineRefs } from "./line-selection";
 import {
 	LoadWorkingCopyFileDiff,
@@ -14,12 +26,11 @@ import {
 } from "./working-copy-commands";
 import { isPanelBusy } from "./working-copy-discard-transitions";
 import {
+	type FileRange,
 	type WorkingCopyPanelModel,
 	type WorkingCopySectionId,
 	WORKING_COPY_SECTION_PAGE_SIZE,
 	WorkingCopyPanelMessage,
-	beginEntryDiffLoad,
-	clearEntryDiffModel,
 	createInitialWorkingCopyPanelModel,
 	findWorkingCopyEntry,
 } from "./working-copy-panel-model";
@@ -45,53 +56,78 @@ export function planInitialPanelTransition(
 					repositoryId,
 					selectedEntryKey,
 					initial.initialEntry,
-					initial.model.diffGeneration,
+					initial.model.review.generation,
 				)
 			: null;
 	return { model: initial.model, cmd };
 }
 
-function assertNeverSection(value: never): never {
-	throw new Error(`Unexpected working-copy section: ${JSON.stringify(value)}`);
+export function planShowMoreTransition(
+	section: WorkingCopySectionId,
+	{ start, end }: FileRange,
+	previous: boolean,
+) {
+	const range = previous
+		? { start: Math.max(0, start - WORKING_COPY_SECTION_PAGE_SIZE), end }
+		: { start, end: end + WORKING_COPY_SECTION_PAGE_SIZE };
+	return {
+		patch: {
+			...(section === "unstaged"
+				? { unstagedRange: range }
+				: { stagedRange: range }),
+			focusSection: section,
+			focusIndex: previous ? start - 1 : end,
+		},
+		cmd: HtmlCommand.Focus.make({
+			ref:
+				section === "unstaged"
+					? revealedUnstagedEntryRef
+					: revealedStagedEntryRef,
+			options: { preventScroll: false },
+		}).pipe(Command.asNoop),
+	};
 }
 
-export function planShowMoreTransition(
+export function planMeasuredReview(
 	model: WorkingCopyPanelModel,
-	section: WorkingCopySectionId,
+	repositoryId: string,
+	entries: ReadonlyArray<WorkingCopyEntry>,
+	window: ReviewWindow,
 ) {
-	switch (section) {
-		case "unstaged": {
-			const previousLimit = model.unstagedLimit;
-			return {
-				patch: {
-					unstagedLimit: previousLimit + WORKING_COPY_SECTION_PAGE_SIZE,
-					focusSection: "unstaged" as const,
-					focusIndex: previousLimit,
-				},
-				cmd: HtmlCommand.Focus.make({
-					ref: revealedUnstagedEntryRef,
-					options: { preventScroll: false },
-				}).pipe(Command.asNoop),
-			};
-		}
-		case "staged": {
-			const previousLimit = model.stagedLimit;
-			return {
-				patch: {
-					stagedLimit: previousLimit + WORKING_COPY_SECTION_PAGE_SIZE,
-					focusSection: "staged" as const,
-					focusIndex: previousLimit,
-				},
-				cmd: HtmlCommand.Focus.make({
-					ref: revealedStagedEntryRef,
-					options: { preventScroll: false },
-				}).pipe(Command.asNoop),
-			};
-		}
-		default: {
-			return assertNeverSection(section);
-		}
-	}
+	const measured = measureReview(
+		model.review,
+		model.files,
+		window,
+		model.selectedLineKeys.length > 0 ? model.lineEntryKey : null,
+	);
+	const conflicts = new Set(
+		entries.filter(isConflictedEntry).map(workingCopyEntryKey),
+	);
+	const key = nextReviewFile(
+		measured.review,
+		measured.files,
+		model.lastSeenStatusRevision,
+		conflicts,
+	);
+	const next = { ...model, ...measured };
+	return key === null
+		? { model: next, cmd: null }
+		: planEntryDiff(next, repositoryId, entries, key);
+}
+
+export function planEntryDiff(
+	model: WorkingCopyPanelModel,
+	repositoryId: string,
+	entries: ReadonlyArray<WorkingCopyEntry>,
+	entryKey: string,
+) {
+	const entry = findWorkingCopyEntry(entries, entryKey);
+	if (entry === null || isConflictedEntry(entry)) return { model, cmd: null };
+	const review = requestDiff(model.review, entryKey);
+	return {
+		model: { ...model, review },
+		cmd: makeLoadDiffCommand(repositoryId, entryKey, entry, review.generation),
+	};
 }
 
 export function planEntryClickTransition(
@@ -100,48 +136,38 @@ export function planEntryClickTransition(
 	entries: ReadonlyArray<WorkingCopyEntry>,
 	entryKey: string,
 ) {
-	const entry = findWorkingCopyEntry(entries, entryKey);
-	if (entry === null) {
-		return null;
-	}
-	const next = beginEntryDiffLoad(model, entryKey, false);
-	return {
-		model: { ...next.model, mutationError: null },
-		cmd: makeLoadDiffCommand(repositoryId, entryKey, entry, next.generation),
+	const next = {
+		...model,
+		focusSection: null,
+		focusIndex: null,
+		mutationError: null,
+		review: jumpToFile(model.review, entryKey),
 	};
-}
-
-export function planRetryDiffTransition(
-	model: WorkingCopyPanelModel,
-	repositoryId: string,
-	entries: ReadonlyArray<WorkingCopyEntry>,
-	entryKey: string | null,
-) {
-	const entry = findWorkingCopyEntry(entries, entryKey);
-	if (entryKey === null || entry === null) {
-		return null;
-	}
-	const next = beginEntryDiffLoad(model, entryKey, false);
-	return {
-		model: next.model,
-		cmd: makeLoadDiffCommand(repositoryId, entryKey, entry, next.generation),
-	};
+	return model.files[entryKey]?.version !== model.lastSeenStatusRevision
+		? planEntryDiff(next, repositoryId, entries, entryKey)
+		: { model: next, cmd: null };
 }
 
 export function planFileMutationCommand(
-	side: WorkingCopyEntry["side"],
+	entry: WorkingCopyEntry | null,
 	operations: OperationStateValue,
 	repositoryId: string,
 	discarding: boolean,
-	pathBytes: ReadonlyArray<number>,
-	oldPathBytes: ReadonlyArray<number> | null,
 ) {
-	if (isPanelBusy(operations, repositoryId, discarding)) {
+	if (
+		!entry ||
+		isConflictedEntry(entry) ||
+		isPanelBusy(operations, repositoryId, discarding)
+	)
 		return null;
-	}
-	return side === "unstaged"
-		? StageWorkingCopyFile.make({ repositoryId, pathBytes, oldPathBytes })
-		: UnstageWorkingCopyFile.make({ repositoryId, pathBytes, oldPathBytes });
+	const args = {
+		repositoryId,
+		pathBytes: entry.pathBytes,
+		oldPathBytes: entry.changeType === "renamed" ? entry.oldPathBytes : null,
+	};
+	return entry.side === "unstaged"
+		? StageWorkingCopyFile.make(args)
+		: UnstageWorkingCopyFile.make(args);
 }
 
 function makeLoadDiffCommand(
@@ -164,32 +190,12 @@ export const ObserveWorkingCopySync = Mount.makeStream(
 	"ObserveWorkingCopySync",
 	{
 		args: {
+			reviewOpen: Schema.Boolean,
 			selectedEntryKey: Schema.NullOr(Schema.String),
 			statusRevision: Schema.Finite,
 		},
 	},
-	(_node: HTMLElement, initialArgs, changes) =>
-		Stream.callback<{
-			readonly selectedEntryKey: string | null;
-			readonly statusRevision: number;
-		}>(
-			Effect.fnUntraced(function* (queue) {
-				let lastEntryKey = initialArgs.selectedEntryKey;
-				let lastStatusRevision = initialArgs.statusRevision;
-				yield* Stream.runForEach(changes, (args) =>
-					Effect.sync(() => {
-						if (
-							args.selectedEntryKey !== lastEntryKey ||
-							args.statusRevision !== lastStatusRevision
-						) {
-							lastEntryKey = args.selectedEntryKey;
-							lastStatusRevision = args.statusRevision;
-							Queue.offerUnsafe(queue, args);
-						}
-					}),
-				).pipe(Effect.forkScoped);
-			}),
-		),
+	(_node: HTMLElement, _initial, changes) => changes.pipe(Stream.drop(1)),
 );
 
 export function planWorkingCopySyncTransition(
@@ -198,47 +204,71 @@ export function planWorkingCopySyncTransition(
 	entries: ReadonlyArray<WorkingCopyEntry>,
 	selectedEntryKey: string | null,
 	statusRevision: number,
+	reviewOpen: boolean,
 ) {
-	if (selectedEntryKey === null) {
+	if (!reviewOpen) {
 		return {
-			model: clearEntryDiffModel({
+			model: {
 				...model,
+				review: initialReview(model.review.generation),
 				lastSeenStatusRevision: statusRevision,
-			}),
+				files: {},
+				lineEntryKey: null,
+				selectedLineKeys: [],
+				selectionAnchorKey: null,
+			},
 			cmd: null,
 		};
 	}
 	if (
-		selectedEntryKey === model.loadedEntryKey &&
 		statusRevision === model.lastSeenStatusRevision &&
-		(model.diffPhase === "ready" || model.diffPhase === "loading")
-	) {
+		selectedEntryKey === model.review.target
+	)
 		return { model, cmd: null };
+	const byAnchor = new Map<string, string>();
+	for (const entry of entries) {
+		if (!isConflictedEntry(entry))
+			byAnchor.set(workingCopyAnchor(entry), workingCopyEntryKey(entry));
 	}
-	const entry = findWorkingCopyEntry(entries, selectedEntryKey);
-	if (entry === null) {
-		return {
-			model: clearEntryDiffModel({
-				...model,
-				lastSeenStatusRevision: statusRevision,
-			}),
-			cmd: null,
-		};
+	const keys = new Set(byAnchor.values());
+	// Carry the measured space across a status change without retaining obsolete keys.
+	const previous = model.review.window;
+	let activeKey: string | null = null;
+	const measured = [];
+	for (const file of previous.files) {
+		const key =
+			file.anchor === undefined ? file.key : byAnchor.get(file.anchor);
+		if (key === undefined || !keys.has(key)) continue;
+		if (file.key === previous.activeKey) activeKey = key;
+		measured.push({ ...file, key });
 	}
-	const next = beginEntryDiffLoad(
-		{ ...model, lastSeenStatusRevision: statusRevision },
-		selectedEntryKey,
-		true,
+	const files = Object.fromEntries(
+		Object.entries(model.files).filter(([key]) => keys.has(key)),
 	);
-	return {
-		model: next.model,
-		cmd: makeLoadDiffCommand(
-			repositoryId,
-			selectedEntryKey,
-			entry,
-			next.generation,
+	const review = {
+		...model.review,
+		window: { ...previous, activeKey, files: measured },
+		loadingKey: null,
+		target: selectedEntryKey,
+		revision: model.review.revision + 1,
+		heights: Object.fromEntries(
+			Object.entries(model.review.heights).filter(([key]) => keys.has(key)),
 		),
+		collapsed: model.review.collapsed.filter((key) => keys.has(key)),
 	};
+	const next = {
+		...model,
+		review,
+		files,
+		lastSeenStatusRevision: statusRevision,
+		...(model.lineEntryKey !== null && !keys.has(model.lineEntryKey)
+			? { lineEntryKey: null, selectedLineKeys: [], selectionAnchorKey: null }
+			: {}),
+	};
+	const key = activeKey ?? selectedEntryKey;
+	return key === null || review.collapsed.includes(key)
+		? { model: next, cmd: null }
+		: planEntryDiff(next, repositoryId, entries, key);
 }
 
 export function planLineMutationCommand(
@@ -246,17 +276,26 @@ export function planLineMutationCommand(
 	operations: OperationStateValue,
 	repositoryId: string,
 	entries: ReadonlyArray<WorkingCopyEntry>,
-	selectedEntryKey: string | null,
 	model: WorkingCopyPanelModel,
 ) {
 	if (isPanelBusy(operations, repositoryId, model.discarding)) {
 		return null;
 	}
+	const selectedEntryKey = model.lineEntryKey;
 	const entry = findWorkingCopyEntry(entries, selectedEntryKey);
-	const diff = model.diff;
+	const file =
+		selectedEntryKey === null ? undefined : model.files[selectedEntryKey];
+	if (
+		file === undefined ||
+		"error" in file ||
+		file.version !== model.lastSeenStatusRevision
+	)
+		return null;
+	const diff = file.diff;
 	if (
 		entry === null ||
-		diff === null ||
+		isConflictedEntry(entry) ||
+		entry.side !== side ||
 		diff.side !== side ||
 		!diff.canStageLines
 	) {
@@ -264,7 +303,7 @@ export function planLineMutationCommand(
 	}
 	const selectedLines = selectedKeysToDiffLineRefs(
 		model.selectedLineKeys,
-		model.diffRows,
+		file.rows,
 	);
 	if (selectedLines.length === 0) {
 		return null;
@@ -286,28 +325,16 @@ export function planLineMutationCommand(
 			});
 }
 
-export function buildWorkingCopyMounts(
+export function buildWorkingCopySyncMount(
 	selectedEntryKey: string | null,
 	statusRevision: number | undefined,
-	diffScrollResetToken: number,
+	reviewOpen: boolean,
 ) {
-	const syncMount = ObserveWorkingCopySync({
+	return ObserveWorkingCopySync({
+		reviewOpen,
 		selectedEntryKey,
 		statusRevision: statusRevision ?? 0,
 	}).pipe(
-		Mount.map(({ selectedEntryKey: nextKey, statusRevision: nextRevision }) =>
-			WorkingCopyPanelMessage.ObservedWorkingCopySync({
-				selectedEntryKey: nextKey,
-				statusRevision: nextRevision,
-			}),
-		),
+		Mount.map((args) => WorkingCopyPanelMessage.ObservedWorkingCopySync(args)),
 	);
-	const diffMount = ObserveDiffViewport({
-		diffGeneration: diffScrollResetToken,
-	}).pipe(
-		Mount.map((height) =>
-			WorkingCopyPanelMessage.ResizedDiffViewport({ height }),
-		),
-	);
-	return { syncMount, diffMount };
 }

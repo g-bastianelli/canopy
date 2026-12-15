@@ -2,6 +2,15 @@ import { Schema } from "effect";
 import type { GraphCommit } from "../ipc/bindings";
 import type { GraphLayoutRow } from "./lane-layout";
 
+export const selectionMessages = {
+	ClickedRow: { rowId: Schema.String },
+	ClearedSelection: {},
+	OpenedReview: {},
+	ClosedReview: {},
+	SelectedWorkingCopyEntry: { entryKey: Schema.String },
+	SelectedParentCommit: { hash: Schema.String },
+};
+
 export const RowNavDirection = Schema.Literals([
 	"prev",
 	"next",

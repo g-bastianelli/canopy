@@ -10,6 +10,8 @@ import type {
 } from "../ipc/bindings";
 import {
 	changedFileKey,
+	createInitialCommitDetailModel,
+	completeCommitDiff,
 	CommitDetailEvents,
 	CommitDetailMessage,
 	formatCommitDateFull,
@@ -21,8 +23,10 @@ import {
 	CopyCommitHash,
 	LoadCommitDetail,
 	LoadCommitFileDiff,
-	ObserveDiffViewport,
 } from "./commit-detail-panel";
+import { measureReview, requestDiff, jumpToFile } from "./diff-review";
+import { ObserveCommitReview } from "./commit-detail-view";
+import { ObserveDiffViewport, RevealReviewFile } from "./review-viewport";
 
 function toBytes(value: string): Array<number> {
 	return Array.from(new TextEncoder().encode(value));
@@ -281,6 +285,7 @@ describe("CommitDetailPanel Story", () => {
 							file: sampleDetail.files[1]!,
 						}),
 					)
+					.emitted(CommitDetailEvents.RequestedReview())
 					.expectExact(diffOne)
 					.keepPending(diffOne)
 					.send(
@@ -288,6 +293,7 @@ describe("CommitDetailPanel Story", () => {
 							file: sampleDetail.files[4]!,
 						}),
 					)
+					.emitted(CommitDetailEvents.RequestedReview())
 					.expectExact(diffOne, diffTwo)
 					// Stale generation 1 response resolves first and must be ignored; generation 2 wins.
 					.resolve(
@@ -306,8 +312,9 @@ describe("CommitDetailPanel Story", () => {
 					)
 					.expectNone();
 
-				expect(story.model.diff?.path).toBe("assets/icon.png");
-				expect(story.model.diffPhase).toBe("ready");
+				expect(Object.values(story.model.files)).toMatchObject([
+					{ diff: { path: "assets/icon.png" } },
+				]);
 			}),
 	);
 
@@ -409,6 +416,106 @@ describe("CommitDetailPanel Story", () => {
 				expect(story.model.copyError).toBeNull();
 			}),
 	);
+
+	it("discards a late response after scrolling past the loading file", () => {
+		const initial = createInitialCommitDetailModel();
+		const review = requestDiff(jumpToFile(initial.review, "first"), "first");
+		const measured = measureReview(review, initial.files, {
+			height: 320,
+			activeKey: "later",
+			files: [{ key: "later", top: 0 }],
+		});
+		const result = completeCommitDiff(
+			{ ...initial, ...measured },
+			review.generation,
+			{ diff: sampleTextDiff },
+		);
+		expect(result.files).toEqual({});
+		expect(result.review.loadingKey).toBeNull();
+		expect(result.review.window.activeKey).toBe("later");
+	});
+
+	it.effect(
+		"evicts distant files, reloads them on return and releases the cache on close",
+		() =>
+			Effect.gen(function* () {
+				const file = sampleDetail.files[1];
+				const binary = sampleDetail.files[4];
+				if (!file || !binary) throw new Error("Missing review fixtures");
+				const key = changedFileKey(file);
+				const other = changedFileKey(binary);
+				const story = yield* Story.make(CommitDetailPanelNoDeps, {
+					repositoryId: "repo-1",
+					commitHash: sampleHash,
+					loadedCommitHashes: new Set([sampleHash]),
+					reviewOpen: true,
+				});
+				story
+					.expectExact(LoadCommitDetail)
+					.resolve(
+						LoadCommitDetail,
+						CommitDetailMessage.SucceededLoadDetail({
+							detail: sampleDetail,
+							generation: 1,
+						}),
+					)
+					.send(
+						CommitDetailMessage.MeasuredReview({
+							window: { height: 320, activeKey: key, files: [{ key, top: 0 }] },
+						}),
+					)
+					.expectExact(LoadCommitFileDiff)
+					.resolve(
+						LoadCommitFileDiff,
+						CommitDetailMessage.SucceededLoadFileDiff({
+							diff: sampleTextDiff,
+							generation: 1,
+						}),
+					)
+					.send(
+						CommitDetailMessage.MeasuredReview({
+							window: {
+								height: 320,
+								activeKey: key,
+								files: [{ key, top: 0, height: 912 }],
+							},
+						}),
+					)
+					.send(
+						CommitDetailMessage.MeasuredReview({
+							window: {
+								height: 320,
+								activeKey: other,
+								files: [{ key: other, top: 0 }],
+							},
+						}),
+					)
+					.expectExact(LoadCommitFileDiff)
+					.resolve(
+						LoadCommitFileDiff,
+						CommitDetailMessage.SucceededLoadFileDiff({
+							diff: sampleBinaryDiff,
+							generation: 2,
+						}),
+					);
+				expect(Object.keys(story.model.files)).toEqual([other]);
+				expect(story.model.review.heights[key]).toBe(912);
+				story
+					.send(CommitDetailMessage.ClickedFile({ file }))
+					.emitted(CommitDetailEvents.RequestedReview())
+					.expectExact(LoadCommitFileDiff)
+					.resolve(
+						LoadCommitFileDiff,
+						CommitDetailMessage.SucceededLoadFileDiff({
+							diff: sampleTextDiff,
+							generation: 3,
+						}),
+					)
+					.send(CommitDetailMessage.ClickedCloseReview())
+					.emitted(CommitDetailEvents.RequestedCloseReview());
+				expect(story.model.files).toEqual({});
+			}),
+	);
 });
 
 describe("CommitDetailPanel HtmlScene", () => {
@@ -416,6 +523,9 @@ describe("CommitDetailPanel HtmlScene", () => {
 		"renders commit metadata, copy action, parent navigation, text diffs, and binary notice (AC-012, AC-013, AC-014, AC-085)",
 		() =>
 			Effect.gen(function* () {
+				const modified = sampleDetail.files[1];
+				const binary = sampleDetail.files[4];
+				if (!modified || !binary) throw new Error("Missing review fixtures");
 				const scene = yield* HtmlScene.make(CommitDetailPanelNoDeps, {
 					repositoryId: "repo-1",
 					commitHash: sampleHash,
@@ -424,6 +534,7 @@ describe("CommitDetailPanel HtmlScene", () => {
 				});
 
 				scene
+					.expectMount(ObserveCommitReview({ open: false }))
 					.expect(HtmlLocator.role("status"))
 					.toHaveText(`Loading commit ${sampleHash.slice(0, 7)}\u2026`)
 					.expectExact(
@@ -484,8 +595,11 @@ describe("CommitDetailPanel HtmlScene", () => {
 					)
 					.expect(HtmlLocator.role("button", { name: "Copy full commit hash" }))
 					.toHaveText("Copied")
+					.expect(HtmlLocator.role("button", { name: "Review changes" }))
+					.toExist()
 					// Select changed text file (AC-013)
 					.click(Locator.attr("data-file-path", "src/modified.ts"))
+					.emitted(CommitDetailEvents.RequestedReview())
 					.expectExact(
 						LoadCommitFileDiff.make({
 							repositoryId: "repo-1",
@@ -502,15 +616,23 @@ describe("CommitDetailPanel HtmlScene", () => {
 							generation: 1,
 						}),
 					)
-					.mounted(ObserveDiffViewport, 300)
+					.expectMount(RevealReviewFile())
+					.expectMount(ObserveCommitReview({ open: true }))
+					.expectMount(ObserveDiffViewport({ jump: 1, revision: 2 }))
 					.expect(HtmlLocator.role("region", { name: "Unified diff" }))
 					.toHaveAttribute("tabindex", "0")
 					.expect(Locator.text("@@ -1,2 +1,4 @@"))
 					.toExist()
 					.expect(Locator.text("const c = 4;"))
 					.toExist()
+					.expect(Locator.attr("data-review-path", "assets/icon.png"))
+					.toExist()
+					.expect(Locator.className("diff-viewport"))
+					.toHaveCount(1)
 					// Select binary file (AC-014)
 					.click(Locator.attr("data-file-path", "assets/icon.png"))
+					.expectMount(RevealReviewFile())
+					.emitted(CommitDetailEvents.RequestedReview())
 					.expectExact(
 						LoadCommitFileDiff.make({
 							repositoryId: "repo-1",
@@ -529,6 +651,41 @@ describe("CommitDetailPanel HtmlScene", () => {
 					)
 					.expect(Locator.text("Binary file \u2014 diff not shown."))
 					.toExist()
+					.mounted(ObserveDiffViewport, {
+						height: 320,
+						activeKey: changedFileKey(modified),
+						files: [
+							{ key: changedFileKey(modified), top: 0 },
+							{ key: changedFileKey(binary), top: 0 },
+						],
+					})
+					.expectMount(RevealReviewFile())
+					.expectNone()
+					.expect(Locator.attr("data-file-path", "src/modified.ts"))
+					.toHaveAttribute("aria-pressed", "true")
+					.expect(Locator.attr("data-file-path", "assets/icon.png"))
+					.toHaveAttribute("aria-pressed", "false")
+					.expect(Locator.text("const c = 4;"))
+					.toExist()
+					.expect(Locator.text("Binary file \u2014 diff not shown."))
+					.toExist()
+					.click(
+						HtmlLocator.role("button", { name: "Collapse src/modified.ts" }),
+					)
+					.expectMount(ObserveDiffViewport({ jump: 2, revision: 4 }))
+					.expect(Locator.text("const c = 4;"))
+					.toBeAbsent()
+					.expect(Locator.text("Binary file \u2014 diff not shown."))
+					.toExist()
+					.click(Locator.attr("data-file-path", "src/modified.ts"))
+					.emitted(CommitDetailEvents.RequestedReview())
+					.expectNone()
+					.expectMount(ObserveDiffViewport({ jump: 3, revision: 4 }))
+					.expect(Locator.text("const c = 4;"))
+					.toExist()
+					.click(HtmlLocator.role("button", { name: "Close review" }))
+					.emitted(CommitDetailEvents.RequestedCloseReview())
+					.expectMount(ObserveCommitReview({ open: false }))
 					// Parent selection and close emit parent events
 					.click(Locator.attr("data-parent-hash", parentOne))
 					.emitted(CommitDetailEvents.SelectedParent({ hash: parentOne }))
@@ -568,6 +725,7 @@ describe("CommitDetailPanel HtmlScene", () => {
 				});
 
 				scene
+					.expectMount(ObserveCommitReview({ open: false }))
 					.expectExact(
 						LoadCommitDetail.make({
 							repositoryId: "repo-1",
@@ -617,6 +775,7 @@ describe("CommitDetailPanel HtmlScene", () => {
 				});
 
 				scene
+					.expectMount(ObserveCommitReview({ open: false }))
 					.expectExact(
 						LoadCommitDetail.make({
 							repositoryId: "repo-1",
@@ -653,6 +812,7 @@ describe("CommitDetailPanel HtmlScene", () => {
 					)
 					// Now fail file diff and verify no automatic retry either.
 					.click(Locator.attr("data-file-path", "src/modified.ts"))
+					.emitted(CommitDetailEvents.RequestedReview())
 					.expectExact(
 						LoadCommitFileDiff.make({
 							repositoryId: "repo-1",
@@ -671,7 +831,10 @@ describe("CommitDetailPanel HtmlScene", () => {
 					)
 					.expectNone()
 					.expect(HtmlLocator.role("alert"))
-					.toHaveText(/fatal: missing blob/u);
+					.toHaveText(/fatal: missing blob/u)
+					.expectMount(RevealReviewFile())
+					.expectMount(ObserveCommitReview({ open: true }))
+					.expectMount(ObserveDiffViewport({ jump: 1, revision: 2 }));
 			}),
 	);
 });

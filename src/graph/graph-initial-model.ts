@@ -19,6 +19,7 @@ export function createInitialGraphModel(
 		loadedPageCount: 0,
 		selectedRowId: null,
 		selectedCommitHash: null,
+		reviewOpen: false,
 		selectedWorkingCopyEntryKey: null,
 		openOverflowRowId: null,
 		hoverOverflowRowId: null,

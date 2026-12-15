@@ -86,6 +86,25 @@ Undecided:
 - License and distribution (signing, notarization) for the open-source
   release.
 
+## Diff Review
+
+Select **Review changes** or a file in the sidebar to review a commit or the
+working copy in a resizable pane below the graph.
+The graph stays visible and interactive. Selecting another commit updates the
+review in place. Pressing Escape or closing the pane restores the graph to
+full height and keeps the current selection and scroll position.
+
+- Read all changed files in one continuous vertical scroll. Each file has a
+  collapsible header that stays visible while reading its diff.
+- Use the file list on the right as a table of contents. As the review scrolls,
+  the list highlights the file at the top and keeps its row visible. Selecting
+  a file jumps to its diff.
+- For local changes, stage or unstage files and individual lines directly in
+  the review. Keep the commit form accessible and preserve the reader's place
+  as changes move between staged and unstaged.
+- Keep resizing and scrolling responsive. Brief transitions can help users
+  follow changes in layout. Respect the macOS Reduce Motion setting.
+
 ## Brand Commitments
 
 - Name: **Canopy**, the tree seen from above.

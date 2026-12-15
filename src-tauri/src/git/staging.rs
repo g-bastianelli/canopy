@@ -523,7 +523,7 @@ fn read_tracked_working_copy_diff(
     })
 }
 
-fn ensure_no_df_index_conflict(
+fn ensure_index_path_safe(
     runner: &ProcessRunner,
     repo_path: &Path,
     target_path: &[u8],
@@ -535,7 +535,7 @@ fn ensure_no_df_index_conflict(
     }
     let mut ls_args = vec![
         OsString::from("ls-files"),
-        OsString::from("--cached"),
+        OsString::from("--stage"),
         OsString::from("-z"),
         OsString::from("--"),
     ];
@@ -544,13 +544,26 @@ fn ensure_no_df_index_conflict(
             ls_args.push(make_pathspec(b":(literal)", &clean[..idx], b""));
         }
     }
-    ls_args.push(make_pathspec(b":(literal)", clean, b"/"));
+    ls_args.push(make_pathspec(b":(literal)", clean, b""));
     let ls_output = runner.run_git(repo_path, GitRunMode::Read, ls_args)?;
-    for entry in ls_output
+    for record in ls_output
         .stdout
         .split(|&byte| byte == 0)
         .filter(|entry| !entry.is_empty())
     {
+        let Some(tab) = record.iter().position(|&byte| byte == b'\t') else {
+            return Err(CommandError::internal(
+                "Malformed git ls-files --stage output.",
+            ));
+        };
+        let entry = &record[tab + 1..];
+        // The index can become unmerged between the last UI refresh and this action.
+        if (entry == clean || ignored_paths.contains(&entry)) && !record[..tab].ends_with(b" 0") {
+            return Err(CommandError::internal(format!(
+                "Resolve conflicts in `{}` before changing its staging state.",
+                String::from_utf8_lossy(entry),
+            )));
+        }
         let is_ancestor = clean.starts_with(entry) && clean.get(entry.len()).copied() == Some(b'/');
         let is_descendant =
             entry.starts_with(clean) && entry.get(clean.len()).copied() == Some(b'/');
@@ -594,7 +607,7 @@ fn unstage_df_boundary_rename_atomically(
     path_bytes: &[u8],
     old_path_bytes: &[u8],
 ) -> Result<(), CommandError> {
-    ensure_no_df_index_conflict(runner, repo_path, old_path_bytes, &[path_bytes])?;
+    ensure_index_path_safe(runner, repo_path, old_path_bytes, &[path_bytes])?;
     let ls_tree_args = [
         OsString::from("ls-tree"),
         OsString::from("-z"),
@@ -654,10 +667,10 @@ pub(crate) fn stage_file(
         .filter(|&old| !old.is_empty() && old != normalized_path);
 
     if let Some(old) = rename_old {
-        ensure_no_df_index_conflict(runner, repo_path, old, &[normalized_path])?;
-        ensure_no_df_index_conflict(runner, repo_path, normalized_path, &[old])?;
+        ensure_index_path_safe(runner, repo_path, old, &[normalized_path])?;
+        ensure_index_path_safe(runner, repo_path, normalized_path, &[old])?;
     } else {
-        ensure_no_df_index_conflict(runner, repo_path, normalized_path, &[])?;
+        ensure_index_path_safe(runner, repo_path, normalized_path, &[])?;
     }
 
     let raw_old = old_path_bytes.filter(|&old| !old.is_empty() && old != path_bytes);
@@ -699,9 +712,9 @@ pub(crate) fn unstage_file(
         {
             return unstage_df_boundary_rename_atomically(runner, repo_path, path_bytes, old);
         }
-        ensure_no_df_index_conflict(runner, repo_path, path_bytes, &[])?;
+        ensure_index_path_safe(runner, repo_path, path_bytes, &[])?;
         if let Some(old) = rename_old {
-            ensure_no_df_index_conflict(runner, repo_path, old, &[])?;
+            ensure_index_path_safe(runner, repo_path, old, &[])?;
         }
         let mut args = vec![
             OsString::from("restore"),
@@ -928,6 +941,55 @@ mod tests {
         fs::write(&full, bytes).expect("write file");
         git_run(runner, dir, ["add", "--", path]);
         git_run(runner, dir, ["commit", "-m", msg]);
+    }
+
+    #[test]
+    fn ordinary_file_actions_preserve_unmerged_entries_after_a_stale_status() {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo = temp.path();
+        init_repo(&runner, repo);
+        commit_file(&runner, repo, "a.txt", b"one\n", "base");
+        commit_file(&runner, repo, "a.txt", b"two\n", "edit");
+        let ours = git_run(&runner, repo, ["rev-parse", "HEAD:a.txt"]);
+        let theirs = git_run(&runner, repo, ["rev-parse", "HEAD^:a.txt"]);
+        let entries = format!(
+            "100644 {} 2\ta.txt\n100644 {} 3\ta.txt\n",
+            String::from_utf8_lossy(&ours).trim(),
+            String::from_utf8_lossy(&theirs).trim()
+        );
+        git_run(&runner, repo, ["rm", "--cached", "a.txt"]);
+        runner
+            .run_git_with_stdin(
+                repo,
+                GitRunMode::Mutation,
+                ["update-index", "--index-info"],
+                entries.as_bytes(),
+            )
+            .expect("write unmerged entries");
+        let before = git_run(&runner, repo, ["ls-files", "-u"]);
+        assert_eq!(before, entries.as_bytes());
+        stage_file(&runner, repo, b"a.txt", None).expect_err("cannot resolve by staging");
+        unstage_file(&runner, repo, b"a.txt", None).expect_err("cannot discard conflict stages");
+        assert_eq!(git_run(&runner, repo, ["ls-files", "-u"]), before);
+
+        // A stale rename from a.txt to a.txt/child uses the atomic index update.
+        let renamed = entries.replace("a.txt", "a.txt/child");
+        git_run(&runner, repo, ["rm", "--cached", "-f", "a.txt"]);
+        runner
+            .run_git_with_stdin(
+                repo,
+                GitRunMode::Mutation,
+                ["update-index", "--index-info"],
+                renamed.as_bytes(),
+            )
+            .expect("write unmerged rename destination");
+        unstage_file(&runner, repo, b"a.txt/child", Some(b"a.txt"))
+            .expect_err("cannot discard conflict stages at the destination");
+        assert_eq!(
+            git_run(&runner, repo, ["ls-files", "-u"]),
+            renamed.as_bytes()
+        );
     }
 
     #[test]

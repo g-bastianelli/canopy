@@ -1,18 +1,26 @@
-import { Effect, Layer, Queue, Schema, Stream } from "effect";
-import { Command, Component, Mount } from "effect/ui";
+import { Effect, Layer, Schema } from "effect";
+import { Command, Component } from "effect/ui";
 import { Html } from "effect/ui/html";
+import type { ChangedFile } from "../ipc/bindings";
 import { CommitDetailIpc } from "./commit-detail-ipc";
 import {
 	applyDetailFailure,
 	applyDetailLoaded,
-	applyFileDiffFailure,
-	applyFileDiffLoaded,
-	beginFileDiffLoad,
+	changedFileKey,
+	completeCommitDiff,
 	CommitDetailEvents,
 	CommitDetailMessage,
 	CommitDetailModel,
 	createInitialCommitDetailModel,
 } from "./commit-detail-model";
+import {
+	initialReview,
+	measureReview,
+	jumpToFile,
+	nextReviewFile,
+	requestDiff,
+	toggleReviewFile,
+} from "./diff-review";
 import { renderCommitDetailPanel } from "./commit-detail-view";
 
 export class LoadCommitDetail extends Command.Service<LoadCommitDetail>()(
@@ -128,48 +136,19 @@ export class CopyCommitHash extends Command.Service<CopyCommitHash>()(
 	);
 }
 
-export const ObserveDiffViewport = Mount.makeStream(
-	"ObserveDiffViewport",
-	{
-		args: { diffGeneration: Schema.Finite },
-	},
-	(node: HTMLElement, _initialArgs, changes) =>
-		Stream.callback<number>(
-			Effect.fnUntraced(function* (queue) {
-				let lastGeneration = _initialArgs.diffGeneration;
-				const emitHeight = () => {
-					if (typeof node.clientHeight === "number" && node.clientHeight > 0) {
-						Queue.offerUnsafe(queue, node.clientHeight);
-					}
-				};
-
-				emitHeight();
-
-				if (typeof globalThis.ResizeObserver === "function") {
-					yield* Effect.acquireRelease(
-						Effect.sync(() => {
-							const observer = new globalThis.ResizeObserver(() => {
-								emitHeight();
-							});
-							observer.observe(node);
-							return observer;
-						}),
-						(observer) => Effect.sync(() => observer.disconnect()),
-					);
-				}
-
-				yield* Stream.runForEach(changes, (args) =>
-					Effect.sync(() => {
-						if (args.diffGeneration !== lastGeneration) {
-							lastGeneration = args.diffGeneration;
-							node.scrollTop = 0;
-						}
-						emitHeight();
-					}),
-				).pipe(Effect.forkScoped);
-			}),
-		),
-);
+function loadDiff(
+	props: { readonly repositoryId: string; readonly commitHash: string },
+	file: ChangedFile,
+	generation: number,
+) {
+	return LoadCommitFileDiff.make({
+		repositoryId: props.repositoryId,
+		commitHash: props.commitHash,
+		pathBytes: file.pathBytes,
+		oldPathBytes: file.oldPathBytes,
+		generation,
+	});
+}
 
 function isStringSet(value: unknown): value is ReadonlySet<string> {
 	return value instanceof Set;
@@ -184,6 +163,7 @@ export const CommitDetailPanelNoDeps = Html.component({
 		repositoryId: Schema.String,
 		commitHash: Schema.String,
 		loadedCommitHashes: LoadedCommitHashesSchema,
+		reviewOpen: Schema.optionalKey(Schema.Boolean),
 	}),
 	model: CommitDetailModel,
 	message: CommitDetailMessage,
@@ -242,43 +222,61 @@ export const CommitDetailPanelNoDeps = Html.component({
 		ClickedParentHash: ($, { hash }) =>
 			$.emit(CommitDetailEvents.SelectedParent({ hash })),
 		ClickedClose: ($) => $.emit(CommitDetailEvents.RequestedClose()),
+		ClickedCloseReview: ($) =>
+			$.evolve({
+				review: initialReview($.model.review.generation),
+				files: {},
+			}).emit(CommitDetailEvents.RequestedCloseReview()),
+		ReviewClosed: ($) =>
+			$.props.reviewOpen === false
+				? $.evolve({
+						review: initialReview($.model.review.generation),
+						files: {},
+					})
+				: $.model,
+		ToggledFile: ($, { key }) =>
+			$.evolve({ review: toggleReviewFile($.model.review, key) }),
 		ClickedFile: ($, { file }) => {
-			const next = beginFileDiffLoad($.model, file);
-			return $.set(next.model).run(
-				LoadCommitFileDiff.make({
-					repositoryId: $.props.repositoryId,
-					commitHash: $.model.detail?.hash ?? $.props.commitHash,
-					pathBytes: file.pathBytes,
-					oldPathBytes: file.oldPathBytes,
-					generation: next.generation,
-				}),
+			const key = changedFileKey(file);
+			const jumped = jumpToFile($.model.review, key);
+			const cached = $.model.files[key] !== undefined;
+			const review = cached ? jumped : requestDiff(jumped, key);
+			const step = $.evolve({ review }).emit(
+				CommitDetailEvents.RequestedReview(),
 			);
+			return cached
+				? step
+				: step.run(loadDiff($.props, file, review.generation));
 		},
-		RequestedRetryFileDiff: ($) => {
-			if ($.model.selectedFile === null) {
-				return $.model;
-			}
-			const file = $.model.selectedFile;
-			const next = beginFileDiffLoad($.model, file);
-			return $.set(next.model).run(
-				LoadCommitFileDiff.make({
-					repositoryId: $.props.repositoryId,
-					commitHash: $.model.detail?.hash ?? $.props.commitHash,
-					pathBytes: file.pathBytes,
-					oldPathBytes: file.oldPathBytes,
-					generation: next.generation,
-				}),
+		RequestedRetryFileDiff: ($, { file }) => {
+			const review = requestDiff($.model.review, changedFileKey(file));
+			return $.evolve({ review }).run(
+				loadDiff($.props, file, review.generation),
 			);
 		},
 		SucceededLoadFileDiff: ($, { diff, generation }) =>
-			applyFileDiffLoaded($.model, diff, generation),
+			completeCommitDiff($.model, generation, { diff }),
 		FailedLoadFileDiff: ($, { error, generation }) =>
-			applyFileDiffFailure($.model, error, generation),
-		ScrolledDiff: ($, { top }) => $.evolve({ diffScrollTop: Math.max(0, top) }),
-		ResizedDiffViewport: ($, { height }) =>
-			height > 0 && height !== $.model.diffViewportHeight
-				? $.evolve({ diffViewportHeight: height })
-				: $.model,
+			completeCommitDiff($.model, generation, { error }),
+		MeasuredReview: ($, { window }) => {
+			if ($.props.reviewOpen === false) return $.model;
+			const { review: measured, files } = measureReview(
+				$.model.review,
+				$.model.files,
+				window,
+			);
+			const key = nextReviewFile(measured, files, 0);
+			const file =
+				key === null
+					? undefined
+					: $.model.detail?.files.find((item) => changedFileKey(item) === key);
+			if (key === null || file === undefined)
+				return $.evolve({ review: measured, files });
+			const review = requestDiff(measured, key);
+			return $.evolve({ review, files }).run(
+				loadDiff($.props, file, review.generation),
+			);
+		},
 	},
 	view: (h, model) =>
 		renderCommitDetailPanel(
@@ -286,11 +284,7 @@ export const CommitDetailPanelNoDeps = Html.component({
 			h.props.commitHash,
 			h.props.loadedCommitHashes,
 			model,
-			ObserveDiffViewport({ diffGeneration: model.diffGeneration }).pipe(
-				Mount.map((height) =>
-					CommitDetailMessage.ResizedDiffViewport({ height }),
-				),
-			),
+			h.props.reviewOpen ?? model.review.target !== null,
 		),
 });
 

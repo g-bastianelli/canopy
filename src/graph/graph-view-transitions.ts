@@ -262,6 +262,7 @@ function applyRowSelectionPlan(
 	const nextModel: GraphViewModel = {
 		...model,
 		selectedRowId: selection.rowId,
+		reviewOpen: model.reviewOpen && !selection.rowId.startsWith("stash:"),
 		selectedCommitHash: resolveCommitHashForRowId(
 			model.data.rows,
 			selection.rowId,

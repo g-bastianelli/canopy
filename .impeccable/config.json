@@ -1,0 +1,15 @@
+{
+	"detector": {
+		"ignoreRules": [],
+		"ignoreFiles": [],
+		"ignoreValues": [
+			{
+				"rule": "side-tab",
+				"value": "*",
+				"files": ["src/main.css"],
+				"createdAt": "2026-12-15T08:24:46.627Z",
+				"reason": "Codex: DESIGN.md Row States specifies a 2px mint inset on the selected full-width graph row, which has square corners."
+			}
+		]
+	}
+}

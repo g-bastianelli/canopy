@@ -224,6 +224,7 @@ export function renderGraphDetailPane(
 			props: {
 				repositoryId,
 				headCommitHash,
+				reviewOpen: model.reviewOpen,
 				status: data.workingCopy,
 				selectedEntryKey: model.selectedWorkingCopyEntryKey,
 				statusRevision: model.workingCopyRevision,
@@ -233,6 +234,7 @@ export function renderGraphDetailPane(
 					GraphViewMessage.SelectedWorkingCopyEntry({ entryKey }),
 				// Mutating commands already trigger reloadOnCompletedOperation via OperationStateKey.
 				MutatedWorkingCopy: () => undefined,
+				RequestedCloseReview: () => GraphViewMessage.ClosedReview(),
 				RequestedStash: () => GraphViewMessage.RequestedCreateStash(),
 				RequestedClose: () => GraphViewMessage.ClearedSelection(),
 				DialogOpenChanged: ({ open }) =>
@@ -293,9 +295,12 @@ export function renderGraphDetailPane(
 		props: {
 			repositoryId,
 			commitHash: selectedCommitHash,
+			reviewOpen: model.reviewOpen,
 			loadedCommitHashes: data.commitHashes,
 		},
 		onEmit: {
+			RequestedReview: () => GraphViewMessage.OpenedReview(),
+			RequestedCloseReview: () => GraphViewMessage.ClosedReview(),
 			SelectedParent: ({ hash }) =>
 				GraphViewMessage.SelectedParentCommit({ hash }),
 			RequestedClose: () => GraphViewMessage.ClearedSelection(),

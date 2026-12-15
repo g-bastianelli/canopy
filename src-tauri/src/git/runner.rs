@@ -600,7 +600,12 @@ impl ProcessRunner {
             .env("PATH", self.shell_env.path())
             .env("GIT_TERMINAL_PROMPT", "0");
         if kind == ExecutableKind::Gh {
-            command.env("GH_PROMPT_DISABLED", "1");
+            // Forced terminal colors can prefix piped JSON with ANSI escapes even with NO_COLOR.
+            command
+                .env("GH_PROMPT_DISABLED", "1")
+                .env_remove("CLICOLOR_FORCE")
+                .env_remove("GH_FORCE_TTY")
+                .env("NO_COLOR", "1");
         }
         let raw = command
             .output()
@@ -1231,7 +1236,12 @@ exit 128
         let fake_gh = write_script(
             temp.path(),
             "gh",
-            "#!/bin/sh\nprintf 'GH:%s|%s\\n' \"$GIT_TERMINAL_PROMPT\" \"$*\"\n",
+            r#"#!/bin/sh
+if [ "$NO_COLOR" != 1 ] || [ -n "$CLICOLOR_FORCE" ] || [ -n "$GH_FORCE_TTY" ]; then
+  printf '\033[1;37m'
+fi
+printf 'GH:%s|%s\n' "$GIT_TERMINAL_PROMPT" "$*"
+"#,
         );
         let fake_paradev = write_script(
             temp.path(),

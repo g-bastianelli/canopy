@@ -6,6 +6,7 @@ import {
 	EMPTY_WORKING_COPY_STATUS,
 	formatWorkingCopyRowLabel,
 	partitionWorkingCopyEntries,
+	workingCopyAnchor,
 	workingCopyEntryKey,
 } from "./working-copy-node";
 
@@ -101,11 +102,9 @@ describe("working-copy-node", () => {
 			"src/a.ts",
 			"src/renamed.ts",
 		]);
-		expect(workingCopyEntryKey(entries[0]!)).toBe(
-			`staged:${Array.from(new TextEncoder().encode("src/a.ts")).join(",")}`,
-		);
-		expect(workingCopyEntryKey(entries[1]!)).toBe(
-			`unstaged:${Array.from(new TextEncoder().encode("src/a.ts")).join(",")}`,
+		const staged = makeEntry("src/a.ts", "staged", "modified");
+		expect(workingCopyEntryKey(staged)).not.toBe(
+			workingCopyEntryKey({ ...staged, side: "unstaged" }),
 		);
 
 		const badOne = makeEntry("bad\uFFFD.txt", "unstaged", "untracked", {
@@ -115,6 +114,29 @@ describe("working-copy-node", () => {
 			pathBytes: [0x62, 0x61, 0x64, 0xfe, 0x2e, 0x74, 0x78, 0x74],
 		});
 		expect(workingCopyEntryKey(badOne)).not.toBe(workingCopyEntryKey(badTwo));
+	});
+
+	it("keeps the staged path anchored across a partial unstage of a deletion", () => {
+		const entry = makeEntry("a.ts", "staged", "deleted");
+		const modified = makeEntry("a.ts", "staged", "modified");
+		expect(workingCopyAnchor(entry)).toBe(workingCopyAnchor(modified));
+		expect(workingCopyEntryKey(entry)).not.toBe(workingCopyEntryKey(modified));
+		expect(workingCopyAnchor(entry)).not.toBe(
+			workingCopyAnchor({ ...entry, side: "unstaged" }),
+		);
+	});
+
+	it("invalidates the file identity when rename bytes or change type differ", () => {
+		const entry = makeEntry("new", "staged", "renamed", {
+			oldPath: "bad�",
+			oldPathBytes: [98, 97, 100, 255],
+		});
+		expect(workingCopyEntryKey(entry)).not.toBe(
+			workingCopyEntryKey({ ...entry, oldPathBytes: [98, 97, 100, 254] }),
+		);
+		expect(workingCopyEntryKey(entry)).not.toBe(
+			workingCopyEntryKey({ ...entry, changeType: "copied" }),
+		);
 	});
 
 	it("maps every WorkingCopyChangeType to a badge code and human label", () => {

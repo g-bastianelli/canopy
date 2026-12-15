@@ -46,7 +46,7 @@ import {
 	OperationNoticeSchema,
 	PendingOperationActionSchema,
 } from "./graph-operation-state";
-import { RowNavDirection } from "./graph-selection";
+import { RowNavDirection, selectionMessages } from "./graph-selection";
 import {
 	DropStashDialogState,
 	StashContextMenuOpener,
@@ -80,6 +80,7 @@ export const GraphViewModel = Schema.Struct({
 	loadedPageCount: Schema.Finite,
 	selectedRowId: Schema.NullOr(Schema.String),
 	selectedCommitHash: Schema.NullOr(Schema.String),
+	reviewOpen: Schema.Boolean,
 	selectedWorkingCopyEntryKey: Schema.NullOr(Schema.String),
 	openOverflowRowId: Schema.NullOr(Schema.String),
 	hoverOverflowRowId: Schema.NullOr(Schema.String),
@@ -148,10 +149,7 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 	DismissedWorkingCopyError: {},
 	Scrolled: { top: Schema.Finite },
 	ResizedViewport: { height: Schema.Finite },
-	ClickedRow: { rowId: Schema.String },
-	ClearedSelection: {},
-	SelectedWorkingCopyEntry: { entryKey: Schema.String },
-	SelectedParentCommit: { hash: Schema.String },
+	...selectionMessages,
 	ClickedWorktree: { worktree: WorktreeActivation },
 	ToggledOverflow: { rowId: Schema.String },
 	EnteredOverflow: { rowId: Schema.String },
