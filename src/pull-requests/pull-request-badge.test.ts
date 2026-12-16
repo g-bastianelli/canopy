@@ -138,9 +138,16 @@ describe("Pull request badges, cleanup button, and unavailable notice", () => {
 					});
 					scene
 						.expect(badgeBtn)
-						.toHaveText(new RegExp(`#${num}`, "u"))
+						.toHaveText(`#${num}`)
 						.expect(badgeBtn)
-						.toHaveText(new RegExp(label, "u"))
+						.toHaveAttribute(
+							"title",
+							`Pull request #${num} (${label}) — Open on GitHub`,
+						)
+						.expect(
+							Locator.inside(badgeBtn, Locator.className("pr-badge-icon")),
+						)
+						.toExist()
 						.click(badgeBtn)
 						.expectNone()
 						.expect(
@@ -169,6 +176,8 @@ describe("Pull request badges, cleanup button, and unavailable notice", () => {
 					name: "Delete feat/merged",
 				});
 				readyScene
+					.expect(deleteBtn)
+					.toHaveText("")
 					.expect(deleteBtn)
 					.toBeDisabled(false)
 					.click(deleteBtn)

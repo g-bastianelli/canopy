@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use ts_rs::TS;
 
-use crate::commands::worktrees::OpenWorktreeResult;
+use crate::commands::worktrees::{OpenWorktreeResult, WorktreeDestination};
 use crate::git::branches::{
     BranchNameValidation, CreateBranchResult, DeleteLocalBranchResult, LocalBranchDeletePlan,
 };
@@ -179,6 +179,7 @@ pub fn render_typescript_bindings() -> String {
         DiscardTarget::decl(&cfg),
         DiscardUnstagedResult::decl(&cfg),
         ParadevWorkspace::decl(&cfg),
+        WorktreeDestination::decl(&cfg),
         OpenWorktreeResult::decl(&cfg),
         BranchNameValidation::decl(&cfg),
         CreateBranchResult::decl(&cfg),
@@ -284,6 +285,7 @@ mod tests {
         "export type DiscardTarget =",
         "export type DiscardUnstagedResult =",
         "export type ParadevWorkspace =",
+        "export type WorktreeDestination =",
         "export type OpenWorktreeResult =",
         "export type BranchNameValidation =",
         "export type CreateBranchResult =",

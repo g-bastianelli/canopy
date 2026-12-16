@@ -200,7 +200,7 @@ The palette layers four pine neutral planes beneath a restrained semantic system
 - **Warning** (`#f2c96b`): In-progress merge/rebase/cherry-pick banners, modified file badges (`M`), missing worktree or missing restored-tab states, and force-push-with-lease notices.
 - **Danger** (`#f28b82` with `#1f0908` dark ink on solid fills): Destructive confirmations (`Delete branch`, `Discard`, `Abort`), deleted diff lines (`rgba(242, 139, 130, 0.13)` background), closed PR badges, and inline form/git errors.
 - **Info** (`#6ec6f5`): Diff hunk headers (`@@ ... @@`, `rgba(110, 198, 245, 0.09)` background), incoming conflict pane highlights, and fetch/sync telemetry.
-- **Merged** (`#c49bff`): GitHub pull request merged badges and local branch cleanup offers (D6).
+- **Merged** (`#c49bff`): GitHub pull request merged badges and borders on merged branches (D6).
 
 ### Graph Lanes
 
@@ -241,7 +241,7 @@ Canopy uses a 4 px spacing grid (`--space-1` = 4 px through `--space-8` = 32 px)
 - **Top Tab Bar & Sync Toolbar (`38px` height):** Full-width chrome strip containing macOS traffic-light clearance, horizontal repository tabs, the `+` open-repository trigger, and right-aligned sync controls (`Fetch`, `Pull`, `Push`).
 - **Contextual Banner Strip:** Full-width bar directly below the tab bar when an update, conflict/operation state, or `gh` warning is active; pushes content smoothly rather than covering the graph.
 - **Main Split Workbench:** Fluid graph pane on the left (`1fr`, minimum `510px`) paired with a right detail side panel (`390px` fixed width on desktop, collapsible or stacked below on narrow splits) separated by a 1 px `--color-border` hairline.
-- **Graph Column Rhythm:** Sticky `26px` header strip above `30px` virtualized rows (`290px` right-aligned refs column, dynamic SVG lane canvas at `22px` per lane, `1fr` truncated commit message, `112px` author, `96px` right-aligned date).
+- **Graph Column Rhythm:** Sticky `26px` header strip above `30px` virtualized rows (`260px` right-aligned refs column, dynamic SVG lane canvas at `22px` per lane, `1fr` truncated commit message, `112px` author, `96px` right-aligned date).
 
 ## Elevation & Depth
 
@@ -288,12 +288,15 @@ Every interactive component specifies all states: default, hover, `:focus-visibl
 - **Row States:** `30px` height. Hover applies `rgba(237, 245, 239, 0.05)` (`--color-surface-hover`). Selected row applies `rgba(121, 230, 172, 0.11)` fill plus a `2px` inset left Mint Accent rule. Merge commit subjects dim to `#9eb5a8`; the working-copy row highlights in `#79e6ac`.
 - **Ref Connector & Overflow:** Rows with refs draw a horizontal `1.5px` lane-colored tick at `45%` opacity from the refs column to the node. When more than one label attaches to a commit, `+N` (`--color-surface-raised`) summarizes hidden refs in a hover popover.
 - **Label Variants (`20px` height, `4px` radius except tags):**
-  - `HEAD` branch: solid `--color-lane-*` fill with `#081e1e` 700-weight text (plus cloud SVG when mirrored on a remote).
-  - Local branch: `24%` lane tint over canvas with `70%` lane border (plus cloud SVG when tracking a remote).
-  - Remote-only branch: transparent background, `60%` lane border, `#9eb5a8` text, leading cloud SVG.
+  - Local branches lead with a monitor icon. When a matching remote branch points to the same commit, a cloud appears beside the monitor on the same label.
+  - The current branch uses a solid `--color-lane-*` fill with `#081e1e` 700-weight text.
+  - Other local branches use a `24%` lane tint over canvas with a `70%` lane border.
+  - Separate remote labels lead with a cloud icon and use a transparent background, `60%` lane border and `#9eb5a8` text.
   - Tag: `10px` pill radius, `#1f342d` fill, `#2e473d` border.
-  - Worktree: `#1f342d` fill with branch-fork icon and folder name; missing worktree shifts border and text to `#f2c96b` warning.
-  - Pull Request badge: `#79e6ac` tint for Open, `#c49bff` tint for Merged (with local `Delete <branch>` cleanup offered separately when eligible per AC-050), `#9eb5a8` neutral for Draft, `#f28b82` outline for Closed.
+  - A local branch checked out in another worktree names that folder in its tooltip. Double-clicking the branch opens that worktree in Canopy. When the Paradev CLI is installed, a separate 20px button displays Paradev’s macOS menu bar icon and opens the corresponding workspace.
+  - Standalone worktrees keep the fork icon and folder name. A missing folder carries an amber warning icon and a “missing” label.
+  - Pull request badges pair the number with a state icon. The tooltip and accessible name spell out the state. Open uses mint, Merged uses iris, Draft uses muted sage and Closed uses coral.
+  - Eligible merged branches show a 20px trash button immediately after the PR badge, before the Paradev button when present. It turns coral on hover and opens the usual deletion checks and confirmation.
 
 ### Side Panel
 

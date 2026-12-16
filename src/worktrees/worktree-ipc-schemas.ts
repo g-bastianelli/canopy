@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import type { OpenWorktreeResult, ParadevWorkspace } from "../ipc/bindings";
-import { isCommandError, isRecord } from "../ipc/command-error";
+import { isRecord } from "../ipc/command-error";
 import { isTabsSnapshot } from "../ipc/tabs-snapshot";
 
 function isStringOrNull(value: unknown): value is string | null {
@@ -25,10 +25,7 @@ function isOpenWorktreeResult(value: unknown): value is OpenWorktreeResult {
 		return isParadevWorkspace(value["workspace"]);
 	}
 	if (value["kind"] === "openedInCanopyTab") {
-		return (
-			isTabsSnapshot(value["snapshot"]) &&
-			(value["paradevError"] === null || isCommandError(value["paradevError"]))
-		);
+		return isTabsSnapshot(value["snapshot"]);
 	}
 	return (
 		value["kind"] === "missing" &&

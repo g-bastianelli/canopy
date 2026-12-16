@@ -177,6 +177,7 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 		isCurrentHead: Schema.Boolean,
 		isLossyName: Schema.Boolean,
 		remoteBranches: Schema.Array(RemoteBranchMenuEntry),
+		worktree: Schema.optionalKey(WorktreeActivation),
 		commitHash: Schema.String,
 		commitSubject: Schema.String,
 		x: Schema.Finite,

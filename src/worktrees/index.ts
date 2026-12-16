@@ -9,7 +9,12 @@ export {
 	describeUnresolvedWorktree,
 	toWorktreeActivation,
 	WorktreeActivation,
+	WorktreeDestinationSchema,
 	type WorktreeLabel,
 	WorktreeNotice,
 } from "./worktree-labels";
-export { renderWorktreeNotice, renderWorktreePill } from "./worktree-pill";
+export {
+	renderParadevButton,
+	renderWorktreeNotice,
+	renderWorktreePill,
+} from "./worktree-pill";

@@ -183,8 +183,8 @@ function trashCleanupIcon<Msg>(h: Html.H<Msg>) {
 		.class("pr-cleanup-icon")
 		.attrs({
 			viewBox: "0 0 16 16",
-			width: "11",
-			height: "11",
+			width: "14",
+			height: "14",
 			fill: "none",
 			"aria-hidden": "true",
 		})
@@ -249,7 +249,6 @@ export function renderPullRequestBadge<Msg>(
 			.children(
 				renderPullRequestStateIcon(h, badge.state),
 				h.span.class("pr-badge-number").children(`#${badge.number}`),
-				h.span.class("pr-badge-state").children(stateLabel),
 			)
 	);
 }
@@ -282,10 +281,6 @@ export function renderMergedBranchCleanupButton<Msg>(
 			.on("click", options.onDeleteBranch)
 			// Keep Enter/Space focused on the cleanup button rather than bubbling to the graph row.
 			.on("keydown", () => undefined)
-			.children(
-				trashCleanupIcon(h),
-				h.span.class("pr-cleanup-text").children("Delete"),
-				h.span.class("sr-only").children(` ${options.branchName}`),
-			)
+			.children(trashCleanupIcon(h))
 	);
 }

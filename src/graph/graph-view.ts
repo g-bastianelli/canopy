@@ -86,6 +86,7 @@ export const GraphViewNoDeps = Html.component({
 	props: Schema.Struct({
 		repositoryId: Schema.String,
 		repositoryName: Schema.String,
+		paradevAvailable: Schema.optionalKey(Schema.Boolean),
 	}),
 	model: GraphViewModel,
 	message: GraphViewMessage,
@@ -180,7 +181,7 @@ export const GraphViewNoDeps = Html.component({
 				transitions.transitionSelectedParentCommit($.model, hash),
 			),
 		ClickedWorktree: ($, { worktree }) =>
-			$.evolve(CLEAR_OVERFLOW_PATCH).emit(
+			$.evolve({ ...CLEAR_OVERFLOW_PATCH, contextMenu: null }).emit(
 				GraphViewEvents.WorktreeActivated({
 					repositoryId: $.props.repositoryId,
 					worktree,
@@ -284,6 +285,7 @@ export const GraphViewNoDeps = Html.component({
 			h.reads.operations,
 			h.reads.pullRequests,
 			createViewportHeightMount(h.props.repositoryId, model),
+			h.props.paradevAvailable === true,
 		),
 });
 

@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { Command, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 import { type OperationStateValue, readOperationGate } from "../components";
+import { WorktreeActivation } from "../worktrees";
 
 export const branchContextMenuRef = Html.ref("BranchContextMenu", "div");
 export const branchContextMenuCheckoutItemRef = Html.ref(
@@ -70,6 +71,7 @@ export const BranchContextMenuTarget = UiSchema.TaggedEnum({
 		isCurrentHead: Schema.Boolean,
 		isLossyName: Schema.Boolean,
 		remoteBranches: Schema.Array(RemoteBranchMenuEntry),
+		worktree: Schema.optionalKey(WorktreeActivation),
 		commitHash: Schema.String,
 		commitSubject: Schema.String,
 	},
@@ -100,6 +102,7 @@ export interface BranchContextMenuHandlers<Msg> {
 		branchName: string,
 		isLossyName: boolean,
 	) => Msg;
+	readonly onOpenWorktree: (worktree: WorktreeActivation) => Msg;
 	readonly onCheckoutRemoteBranch: (
 		remote: string,
 		branch: string,

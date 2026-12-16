@@ -36,6 +36,7 @@ import {
 	applyWorktreeOpenResult,
 	OpenWorktree,
 	planWorktreeActivation,
+	settleOpeningWorktree,
 } from "./worktree-shell";
 
 export {
@@ -63,7 +64,9 @@ export const RepositoryShellNoDeps = Html.component({
 		SucceededLoadEnvironment: ($, { executables }) =>
 			executables.git === null
 				? $.evolve({ phase: "missingGit", shellError: null })
-				: $.run(RestoreTabs.make({})),
+				: $.evolve({ paradevAvailable: executables.paradev !== null }).run(
+						RestoreTabs.make({}),
+					),
 		FailedLoadEnvironment: ($, { error }) =>
 			$.evolve({
 				phase: "ready",
@@ -202,14 +205,10 @@ export const RepositoryShellNoDeps = Html.component({
 			const next = $.evolve(planned.patch);
 			return planned.command !== null ? next.run(planned.command) : next;
 		},
-		SucceededOpenWorktree: (
-			$,
-			{ result, worktreePath, activationRevision },
-		) => {
+		SucceededOpenWorktree: ($, { result, activationRevision }) => {
 			const { patch, focusTargetTabId } = applyWorktreeOpenResult(
 				$.model,
 				result,
-				worktreePath,
 				activationRevision,
 			);
 			const next = $.evolve(patch);
@@ -217,12 +216,12 @@ export const RepositoryShellNoDeps = Html.component({
 				? next
 				: next.run(makeFocusCommand(focusTargetTabId));
 		},
-		FailedOpenWorktree: ($, { error, worktreePath, activationRevision }) =>
+		FailedOpenWorktree: ($, { error, activationRevision }) =>
 			$.evolve({
-				openingWorktreePath:
-					$.model.openingWorktreePath === worktreePath
-						? null
-						: $.model.openingWorktreePath,
+				openingWorktreeByRepository: settleOpeningWorktree(
+					$.model,
+					activationRevision,
+				),
 				...(activationRevision === $.model.worktreeActivationRevision
 					? { shellError: { action: "Open worktree", error } }
 					: {}),

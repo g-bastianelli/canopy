@@ -209,6 +209,8 @@ export function renderGraphOverlays(
 								branchName,
 								isLossyName,
 							}),
+						onOpenWorktree: (worktree) =>
+							GraphViewMessage.ClickedWorktree({ worktree }),
 						onCheckoutRemoteBranch: (
 							remote,
 							branch,

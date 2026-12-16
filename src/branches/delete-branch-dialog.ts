@@ -123,6 +123,7 @@ export const DeleteBranchDialogNoDeps = Html.component({
 			return $.emit(
 				DeleteBranchDialogEvents.RequestedOpenWorktree({
 					worktree: {
+						destination: "paradev",
 						name: $.model.plan.worktreeName,
 						path: $.model.plan.worktreePath,
 						isMissing: $.model.plan.worktreeIsMissing,

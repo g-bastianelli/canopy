@@ -94,6 +94,7 @@ export function renderGraphView(
 	operations: OperationStateValue,
 	pullRequests: PullRequestStateValue,
 	viewportMount: Mount.Issued<GraphViewMessage, never, HTMLElement, number>,
+	paradevAvailable: boolean,
 ) {
 	if (model.phase === "loading" && model.data === null) {
 		return renderLoadingSkeleton(h, {
@@ -311,6 +312,7 @@ export function renderGraphView(
 										stashEntry,
 										pullRequestResult,
 										gate,
+										paradevAvailable,
 									);
 								}),
 							),
