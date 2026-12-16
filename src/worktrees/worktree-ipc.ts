@@ -22,7 +22,7 @@ export interface WorktreeService {
 		repositoryId: RepositoryId,
 		worktreePath: string,
 		destination: WorktreeDestination,
-		selectionSession: SelectionSessionId,
+		selectionSession: Effect.Effect<SelectionSessionId, CommandError>,
 	) => Effect.Effect<OpenWorktreeResult, CommandError>;
 }
 
@@ -37,16 +37,21 @@ export function makeWorktreeService(
 			selectionSession,
 		) => {
 			const fallbackMessage = `Could not open worktree \`${worktreePath}\`.`;
-			return Effect.tryPromise({
-				try: () =>
-					transport.invoke("open_worktree", {
-						repositoryId,
-						worktreePath,
-						destination,
-						selectionSession,
+			const session: Effect.Effect<SelectionSessionId | null, CommandError> =
+				destination === "canopy" ? selectionSession : Effect.succeed(null);
+			return session.pipe(
+				Effect.flatMap((sessionId) =>
+					Effect.tryPromise({
+						try: () =>
+							transport.invoke("open_worktree", {
+								repositoryId,
+								worktreePath,
+								destination,
+								selectionSession: sessionId,
+							}),
+						catch: (cause) => toCommandError(cause, fallbackMessage),
 					}),
-				catch: (cause) => toCommandError(cause, fallbackMessage),
-			}).pipe(
+				),
 				Effect.flatMap((raw) =>
 					Effect.fromOption(
 						Schema.decodeUnknownOption(OpenWorktreeResultSchema)(raw),

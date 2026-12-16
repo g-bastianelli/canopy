@@ -16,7 +16,10 @@ export interface WorktreeLabel {
 	readonly worktree: WorktreeInfo;
 }
 
-export const WorktreeDestinationSchema = Schema.Literals(["canopy", "paradev"]);
+export const WorktreeDestinationSchema = Schema.declare<WorktreeDestination>(
+	(value): value is WorktreeDestination =>
+		value === "canopy" || value === "paradev",
+);
 
 export const WorktreeActivation = Schema.Struct({
 	destination: WorktreeDestinationSchema,

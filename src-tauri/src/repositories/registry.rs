@@ -507,11 +507,13 @@ impl RepositoryRegistry {
         Arc::clone(&handle.operation_lock)
             .try_lock_owned()
             .map_err(|_| {
-                let state = lock_state(&self.state);
-                let name = state
+                let running = lock_state(&self.state)
                     .active_operations
                     .get(&handle.canonical_path)
-                    .map_or("a Git operation", |active| active.operation.as_str());
+                    .map(|active| active.operation.clone());
+                let name = running
+                    .or_else(|| handle.auto_fetch_coordinator.pending_operation(id))
+                    .unwrap_or_else(|| "a Git operation".to_owned());
                 CommandError::internal(format!("Unavailable while {name} is running."))
             })
     }
@@ -591,16 +593,15 @@ impl RepositoryRegistry {
         F: FnOnce(PathBuf) -> Result<T, CommandError> + Send + 'static,
     {
         let handle = self.handle_for(repository_id)?;
+        let operation_name = operation.into();
+        let coordinator = Arc::clone(&handle.auto_fetch_coordinator);
+        let mut mutation_guard = coordinator.begin_user_mutation(repository_id, &operation_name);
         let owned_guard = Arc::clone(&handle.operation_lock).lock_owned().await;
         // A worktree replacement may have closed this session while we queued.
         self.handle_for(repository_id)?;
-        let operation_name = operation.into();
-        let coordinator = Arc::clone(&handle.auto_fetch_coordinator);
-        let mutation_repo_id = handle.session.id.clone();
-        let mut mutation_guard =
-            spawn_blocking(move || coordinator.begin_user_mutation(&mutation_repo_id))
-                .await
-                .map_err(|error| CommandError::internal(format!("Task join error: {error}")))?;
+        spawn_blocking(move || coordinator.stop_auto_fetch())
+            .await
+            .map_err(|error| CommandError::internal(format!("Task join error: {error}")))?;
         let fetch_guard = if acquire_fetch_lock {
             Some(Arc::clone(&handle.fetch_lock).lock_owned().await)
         } else {
@@ -936,7 +937,7 @@ mod tests {
             assert!(Instant::now() < deadline, "timer did not start");
             std::thread::sleep(Duration::from_millis(5));
         }
-        let mut fetch = coordinator.begin_user_mutation(&session.id);
+        let mut fetch = coordinator.begin_user_mutation(&session.id, "fetch");
         registry.close(&session.id).expect("close session");
         assert_eq!(coordinator.timer_started_at(&session.id), None);
         fetch.mark_manual_fetch();
@@ -993,7 +994,8 @@ mod tests {
                 .await;
             drop(fetch);
             pull.await.expect("join pull").expect("pull succeeds");
-            assert!(switched.is_err());
+            let error = switched.expect_err("queued pull keeps its tab");
+            assert!(error.message.contains("pull"), "{}", error.message);
             assert!(registry.path_for(id).is_ok());
         });
     }
@@ -1016,10 +1018,22 @@ mod tests {
             ));
             let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
             assert!(push.as_mut().poll(&mut cx).is_pending());
+            let handle = registry.handle_for(&session.id).expect("session");
+            assert_eq!(
+                handle
+                    .auto_fetch_coordinator
+                    .pending_operation(&session.id)
+                    .as_deref(),
+                Some("push")
+            );
             registry.close(&session.id).expect("close session");
             drop(reservation);
             let error = push.await.expect_err("queued push must not run");
             assert!(error.message.contains("is not open"));
+            assert_eq!(
+                handle.auto_fetch_coordinator.pending_operation(&session.id),
+                None
+            );
         });
     }
 

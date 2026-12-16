@@ -184,7 +184,7 @@ pub(crate) async fn open_worktree_inner(
     repository_id: &RepositoryId,
     worktree_path: String,
     destination: WorktreeDestination,
-    selection_session: SelectionSessionId,
+    selection_session: Option<SelectionSessionId>,
 ) -> Result<OpenWorktreeResult, CommandError> {
     let runner_for_read = Arc::clone(runner);
     let target = repositories
@@ -202,6 +202,9 @@ pub(crate) async fn open_worktree_inner(
 
     match destination {
         WorktreeDestination::Canopy => {
+            let selection_session = selection_session.ok_or_else(|| {
+                CommandError::internal("A worktree switch requires a window session.")
+            })?;
             let snapshot = tabs
                 .open_worktree(
                     runner,
@@ -236,7 +239,7 @@ pub(crate) async fn open_worktree(
     repository_id: RepositoryId,
     worktree_path: String,
     destination: WorktreeDestination,
-    selection_session: SelectionSessionId,
+    selection_session: Option<SelectionSessionId>,
     app_handle: AppHandle,
     state: State<'_, BackendState>,
 ) -> Result<OpenWorktreeResult, CommandError> {
@@ -543,7 +546,7 @@ exit 1"#
                 &fx.primary_repo_id,
                 fx.branch_wt_str.clone(),
                 WorktreeDestination::Paradev,
-                fx.tabs.current_selection_session(),
+                None,
             )
             .await
             .expect("open in paradev");
@@ -573,7 +576,7 @@ exit 1"#
                 &fx.primary_repo_id,
                 fx.missing_wt_str.clone(),
                 WorktreeDestination::Paradev,
-                fx.tabs.current_selection_session(),
+                None,
             )
             .await
             .expect("missing worktree result");
@@ -610,7 +613,7 @@ exit 1"#
                 &fx.primary_repo_id,
                 fx.branch_wt_str.clone(),
                 WorktreeDestination::Canopy,
-                fx.tabs.current_selection_session(),
+                Some(fx.tabs.current_selection_session()),
             )
             .await
             .expect("switch to branch worktree");
@@ -635,7 +638,7 @@ exit 1"#
                 &repository.id,
                 primary.to_string_lossy().into_owned(),
                 WorktreeDestination::Canopy,
-                fx.tabs.current_selection_session(),
+                Some(fx.tabs.current_selection_session()),
             )
             .await
             .expect("return to primary worktree");
@@ -663,7 +666,7 @@ exit 1"#
                 &fx.primary_repo_id,
                 fx.branch_wt_str,
                 WorktreeDestination::Canopy,
-                previous,
+                Some(previous),
             )
             .await;
             assert!(result.is_err());
@@ -802,7 +805,7 @@ exit 9"#,
                     &fx.primary_repo_id,
                     fx.branch_wt_str.clone(),
                     WorktreeDestination::Paradev,
-                    fx.tabs.current_selection_session(),
+                    None,
                 )
                 .await
                 .expect_err("cannot open in Paradev");
@@ -838,7 +841,7 @@ exit 9"#,
                 &fx.primary_repo_id,
                 fx.branch_wt_str.clone(),
                 WorktreeDestination::Canopy,
-                fx.tabs.current_selection_session(),
+                Some(fx.tabs.current_selection_session()),
             )
             .await
             .expect_err("replaced worktree must return repository mismatch error");
@@ -861,7 +864,7 @@ exit 9"#,
                 &fx.primary_repo_id,
                 fx.branch_wt_str.clone(),
                 WorktreeDestination::Canopy,
-                fx.tabs.current_selection_session(),
+                Some(fx.tabs.current_selection_session()),
             )
             .await
             .expect_err("non-git replacement must preserve git failure");

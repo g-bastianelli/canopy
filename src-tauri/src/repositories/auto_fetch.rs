@@ -17,7 +17,7 @@ pub(crate) const DEFAULT_AUTO_FETCH_INTERVAL: Duration = Duration::from_mins(5);
 
 #[derive(Debug, Default)]
 struct CoordinatorInner {
-    active_mutations: usize,
+    active_mutations: Vec<(RepositoryId, Arc<str>)>,
     fetch_in_flight: bool,
     running_fetch: Option<Arc<ProcessCancelToken>>,
     /// Start of each session's current interval: tab open or last fetch.
@@ -38,17 +38,37 @@ impl AutoFetchCoordinator {
         Self::default()
     }
 
-    /// Registers an active user mutation for `repository_id`. If a background
-    /// automatic fetch is currently running in this shared repository, cancels it
-    /// immediately via `SIGTERM` and waits for its child process group to exit
-    /// before allowing the mutation to proceed.
-    pub(crate) fn begin_user_mutation(
+    /// Count queued operations too, so no automatic fetch starts between mutations.
+    pub(super) fn begin_user_mutation(
         self: &Arc<Self>,
         repository_id: &RepositoryId,
+        name: &str,
     ) -> UserMutationGuard {
+        let operation = Arc::<str>::from(name);
         let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.active_mutations += 1;
+        guard
+            .active_mutations
+            .push((repository_id.clone(), Arc::clone(&operation)));
+        UserMutationGuard {
+            coordinator: Arc::clone(self),
+            repository_id: repository_id.clone(),
+            operation,
+            record_manual_fetch: false,
+        }
+    }
 
+    pub(super) fn pending_operation(&self, repository_id: &RepositoryId) -> Option<String> {
+        let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        guard
+            .active_mutations
+            .iter()
+            .find(|(id, _)| id == repository_id)
+            .map(|(_, name)| name.to_string())
+    }
+
+    /// Cancel any automatic fetch and let Git clean up its locks before the mutation.
+    pub(super) fn stop_auto_fetch(&self) {
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         while guard.fetch_in_flight {
             let token = guard.running_fetch.clone();
             if let Some(cancel_token) = token {
@@ -59,12 +79,6 @@ impl AutoFetchCoordinator {
             if guard.fetch_in_flight {
                 guard = self.cv.wait(guard).unwrap_or_else(PoisonError::into_inner);
             }
-        }
-
-        UserMutationGuard {
-            coordinator: Arc::clone(self),
-            repository_id: repository_id.clone(),
-            record_manual_fetch: false,
         }
     }
 
@@ -105,6 +119,7 @@ impl AutoFetchCoordinator {
 pub(crate) struct UserMutationGuard {
     coordinator: Arc<AutoFetchCoordinator>,
     repository_id: RepositoryId,
+    operation: Arc<str>,
     record_manual_fetch: bool,
 }
 
@@ -121,7 +136,10 @@ impl Drop for UserMutationGuard {
             .inner
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        guard.active_mutations = guard.active_mutations.saturating_sub(1);
+        // Two requests with the same name can be cancelled independently.
+        guard
+            .active_mutations
+            .retain(|(_, name)| !Arc::ptr_eq(name, &self.operation));
         if self.record_manual_fetch
             && let Some(timer) = guard.timer_started_at.get_mut(&self.repository_id)
         {
@@ -378,7 +396,7 @@ fn acquire_fetch_slot(ctx: &WorkerContext) -> Option<Arc<ProcessCancelToken>> {
             continue;
         }
 
-        if guard.active_mutations > 0 || guard.fetch_in_flight {
+        if !guard.active_mutations.is_empty() || guard.fetch_in_flight {
             guard = ctx
                 .coordinator
                 .cv
@@ -453,7 +471,7 @@ mod tests {
         assert_eq!(coordinator.timer_started_at(&other), None);
 
         thread::sleep(Duration::from_millis(2));
-        let mut guard = coordinator.begin_user_mutation(&second);
+        let mut guard = coordinator.begin_user_mutation(&second, "fetch");
         guard.mark_manual_fetch();
         drop(guard);
         assert!(coordinator.timer_started_at(&second) > started_at);

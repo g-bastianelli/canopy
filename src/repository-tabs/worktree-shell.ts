@@ -37,28 +37,27 @@ export class OpenWorktree extends Command.Service<OpenWorktree>()(
 				readonly destination: WorktreeActivation["destination"];
 				readonly activationRevision: number;
 			}) =>
-				tabs.selectionSession.pipe(
-					Effect.flatMap((session) =>
-						ipc.openWorktree(
-							args.repositoryId,
-							args.worktreePath,
-							args.destination,
-							session,
-						),
-					),
-					Effect.match({
-						onSuccess: (result) =>
-							RepositoryShellMessage.SucceededOpenWorktree({
-								result,
-								activationRevision: args.activationRevision,
-							}),
-						onFailure: (error) =>
-							RepositoryShellMessage.FailedOpenWorktree({
-								error,
-								activationRevision: args.activationRevision,
-							}),
-					}),
-				);
+				ipc
+					.openWorktree(
+						args.repositoryId,
+						args.worktreePath,
+						args.destination,
+						tabs.selectionSession,
+					)
+					.pipe(
+						Effect.match({
+							onSuccess: (result) =>
+								RepositoryShellMessage.SucceededOpenWorktree({
+									result,
+									activationRevision: args.activationRevision,
+								}),
+							onFailure: (error) =>
+								RepositoryShellMessage.FailedOpenWorktree({
+									error,
+									activationRevision: args.activationRevision,
+								}),
+						}),
+					);
 		}),
 	);
 }
