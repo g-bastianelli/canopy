@@ -12,7 +12,6 @@ use ts_rs::TS;
 
 use crate::git::error::CommandError;
 use crate::git::runner::ProcessRunner;
-use crate::repositories::events::OperationStartedEvent;
 use crate::repositories::registry::{
     RepositoryId, RepositoryRegistry, RepositorySession, display_name_for_path,
 };
@@ -176,13 +175,12 @@ impl TabState {
     }
 
     /// Finds the tab that `path` takes over: its own when already open, else the
-    /// active `source` tab. `None` appends a new tab.
-    fn slot_for(
+    /// active `source` tab. Returns the slot and the session that must close.
+    fn slot_for<'a>(
         &self,
         path: &Path,
-        source: Option<&RepositoryId>,
-        source_operation: Option<&OperationStartedEvent>,
-    ) -> Result<Option<usize>, CommandError> {
+        source: Option<&'a RepositoryId>,
+    ) -> Result<(Option<usize>, Option<&'a RepositoryId>), CommandError> {
         // A slow worktree lookup must never replace a different or closed tab.
         let source_slot = source
             .map(|source| {
@@ -201,17 +199,36 @@ impl TabState {
                 path: stored_path, ..
             } => Path::new(stored_path) == path,
         });
-        // Replacing the source closes its session, which would hide the result of
-        // an operation still running there.
-        if existing.is_none()
-            && let Some(running) = source_operation
-        {
-            return Err(CommandError::internal(format!(
-                "Unavailable while {} is running.",
-                running.operation
-            )));
+        // Focusing an existing tab leaves the source session open, even when busy.
+        match existing {
+            Some(index) => Ok((Some(index), None)),
+            None => Ok((source_slot, source)),
         }
-        Ok(existing.or(source_slot))
+    }
+
+    fn commit_open_tab(
+        &mut self,
+        slot: Option<usize>,
+        canonical_path: PathBuf,
+        repository: RepositorySession,
+    ) -> TabsSnapshot {
+        let id = match slot {
+            Some(index) => self.tabs[index].id().clone(),
+            None => self.next_tab_id(),
+        };
+        let tab = StoredTab::Open {
+            id: id.clone(),
+            repository,
+            canonical_path,
+        };
+        if let Some(index) = slot {
+            self.tabs[index] = tab;
+        } else {
+            self.tabs.push(tab);
+        }
+        self.active_tab_id = Some(id);
+        self.restored = true;
+        self.bump_snapshot()
     }
 
     fn bump_snapshot(&mut self) -> TabsSnapshot {
@@ -387,9 +404,15 @@ impl TabManager {
         repositories: &Arc<RepositoryRegistry>,
         source: &RepositoryId,
         path: PathBuf,
+        selection_session: SelectionSessionId,
     ) -> Result<TabsSnapshot, CommandError> {
-        self.open_path(runner, repositories, path, Some(source.clone()))
-            .await
+        self.open_path(
+            runner,
+            repositories,
+            path,
+            Some((source.clone(), selection_session)),
+        )
+        .await
     }
 
     async fn open_path(
@@ -397,7 +420,7 @@ impl TabManager {
         runner: &Arc<ProcessRunner>,
         repositories: &Arc<RepositoryRegistry>,
         path: PathBuf,
-        source: Option<RepositoryId>,
+        source: Option<(RepositoryId, SelectionSessionId)>,
     ) -> Result<TabsSnapshot, CommandError> {
         let runner_clone = Arc::clone(runner);
         let (canonical_path, common_git_dir) =
@@ -416,22 +439,19 @@ impl TabManager {
         let state = Arc::clone(&self.state);
         let repositories = Arc::clone(repositories);
         let runner_for_watch = Arc::clone(runner);
+        let selection_counter = Arc::clone(&self.selection_session);
+        #[cfg(test)]
+        let publish_gate = Arc::clone(&self.publish_gate);
 
         // Execute inside an owned task so caller cancellation keeps all locks
         // and disk/state updates serialized together.
         tauri::async_runtime::spawn(async move {
             let _drain_guard = drain_guard;
             let _op_guard = op_guard;
-            let source_operation = source.as_ref().and_then(|source| {
-                repositories
-                    .running_operations()
-                    .into_iter()
-                    .find(|running| &running.repository_id == source)
-            });
-            let (slot, candidate_persisted, persistence_path) = {
+            let (source, selection_session) = source.unzip();
+            let (slot, replacing, candidate_persisted, persistence_path) = {
                 let guard = lock_state(&state);
-                let slot =
-                    guard.slot_for(&canonical_path, source.as_ref(), source_operation.as_ref())?;
+                let (slot, replacing) = guard.slot_for(&canonical_path, source.as_ref())?;
                 let mut next_paths: Vec<String> =
                     guard.tabs.iter().map(StoredTab::persisted_path).collect();
                 let canonical_string = canonical_path.to_string_lossy().into_owned();
@@ -442,6 +462,7 @@ impl TabManager {
                 }
                 (
                     slot,
+                    replacing,
                     PersistedTabs {
                         tabs: next_paths,
                         active_tab: Some(canonical_string),
@@ -450,38 +471,38 @@ impl TabManager {
                 )
             };
 
-            persist_snapshot(&persist_lock, persistence_path, candidate_persisted).await?;
-
-            let session =
-                repositories.register_repository_paths(canonical_path.clone(), common_git_dir);
-            let session_id = session.id.clone();
-            let (snapshot, replaced) = {
-                let mut guard = lock_state(&state);
-                let id = match slot {
-                    Some(index) => guard.tabs[index].id().clone(),
-                    None => guard.next_tab_id(),
-                };
-                let tab = StoredTab::Open {
-                    id: id.clone(),
-                    repository: session,
-                    canonical_path,
-                };
-                let replaced = if let Some(index) = slot {
-                    Some(std::mem::replace(&mut guard.tabs[index], tab))
-                } else {
-                    guard.tabs.push(tab);
-                    None
-                };
-                guard.active_tab_id = Some(id);
-                guard.restored = true;
-                (guard.bump_snapshot(), replaced)
+            // Reserve the source through persistence and teardown so queued Git
+            // operations can only resume after the old session has been removed.
+            let reservation = replacing
+                .map(|id| repositories.reserve_for_replacement(id))
+                .transpose()?;
+            let registry = Arc::clone(&repositories);
+            let StageCommit::Committed((snapshot, session_id)) = stage_and_commit_with_parts(
+                &persist_lock,
+                &state,
+                &selection_counter,
+                #[cfg(test)]
+                &publish_gate,
+                persistence_path,
+                candidate_persisted,
+                move |live| selection_session.is_none_or(|session| session == live),
+                move |guard, _| {
+                    let session =
+                        registry.register_repository_paths(canonical_path.clone(), common_git_dir);
+                    let id = session.id.clone();
+                    (guard.commit_open_tab(slot, canonical_path, session), id)
+                },
+            )
+            .await?
+            else {
+                return Err(CommandError::internal(
+                    "The worktree request is from an earlier window session.",
+                ));
             };
-            if let Some(StoredTab::Open { repository, .. }) = replaced
-                && repository.id != session_id
-            {
-                repositories.carry_auto_fetch_timer(&repository.id, &session_id);
-                let _ = repositories.close(&repository.id);
+            if let Some(id) = replacing {
+                close_tab_session(&repositories, id.clone(), Some(session_id.clone())).await;
             }
+            drop(reservation);
             repositories
                 .ensure_watching(&runner_for_watch, &session_id)
                 .await;
@@ -580,7 +601,7 @@ impl TabManager {
             };
 
             if let Some(repo_id) = closed_repo_id {
-                let _ = repositories.close(&repo_id);
+                close_tab_session(&repositories, repo_id, None).await;
             }
 
             Ok(snapshot)
@@ -1060,6 +1081,17 @@ fn stage_persisted_tabs(path: &Path, data: &PersistedTabs) -> Result<PathBuf, st
     Ok(temp_path)
 }
 
+// Closing joins the watcher and auto-fetch threads and may wait for Git to exit.
+async fn close_tab_session(
+    repositories: &Arc<RepositoryRegistry>,
+    id: RepositoryId,
+    replacement: Option<RepositoryId>,
+) {
+    let registry = Arc::clone(repositories);
+    let _ = spawn_blocking(move || registry.close_session(&id, replacement.as_ref())).await;
+}
+
+#[cfg(test)]
 fn write_persisted_tabs(path: &Path, data: &PersistedTabs) -> Result<(), std::io::Error> {
     let temp_path = stage_persisted_tabs(path, data)?;
     if let Err(error) = fs::rename(&temp_path, path) {
@@ -1067,26 +1099,6 @@ fn write_persisted_tabs(path: &Path, data: &PersistedTabs) -> Result<(), std::io
         return Err(error);
     }
     Ok(())
-}
-
-async fn persist_snapshot(
-    persist_lock: &AsyncMutex<()>,
-    persistence_path: Option<PathBuf>,
-    persisted: PersistedTabs,
-) -> Result<(), CommandError> {
-    let Some(path) = persistence_path else {
-        return Ok(());
-    };
-    let _persist_guard = persist_lock.lock().await;
-    let display_path = path.display().to_string();
-    spawn_blocking(move || write_persisted_tabs(&path, &persisted))
-        .await
-        .map_err(|error| CommandError::internal(format!("Task join error: {error}")))?
-        .map_err(|error| {
-            CommandError::internal(format!(
-                "Failed to save open tabs to `{display_path}`: {error}"
-            ))
-        })
 }
 
 #[cfg(test)]
@@ -2164,6 +2176,52 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         false
+    }
+
+    #[test]
+    fn worktree_switch_reserves_the_source_and_discards_staged_tabs_on_reload() {
+        tauri::async_runtime::block_on(async {
+            let runner = real_git_runner();
+            let temp = TempDir::new().expect("temp dir");
+            let tabs_file = temp.path().join("tabs.json");
+            let source = temp.path().join("source");
+            let target = temp.path().join("target");
+            init_repo(&runner, &source);
+            init_repo(&runner, &target);
+            let repos = Arc::new(RepositoryRegistry::new());
+            let manager = Arc::new(TabManager::with_persistence_path(tabs_file.clone()));
+            let original = manager
+                .open(&runner, &repos, source)
+                .await
+                .expect("open source");
+            let persisted = fs::read(&tabs_file).expect("read original");
+            let id = &repos.list()[0].id;
+            let session = manager.current_selection_session();
+            let gate = manager.publish_gate.lock().expect("pause publish");
+            let switch = tauri::async_runtime::spawn({
+                let manager = Arc::clone(&manager);
+                let repos = Arc::clone(&repos);
+                let runner = Arc::clone(&runner);
+                let id = id.clone();
+                async move {
+                    manager
+                        .open_worktree(&runner, &repos, &id, target, session)
+                        .await
+                }
+            });
+            assert!(wait_for_staged_tab_tmp(temp.path()));
+            assert!(repos.is_operation_locked(id));
+            manager.advance_selection_session();
+            drop(gate);
+            assert!(switch.await.expect("join switch").is_err());
+            assert_eq!(
+                manager.restore(&runner, &repos).await.expect("restore"),
+                original
+            );
+            assert_eq!(fs::read(&tabs_file).expect("read after reload"), persisted);
+            assert!(repos.path_for(id).is_ok());
+            assert!(!repos.is_operation_locked(id));
+        });
     }
 
     #[test]

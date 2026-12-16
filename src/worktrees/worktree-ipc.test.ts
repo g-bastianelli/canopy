@@ -55,16 +55,19 @@ describe("makeWorktreeService", () => {
 					"repo-1",
 					"/repos/wt-1",
 					"paradev",
+					7,
 				);
 				const second = yield* service.openWorktree(
 					"repo-1",
 					"/repos/wt-2",
 					"canopy",
+					7,
 				);
 				const third = yield* service.openWorktree(
 					"repo-1",
 					"/repos/wt-gone",
 					"canopy",
+					7,
 				);
 
 				expect(calls).toEqual([
@@ -74,6 +77,7 @@ describe("makeWorktreeService", () => {
 							repositoryId: "repo-1",
 							worktreePath: "/repos/wt-1",
 							destination: "paradev",
+							selectionSession: 7,
 						},
 					},
 					{
@@ -82,6 +86,7 @@ describe("makeWorktreeService", () => {
 							repositoryId: "repo-1",
 							worktreePath: "/repos/wt-2",
 							destination: "canopy",
+							selectionSession: 7,
 						},
 					},
 					{
@@ -90,6 +95,7 @@ describe("makeWorktreeService", () => {
 							repositoryId: "repo-1",
 							worktreePath: "/repos/wt-gone",
 							destination: "canopy",
+							selectionSession: 7,
 						},
 					},
 				]);
@@ -107,7 +113,7 @@ describe("makeWorktreeService", () => {
 					invoke: () => Promise.resolve({ kind: "unknown" }),
 				});
 				const malformed = yield* Effect.flip(
-					malformedService.openWorktree("repo-1", "/repos/wt-1", "paradev"),
+					malformedService.openWorktree("repo-1", "/repos/wt-1", "paradev", 7),
 				);
 				expect(malformed.message).toContain("Unexpected IPC response");
 
@@ -122,7 +128,7 @@ describe("makeWorktreeService", () => {
 					invoke: () => Promise.reject(backendError),
 				});
 				const failure = yield* Effect.flip(
-					failingService.openWorktree("repo-1", "/repos/wt-1", "paradev"),
+					failingService.openWorktree("repo-1", "/repos/wt-1", "paradev", 7),
 				);
 				expect(failure).toEqual(backendError);
 			}),

@@ -12,6 +12,7 @@ import {
 	RepositoryShellMessage,
 	type RepositoryShellModel,
 } from "./repository-shell-model";
+import { RepositoryTabsIpc } from "./tabs-ipc";
 import { applyOpenTabUpdate } from "./tab-snapshot-updates";
 
 export class OpenWorktree extends Command.Service<OpenWorktree>()(
@@ -29,28 +30,35 @@ export class OpenWorktree extends Command.Service<OpenWorktree>()(
 	static readonly layer = this.toLayer(
 		Effect.gen(function* () {
 			const ipc = yield* WorktreeIpc;
+			const tabs = yield* RepositoryTabsIpc;
 			return (args: {
 				readonly repositoryId: string;
 				readonly worktreePath: string;
 				readonly destination: WorktreeActivation["destination"];
 				readonly activationRevision: number;
 			}) =>
-				ipc
-					.openWorktree(args.repositoryId, args.worktreePath, args.destination)
-					.pipe(
-						Effect.match({
-							onSuccess: (result) =>
-								RepositoryShellMessage.SucceededOpenWorktree({
-									result,
-									activationRevision: args.activationRevision,
-								}),
-							onFailure: (error) =>
-								RepositoryShellMessage.FailedOpenWorktree({
-									error,
-									activationRevision: args.activationRevision,
-								}),
-						}),
-					);
+				tabs.selectionSession.pipe(
+					Effect.flatMap((session) =>
+						ipc.openWorktree(
+							args.repositoryId,
+							args.worktreePath,
+							args.destination,
+							session,
+						),
+					),
+					Effect.match({
+						onSuccess: (result) =>
+							RepositoryShellMessage.SucceededOpenWorktree({
+								result,
+								activationRevision: args.activationRevision,
+							}),
+						onFailure: (error) =>
+							RepositoryShellMessage.FailedOpenWorktree({
+								error,
+								activationRevision: args.activationRevision,
+							}),
+					}),
+				);
 		}),
 	);
 }
@@ -105,9 +113,9 @@ export function planWorktreeActivation(
 	}
 
 	// A Canopy switch closes the source session, so nothing else can start from it.
-	const opening = model.openingWorktree;
+	const opening = model.openingWorktreeByRepository[repositoryId];
 	if (
-		opening?.repositoryId === repositoryId &&
+		opening !== undefined &&
 		(opening.destination === "canopy" ||
 			(worktree.destination === "paradev" && opening.path === worktree.path))
 	) {
@@ -118,11 +126,13 @@ export function planWorktreeActivation(
 		patch: {
 			...clearStaleWorktreeError,
 			worktreeActivationRevision: nextRevision,
-			openingWorktree: {
-				repositoryId,
-				destination: worktree.destination,
-				path: worktree.path,
-				activationRevision: nextRevision,
+			openingWorktreeByRepository: {
+				...model.openingWorktreeByRepository,
+				[repositoryId]: {
+					destination: worktree.destination,
+					path: worktree.path,
+					activationRevision: nextRevision,
+				},
 			},
 			worktreeNotice: null,
 		},
@@ -138,10 +148,12 @@ export function planWorktreeActivation(
 export function settleOpeningWorktree(
 	model: RepositoryShellModel,
 	activationRevision: number,
-): RepositoryShellModel["openingWorktree"] {
-	return model.openingWorktree?.activationRevision === activationRevision
-		? null
-		: model.openingWorktree;
+): RepositoryShellModel["openingWorktreeByRepository"] {
+	return Object.fromEntries(
+		Object.entries(model.openingWorktreeByRepository).filter(
+			([, opening]) => opening.activationRevision !== activationRevision,
+		),
+	);
 }
 
 export function applyWorktreeOpenResult(
@@ -152,7 +164,10 @@ export function applyWorktreeOpenResult(
 	readonly patch: Partial<RepositoryShellModel>;
 	readonly focusTargetTabId: string | null | undefined;
 } {
-	const openingWorktree = settleOpeningWorktree(model, activationRevision);
+	const openingWorktreeByRepository = settleOpeningWorktree(
+		model,
+		activationRevision,
+	);
 	const ownsFeedback = activationRevision === model.worktreeActivationRevision;
 	const clearStaleWorktreeError =
 		ownsFeedback && isWorktreeShellError(model.shellError)
@@ -164,7 +179,7 @@ export function applyWorktreeOpenResult(
 			return {
 				patch: {
 					...clearStaleWorktreeError,
-					openingWorktree,
+					openingWorktreeByRepository,
 					...(ownsFeedback ? { worktreeNotice: null } : {}),
 				},
 				focusTargetTabId: undefined,
@@ -179,7 +194,7 @@ export function applyWorktreeOpenResult(
 				patch: {
 					...patch,
 					...clearStaleWorktreeError,
-					openingWorktree,
+					openingWorktreeByRepository,
 					...(ownsFeedback ? { worktreeNotice: null } : {}),
 				},
 				focusTargetTabId,
@@ -189,7 +204,7 @@ export function applyWorktreeOpenResult(
 			return {
 				patch: {
 					...clearStaleWorktreeError,
-					openingWorktree,
+					openingWorktreeByRepository,
 					...(ownsFeedback
 						? {
 								worktreeNotice: describeMissingWorktree({

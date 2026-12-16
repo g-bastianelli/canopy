@@ -81,9 +81,9 @@ export const RepositoryShellModel = Schema.Struct({
 		Schema.Finite,
 	),
 	worktreeNotice: Schema.NullOr(WorktreeNotice),
-	openingWorktree: Schema.NullOr(
+	openingWorktreeByRepository: Schema.Record(
+		Schema.String,
 		Schema.Struct({
-			repositoryId: Schema.String,
 			destination: WorktreeDestinationSchema,
 			path: Schema.String,
 			activationRevision: Schema.Finite,
@@ -237,7 +237,7 @@ export function createInitialShellModel(): RepositoryShellModel {
 		expandedAutoFetchErrorRepositoryId: null,
 		dismissedPrNoticeRevisionByRepository: {},
 		worktreeNotice: null,
-		openingWorktree: null,
+		openingWorktreeByRepository: {},
 		worktreeActivationRevision: 0,
 		paradevAvailable: false,
 		openingFolder: false,

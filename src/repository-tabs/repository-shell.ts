@@ -218,7 +218,10 @@ export const RepositoryShellNoDeps = Html.component({
 		},
 		FailedOpenWorktree: ($, { error, activationRevision }) =>
 			$.evolve({
-				openingWorktree: settleOpeningWorktree($.model, activationRevision),
+				openingWorktreeByRepository: settleOpeningWorktree(
+					$.model,
+					activationRevision,
+				),
 				...(activationRevision === $.model.worktreeActivationRevision
 					? { shellError: { action: "Open worktree", error } }
 					: {}),

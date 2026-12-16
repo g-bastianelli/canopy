@@ -17,7 +17,7 @@ use crate::git::runner::{GitRunMode, ProcessRunner};
 use crate::git::worktrees::{WorktreeInfo, read_worktrees};
 use crate::paradev::{self, ParadevWorkspace};
 use crate::repositories::registry::{RepositoryId, RepositoryRegistry};
-use crate::repositories::tabs::{TabManager, TabsSnapshot};
+use crate::repositories::tabs::{SelectionSessionId, TabManager, TabsSnapshot};
 
 /// Result of activating a worktree label (AC-052, AC-053, AC-054).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -184,6 +184,7 @@ pub(crate) async fn open_worktree_inner(
     repository_id: &RepositoryId,
     worktree_path: String,
     destination: WorktreeDestination,
+    selection_session: SelectionSessionId,
 ) -> Result<OpenWorktreeResult, CommandError> {
     let runner_for_read = Arc::clone(runner);
     let target = repositories
@@ -202,7 +203,13 @@ pub(crate) async fn open_worktree_inner(
     match destination {
         WorktreeDestination::Canopy => {
             let snapshot = tabs
-                .open_worktree(runner, repositories, repository_id, resolved_path)
+                .open_worktree(
+                    runner,
+                    repositories,
+                    repository_id,
+                    resolved_path,
+                    selection_session,
+                )
                 .await?;
             Ok(OpenWorktreeResult::OpenedInCanopyTab { snapshot })
         }
@@ -229,6 +236,7 @@ pub(crate) async fn open_worktree(
     repository_id: RepositoryId,
     worktree_path: String,
     destination: WorktreeDestination,
+    selection_session: SelectionSessionId,
     app_handle: AppHandle,
     state: State<'_, BackendState>,
 ) -> Result<OpenWorktreeResult, CommandError> {
@@ -241,6 +249,7 @@ pub(crate) async fn open_worktree(
         &repository_id,
         worktree_path,
         destination,
+        selection_session,
     )
     .await?;
 
@@ -534,6 +543,7 @@ exit 1"#
                 &fx.primary_repo_id,
                 fx.branch_wt_str.clone(),
                 WorktreeDestination::Paradev,
+                fx.tabs.current_selection_session(),
             )
             .await
             .expect("open in paradev");
@@ -563,6 +573,7 @@ exit 1"#
                 &fx.primary_repo_id,
                 fx.missing_wt_str.clone(),
                 WorktreeDestination::Paradev,
+                fx.tabs.current_selection_session(),
             )
             .await
             .expect("missing worktree result");
@@ -599,6 +610,7 @@ exit 1"#
                 &fx.primary_repo_id,
                 fx.branch_wt_str.clone(),
                 WorktreeDestination::Canopy,
+                fx.tabs.current_selection_session(),
             )
             .await
             .expect("switch to branch worktree");
@@ -623,6 +635,7 @@ exit 1"#
                 &repository.id,
                 primary.to_string_lossy().into_owned(),
                 WorktreeDestination::Canopy,
+                fx.tabs.current_selection_session(),
             )
             .await
             .expect("return to primary worktree");
@@ -634,6 +647,27 @@ exit 1"#
                 "unsaved work"
             );
             assert!(!log.exists());
+        });
+    }
+
+    #[test]
+    fn reloaded_window_keeps_the_source_tab_when_an_older_request_arrives() {
+        tauri::async_runtime::block_on(async {
+            let fx = MultiWorktreeFixture::new().await;
+            let previous = fx.tabs.current_selection_session();
+            fx.tabs.advance_selection_session();
+            let result = open_worktree_inner(
+                &fx.base_runner,
+                &fx.repositories,
+                &fx.tabs,
+                &fx.primary_repo_id,
+                fx.branch_wt_str,
+                WorktreeDestination::Canopy,
+                previous,
+            )
+            .await;
+            assert!(result.is_err());
+            assert_eq!(fx.repositories.list()[0].id, fx.primary_repo_id);
         });
     }
 
@@ -657,6 +691,7 @@ exit 1"#
                     &fx.repositories,
                     &fx.primary_repo_id,
                     PathBuf::from(&fx.branch_wt_str),
+                    fx.tabs.current_selection_session(),
                 )
                 .await;
             assert!(stale.is_err());
@@ -671,6 +706,7 @@ exit 1"#
                     &fx.repositories,
                     &fx.primary_repo_id,
                     PathBuf::from(&fx.detached_wt_str),
+                    fx.tabs.current_selection_session(),
                 )
                 .await
                 .expect("focus detached");
@@ -718,6 +754,7 @@ exit 1"#
                     &fx.repositories,
                     &fx.primary_repo_id,
                     PathBuf::from(path),
+                    fx.tabs.current_selection_session(),
                 )
             };
             let refused = switch(&fx.branch_wt_str)
@@ -765,6 +802,7 @@ exit 9"#,
                     &fx.primary_repo_id,
                     fx.branch_wt_str.clone(),
                     WorktreeDestination::Paradev,
+                    fx.tabs.current_selection_session(),
                 )
                 .await
                 .expect_err("cannot open in Paradev");
@@ -800,6 +838,7 @@ exit 9"#,
                 &fx.primary_repo_id,
                 fx.branch_wt_str.clone(),
                 WorktreeDestination::Canopy,
+                fx.tabs.current_selection_session(),
             )
             .await
             .expect_err("replaced worktree must return repository mismatch error");
@@ -822,6 +861,7 @@ exit 9"#,
                 &fx.primary_repo_id,
                 fx.branch_wt_str.clone(),
                 WorktreeDestination::Canopy,
+                fx.tabs.current_selection_session(),
             )
             .await
             .expect_err("non-git replacement must preserve git failure");

@@ -76,13 +76,24 @@ impl AutoFetchCoordinator {
             .insert(repository_id.clone(), Instant::now());
     }
 
-    /// Hands the timer of a session replaced in its tab to the new session, so
-    /// switching worktrees never postpones the next automatic fetch (AC-039).
-    pub(crate) fn carry_timer(&self, from: &RepositoryId, to: &RepositoryId) {
+    /// After the worker stops, only an in-place replacement inherits its interval (AC-039).
+    pub(super) fn finish_timer(&self, from: &RepositoryId, replacement: Option<&RepositoryId>) {
         let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(started_at) = guard.timer_started_at.remove(from) {
+        if let Some(started_at) = guard.timer_started_at.remove(from)
+            && let Some(to) = replacement
+        {
             guard.timer_started_at.insert(to.clone(), started_at);
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn timer_started_at(&self, id: &RepositoryId) -> Option<Instant> {
+        self.inner
+            .lock()
+            .expect("coordinator")
+            .timer_started_at
+            .get(id)
+            .copied()
     }
 
     pub(crate) fn notify_all(&self) {
@@ -111,10 +122,10 @@ impl Drop for UserMutationGuard {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         guard.active_mutations = guard.active_mutations.saturating_sub(1);
-        if self.record_manual_fetch {
-            guard
-                .timer_started_at
-                .insert(self.repository_id.clone(), Instant::now());
+        if self.record_manual_fetch
+            && let Some(timer) = guard.timer_started_at.get_mut(&self.repository_id)
+        {
+            *timer = Instant::now();
         }
         self.coordinator.cv.notify_all();
     }
@@ -433,23 +444,18 @@ mod tests {
         let coordinator = Arc::new(AutoFetchCoordinator::new());
         let [first, second, other]: [RepositoryId; 3] =
             serde_json::from_str(r#"["repo-1", "repo-2", "repo-3"]"#).expect("repository ids");
-        let timer = |id: &RepositoryId| {
-            let guard = coordinator.inner.lock().expect("coordinator");
-            guard.timer_started_at.get(id).copied()
-        };
-
         coordinator.restart_timer(&first);
-        let started_at = timer(&first);
+        let started_at = coordinator.timer_started_at(&first);
         assert!(started_at.is_some());
-        coordinator.carry_timer(&first, &second);
-        assert_eq!(timer(&second), started_at);
-        assert_eq!(timer(&first), None);
-        assert_eq!(timer(&other), None);
+        coordinator.finish_timer(&first, Some(&second));
+        assert_eq!(coordinator.timer_started_at(&second), started_at);
+        assert_eq!(coordinator.timer_started_at(&first), None);
+        assert_eq!(coordinator.timer_started_at(&other), None);
 
         thread::sleep(Duration::from_millis(2));
         let mut guard = coordinator.begin_user_mutation(&second);
         guard.mark_manual_fetch();
         drop(guard);
-        assert!(timer(&second) > started_at);
+        assert!(coordinator.timer_started_at(&second) > started_at);
     }
 }
