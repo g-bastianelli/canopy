@@ -180,13 +180,23 @@ export const GraphViewNoDeps = Html.component({
 				$,
 				transitions.transitionSelectedParentCommit($.model, hash),
 			),
-		ClickedWorktree: ($, { worktree }) =>
-			$.evolve({ ...CLEAR_OVERFLOW_PATCH, contextMenu: null }).emit(
+		ClickedWorktree: ($, { worktree }) => {
+			// A menu item disappears on activation, so focus returns to its opener.
+			const focusOpener =
+				$.model.contextMenu === null
+					? null
+					: focusContextMenuOpenerCommand($.model);
+			const next = $.evolve({
+				...CLEAR_OVERFLOW_PATCH,
+				contextMenu: null,
+			}).emit(
 				GraphViewEvents.WorktreeActivated({
 					repositoryId: $.props.repositoryId,
 					worktree,
 				}),
-			),
+			);
+			return focusOpener === null ? next : next.run(focusOpener);
+		},
 		ToggledOverflow: ($, { rowId }) =>
 			$.evolve(toggleOverflowPatch($.model, rowId)),
 		EnteredOverflow: ($, { rowId }) =>

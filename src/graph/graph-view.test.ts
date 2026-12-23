@@ -5480,6 +5480,8 @@ describe("GraphView HtmlScene", () => {
 							},
 						}),
 					)
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
 					.expect(HtmlLocator.role("menu"))
 					.toBeAbsent()
 					// Clicking badge opens PR URL without selecting the row if handled cleanly, and surfaces failure banner on error.

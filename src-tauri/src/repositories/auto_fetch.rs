@@ -90,13 +90,17 @@ impl AutoFetchCoordinator {
             .insert(repository_id.clone(), Instant::now());
     }
 
-    /// After the worker stops, only an in-place replacement inherits its interval (AC-039).
+    /// After the worker stops, only an in-place replacement without a schedule of
+    /// its own inherits its interval (AC-039).
     pub(super) fn finish_timer(&self, from: &RepositoryId, replacement: Option<&RepositoryId>) {
         let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(started_at) = guard.timer_started_at.remove(from)
             && let Some(to) = replacement
         {
-            guard.timer_started_at.insert(to.clone(), started_at);
+            guard
+                .timer_started_at
+                .entry(to.clone())
+                .or_insert(started_at);
         }
     }
 
@@ -475,5 +479,13 @@ mod tests {
         guard.mark_manual_fetch();
         drop(guard);
         assert!(coordinator.timer_started_at(&second) > started_at);
+
+        // A destination that already runs its own schedule keeps it.
+        coordinator.restart_timer(&first);
+        thread::sleep(Duration::from_millis(2));
+        coordinator.restart_timer(&other);
+        let own_schedule = coordinator.timer_started_at(&other);
+        coordinator.finish_timer(&first, Some(&other));
+        assert_eq!(coordinator.timer_started_at(&other), own_schedule);
     }
 }

@@ -983,12 +983,14 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
             assert_eq!(registry.running_operations(), []);
+            let common_dir = runner.resolve_working_copy_paths(&target).expect("paths").1;
             let switched = tabs
                 .open_worktree(
                     &runner,
                     &registry,
                     id,
                     target,
+                    common_dir,
                     tabs.current_selection_session(),
                 )
                 .await;

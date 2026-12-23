@@ -38,6 +38,7 @@ pub enum OpenWorktreeResult {
 enum WorktreeTarget {
     Ready {
         resolved_path: PathBuf,
+        common_dir: PathBuf,
     },
     Missing {
         name: String,
@@ -174,7 +175,10 @@ fn resolve_worktree_target(
         )));
     }
 
-    Ok(WorktreeTarget::Ready { resolved_path })
+    Ok(WorktreeTarget::Ready {
+        resolved_path,
+        common_dir: target_common_dir,
+    })
 }
 
 pub(crate) async fn open_worktree_inner(
@@ -193,11 +197,14 @@ pub(crate) async fn open_worktree_inner(
         })
         .await?;
 
-    let resolved_path = match target {
+    let (resolved_path, common_dir) = match target {
         WorktreeTarget::Missing { name, path, reason } => {
             return Ok(OpenWorktreeResult::Missing { name, path, reason });
         }
-        WorktreeTarget::Ready { resolved_path } => resolved_path,
+        WorktreeTarget::Ready {
+            resolved_path,
+            common_dir,
+        } => (resolved_path, common_dir),
     };
 
     match destination {
@@ -211,6 +218,7 @@ pub(crate) async fn open_worktree_inner(
                     repositories,
                     repository_id,
                     resolved_path,
+                    common_dir,
                     selection_session,
                 )
                 .await?;
@@ -473,6 +481,13 @@ mod tests {
         fn temp_dir(&self) -> &Path {
             self.temp.path()
         }
+
+        fn common_dir(&self) -> PathBuf {
+            self.base_runner
+                .resolve_working_copy_paths(Path::new(&self.branch_wt_str))
+                .expect("paths")
+                .1
+        }
     }
 
     #[test]
@@ -654,6 +669,28 @@ exit 1"#
     }
 
     #[test]
+    fn a_target_that_changed_repository_since_lookup_keeps_the_source_tab() {
+        tauri::async_runtime::block_on(async {
+            let fx = MultiWorktreeFixture::new().await;
+            let refused = fx
+                .tabs
+                .open_worktree(
+                    &fx.base_runner,
+                    &fx.repositories,
+                    &fx.primary_repo_id,
+                    PathBuf::from(&fx.branch_wt_str),
+                    fx.temp_dir().join("elsewhere.git"),
+                    fx.tabs.current_selection_session(),
+                )
+                .await
+                .expect_err("identity changed");
+            assert!(refused.message.contains("different git repository"));
+            assert_eq!(fx.repositories.list().len(), 1);
+            assert_eq!(fx.repositories.list()[0].id, fx.primary_repo_id);
+        });
+    }
+
+    #[test]
     fn reloaded_window_keeps_the_source_tab_when_an_older_request_arrives() {
         tauri::async_runtime::block_on(async {
             let fx = MultiWorktreeFixture::new().await;
@@ -694,6 +731,7 @@ exit 1"#
                     &fx.repositories,
                     &fx.primary_repo_id,
                     PathBuf::from(&fx.branch_wt_str),
+                    fx.common_dir(),
                     fx.tabs.current_selection_session(),
                 )
                 .await;
@@ -709,6 +747,7 @@ exit 1"#
                     &fx.repositories,
                     &fx.primary_repo_id,
                     PathBuf::from(&fx.detached_wt_str),
+                    fx.common_dir(),
                     fx.tabs.current_selection_session(),
                 )
                 .await
@@ -757,6 +796,7 @@ exit 1"#
                     &fx.repositories,
                     &fx.primary_repo_id,
                     PathBuf::from(path),
+                    fx.common_dir(),
                     fx.tabs.current_selection_session(),
                 )
             };

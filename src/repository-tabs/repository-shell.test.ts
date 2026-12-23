@@ -2014,7 +2014,7 @@ describe("RepositoryShell Scene", () => {
 	);
 
 	it.effect(
-		"preserves a newer missing-worktree notice when an earlier Paradev open fails",
+		"explains an earlier Paradev failure and keeps a newer missing-worktree notice (AC-052)",
 		() =>
 			Effect.gen(function* () {
 				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
@@ -2092,7 +2092,7 @@ describe("RepositoryShell Scene", () => {
 					.expect(HtmlLocator.role("status"))
 					.toHaveText(/The worktree folder "wt-gone-newer" no longer exists/u)
 					.expect(HtmlLocator.role("alert"))
-					.toBeAbsent();
+					.toHaveText(/No Paradev workspace/u);
 			}),
 	);
 

@@ -237,6 +237,27 @@ impl TabState {
     }
 }
 
+/// Resolves the working copy to open, refusing a path that changed repository
+/// since the caller verified it.
+async fn resolve_open_target(
+    runner: &Arc<ProcessRunner>,
+    path: PathBuf,
+    expected_common_dir: Option<PathBuf>,
+) -> Result<(PathBuf, PathBuf), CommandError> {
+    let runner = Arc::clone(runner);
+    let (canonical_path, common_git_dir) =
+        spawn_blocking(move || runner.resolve_working_copy_paths(&path))
+            .await
+            .map_err(|error| CommandError::internal(format!("Task join error: {error}")))??;
+    if expected_common_dir.is_some_and(|expected| expected != common_git_dir) {
+        return Err(CommandError::internal(format!(
+            "Worktree folder `{}` now belongs to a different git repository.",
+            canonical_path.display()
+        )));
+    }
+    Ok((canonical_path, common_git_dir))
+}
+
 /// Manages open and restored-not-found tabs, their order, active selection, and
 /// JSON persistence in the application data directory.
 #[derive(Debug)]
@@ -395,7 +416,7 @@ impl TabManager {
         repositories: &Arc<RepositoryRegistry>,
         path: PathBuf,
     ) -> Result<TabsSnapshot, CommandError> {
-        self.open_path(runner, repositories, path, None).await
+        self.open_path(runner, repositories, path, None, None).await
     }
 
     pub(crate) async fn open_worktree(
@@ -404,12 +425,14 @@ impl TabManager {
         repositories: &Arc<RepositoryRegistry>,
         source: &RepositoryId,
         path: PathBuf,
+        expected_common_dir: PathBuf,
         selection_session: SelectionSessionId,
     ) -> Result<TabsSnapshot, CommandError> {
         self.open_path(
             runner,
             repositories,
             path,
+            Some(expected_common_dir),
             Some((source.clone(), selection_session)),
         )
         .await
@@ -420,13 +443,11 @@ impl TabManager {
         runner: &Arc<ProcessRunner>,
         repositories: &Arc<RepositoryRegistry>,
         path: PathBuf,
+        expected_common_dir: Option<PathBuf>,
         source: Option<(RepositoryId, SelectionSessionId)>,
     ) -> Result<TabsSnapshot, CommandError> {
-        let runner_clone = Arc::clone(runner);
         let (canonical_path, common_git_dir) =
-            spawn_blocking(move || runner_clone.resolve_working_copy_paths(&path))
-                .await
-                .map_err(|error| CommandError::internal(format!("Task join error: {error}")))??;
+            resolve_open_target(runner, path, expected_common_dir).await?;
 
         if !lock_state(&self.state).restored {
             let _op_guard = self.op_lock.lock().await;
@@ -2197,6 +2218,7 @@ mod tests {
             let persisted = fs::read(&tabs_file).expect("read original");
             let id = &repos.list()[0].id;
             let session = manager.current_selection_session();
+            let common_dir = runner.resolve_working_copy_paths(&target).expect("paths").1;
             let gate = manager.publish_gate.lock().expect("pause publish");
             let switch = tauri::async_runtime::spawn({
                 let manager = Arc::clone(&manager);
@@ -2205,7 +2227,7 @@ mod tests {
                 let id = id.clone();
                 async move {
                     manager
-                        .open_worktree(&runner, &repos, &id, target, session)
+                        .open_worktree(&runner, &repos, &id, target, common_dir, session)
                         .await
                 }
             });
