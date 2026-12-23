@@ -216,17 +216,10 @@ export const RepositoryShellNoDeps = Html.component({
 				? next
 				: next.run(makeFocusCommand(focusTargetTabId));
 		},
-		FailedOpenWorktree: ($, { error, activationRevision }) => {
-			const failedParadevOpen = Object.values(
-				$.model.openingWorktreeByRepository,
-			).some(
-				(opening) =>
-					opening.activationRevision === activationRevision &&
-					opening.destination === "paradev",
-			);
+		FailedOpenWorktree: ($, { error, destination, activationRevision }) => {
 			// AC-052: a failed Paradev open is explained even after a newer activation.
 			const explains =
-				failedParadevOpen ||
+				destination === "paradev" ||
 				activationRevision === $.model.worktreeActivationRevision;
 			return $.evolve({
 				openingWorktreeByRepository: settleOpeningWorktree(

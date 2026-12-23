@@ -139,6 +139,7 @@ export const RepositoryShellMessage = UiSchema.TaggedEnum({
 	},
 	FailedOpenWorktree: {
 		error: CommandErrorSchema,
+		destination: WorktreeDestinationSchema,
 		activationRevision: Schema.Finite,
 	},
 	ClickedDismissWorktreeNotice: {},

@@ -54,6 +54,7 @@ export class OpenWorktree extends Command.Service<OpenWorktree>()(
 							onFailure: (error) =>
 								RepositoryShellMessage.FailedOpenWorktree({
 									error,
+									destination: args.destination,
 									activationRevision: args.activationRevision,
 								}),
 						}),

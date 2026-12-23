@@ -2078,6 +2078,7 @@ describe("RepositoryShell Scene", () => {
 					.resolve(
 						OpenWorktree,
 						RepositoryShellMessage.FailedOpenWorktree({
+							destination: "paradev",
 							activationRevision: 1,
 							error: {
 								message: "No Paradev workspace",
@@ -2093,6 +2094,114 @@ describe("RepositoryShell Scene", () => {
 					.toHaveText(/The worktree folder "wt-gone-newer" no longer exists/u)
 					.expect(HtmlLocator.role("alert"))
 					.toHaveText(/No Paradev workspace/u);
+			}),
+	);
+
+	it.effect(
+		"explains a Paradev failure after a newer Canopy switch starts (AC-052)",
+		() =>
+			Effect.gen(function* () {
+				const scene = yield* HtmlScene.make(RepositoryShellNoDeps, {});
+				scene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(SyncStateKey, EMPTY_SYNC_STATE)
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
+					.expectExact(LoadEnvironment.make({}))
+					.resolve(
+						LoadEnvironment,
+						RepositoryShellMessage.SucceededLoadEnvironment({
+							executables: installedEnv,
+						}),
+					)
+					.expectExact(RestoreTabs.make({}))
+					.resolve(
+						RestoreTabs,
+						RepositoryShellMessage.SucceededRestoreTabs({
+							snapshot: twoTabsSnapshot,
+						}),
+					)
+					.childEmit(
+						GraphView,
+						"repo-1",
+						GraphViewEvents.WorktreeActivated({
+							repositoryId: "repo-1",
+							worktree: {
+								destination: "paradev",
+								name: "wt-slow",
+								path: "/repos/wt-slow",
+								isMissing: false,
+								missingReason: null,
+							},
+						}),
+					)
+					.expectExact(
+						OpenWorktree.make({
+							destination: "paradev",
+							repositoryId: "repo-1",
+							worktreePath: "/repos/wt-slow",
+							activationRevision: 1,
+						}),
+					)
+					.keepPending(OpenWorktree)
+					.childEmit(
+						GraphView,
+						"repo-1",
+						GraphViewEvents.WorktreeActivated({
+							repositoryId: "repo-1",
+							worktree: {
+								destination: "canopy",
+								name: "wt-next",
+								path: "/repos/wt-next",
+								isMissing: false,
+								missingReason: null,
+							},
+						}),
+					)
+					.expectHas(
+						OpenWorktree.make({
+							destination: "canopy",
+							repositoryId: "repo-1",
+							worktreePath: "/repos/wt-next",
+							activationRevision: 2,
+						}),
+					)
+					// The newer Canopy switch is still pending when Paradev fails.
+					.resolve(
+						OpenWorktree.make({
+							destination: "paradev",
+							repositoryId: "repo-1",
+							worktreePath: "/repos/wt-slow",
+							activationRevision: 1,
+						}),
+						RepositoryShellMessage.FailedOpenWorktree({
+							destination: "paradev",
+							activationRevision: 1,
+							error: {
+								message: "No Paradev workspace",
+								output: "",
+								command: null,
+								exitCode: null,
+								failureClass: { kind: "Other" },
+							},
+						}),
+					)
+					.expect(HtmlLocator.role("alert"))
+					.toHaveText(/No Paradev workspace/u)
+					.resolve(
+						OpenWorktree,
+						RepositoryShellMessage.FailedOpenWorktree({
+							destination: "canopy",
+							activationRevision: 2,
+							error: {
+								message: "Switch refused",
+								output: "",
+								command: null,
+								exitCode: null,
+								failureClass: { kind: "Other" },
+							},
+						}),
+					)
+					.expectNone();
 			}),
 	);
 
