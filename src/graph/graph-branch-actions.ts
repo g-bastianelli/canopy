@@ -7,6 +7,7 @@ import {
 } from "../branches";
 import { type OperationStateValue, readOperationGate } from "../components";
 import type { CommandError, CreateBranchResult } from "../ipc/bindings";
+import type { WorktreeActivation } from "../worktrees";
 import { CreateBranch } from "./graph-branch-commands";
 import {
 	BranchContextMenuOpener,
@@ -72,6 +73,7 @@ export function openBranchMenuTransition(
 		readonly isCurrentHead: boolean;
 		readonly isLossyName: boolean;
 		readonly remoteBranches: ReadonlyArray<RemoteBranchMenuEntry>;
+		readonly worktree?: WorktreeActivation;
 		readonly commitHash: string;
 		readonly commitSubject: string;
 		readonly x: number;
@@ -83,6 +85,7 @@ export function openBranchMenuTransition(
 		isCurrentHead: args.isCurrentHead,
 		isLossyName: args.isLossyName,
 		remoteBranches: args.remoteBranches,
+		...(args.worktree !== undefined ? { worktree: args.worktree } : {}),
 		commitHash: args.commitHash,
 		commitSubject: args.commitSubject,
 	});

@@ -115,7 +115,8 @@ export function renderCreateBranchItem<Msg>(
 export function renderCheckoutItem<Msg>(
 	h: Html.H<Msg>,
 	options: {
-		readonly label: string;
+		readonly action: "checkout-branch" | "open-worktree";
+		readonly text: string;
 		readonly disabled: boolean;
 		readonly title: string | undefined;
 		readonly onClick: Msg;
@@ -129,7 +130,7 @@ export function renderCheckoutItem<Msg>(
 		.class("context-menu-item")
 		.attrs({
 			role: "menuitem",
-			"data-branch-action": "checkout-branch",
+			"data-branch-action": options.action,
 			...(options.title !== undefined ? { title: options.title } : {}),
 		})
 		.disabled(options.disabled)
@@ -143,7 +144,7 @@ export function renderCheckoutItem<Msg>(
 			),
 			{ preventDefault: true },
 		)
-		.children(menuIconCheckout(h), `Checkout ${options.label}`);
+		.children(menuIconCheckout(h), options.text);
 }
 
 export function renderRemoteDeleteEntry<Msg>(

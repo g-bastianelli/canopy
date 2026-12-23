@@ -181,6 +181,7 @@ export function renderShellWorkspace(
 					props: {
 						repositoryId: activeTab.repository.id,
 						repositoryName: activeTab.repository.name,
+						paradevAvailable: model.paradevAvailable,
 					},
 					onEmit: {
 						WorktreeActivated: ({ repositoryId, worktree }) =>

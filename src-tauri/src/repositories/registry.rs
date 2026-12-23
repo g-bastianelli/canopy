@@ -411,6 +411,14 @@ impl RepositoryRegistry {
     }
 
     pub(crate) fn close(&self, repository_id: &RepositoryId) -> Result<(), CommandError> {
+        self.close_session(repository_id, None)
+    }
+
+    pub(super) fn close_session(
+        &self,
+        repository_id: &RepositoryId,
+        replacement: Option<&RepositoryId>,
+    ) -> Result<(), CommandError> {
         let (handle, watcher, auto_fetcher) = {
             let mut guard = lock_state(&self.state);
             let Some(handle) = guard.by_id.remove(repository_id) else {
@@ -434,8 +442,10 @@ impl RepositoryRegistry {
             (handle, watcher, auto_fetcher)
         };
         drop(auto_fetcher);
+        handle
+            .auto_fetch_coordinator
+            .finish_timer(repository_id, replacement);
         drop(watcher);
-        drop(handle);
         Ok(())
     }
 
@@ -489,14 +499,33 @@ impl RepositoryRegistry {
         Ok(handle.canonical_path.clone())
     }
 
+    pub(super) fn reserve_for_replacement(
+        &self,
+        id: &RepositoryId,
+    ) -> Result<impl Drop, CommandError> {
+        let handle = self.handle_for(id)?;
+        Arc::clone(&handle.operation_lock)
+            .try_lock_owned()
+            .map_err(|_| {
+                let running = lock_state(&self.state)
+                    .active_operations
+                    .get(&handle.canonical_path)
+                    .map(|active| active.operation.clone());
+                let name = running
+                    .or_else(|| handle.auto_fetch_coordinator.pending_operation(id))
+                    .unwrap_or_else(|| "a Git operation".to_owned());
+                CommandError::internal(format!("Unavailable while {name} is running."))
+            })
+    }
+
     #[cfg(test)]
     pub(crate) fn is_operation_locked(&self, repository_id: &RepositoryId) -> bool {
         self.handle_for(repository_id)
             .is_ok_and(|handle| handle.operation_lock.try_lock().is_err())
     }
 
-    /// Single entry point for mutating operations on a repository. Stops any
-    /// running automatic fetch, acquires the per-repository operation lock,
+    /// Single entry point for mutating operations on a repository. Acquires the
+    /// per-repository operation lock, stops any running automatic fetch,
     /// emits `operation-started`, runs `task` on a blocking thread, and emits
     /// `operation-finished` before releasing the lock.
     pub(crate) async fn run_mutating_operation<T, F>(
@@ -566,12 +595,13 @@ impl RepositoryRegistry {
         let handle = self.handle_for(repository_id)?;
         let operation_name = operation.into();
         let coordinator = Arc::clone(&handle.auto_fetch_coordinator);
-        let mutation_repo_id = handle.session.id.clone();
-        let mut mutation_guard =
-            spawn_blocking(move || coordinator.begin_user_mutation(&mutation_repo_id))
-                .await
-                .map_err(|error| CommandError::internal(format!("Task join error: {error}")))?;
+        let mut mutation_guard = coordinator.begin_user_mutation(repository_id, &operation_name);
         let owned_guard = Arc::clone(&handle.operation_lock).lock_owned().await;
+        // A worktree replacement may have closed this session while we queued.
+        self.handle_for(repository_id)?;
+        spawn_blocking(move || coordinator.stop_auto_fetch())
+            .await
+            .map_err(|error| CommandError::internal(format!("Task join error: {error}")))?;
         let fetch_guard = if acquire_fetch_lock {
             Some(Arc::clone(&handle.fetch_lock).lock_owned().await)
         } else {
@@ -615,8 +645,8 @@ impl RepositoryRegistry {
             );
 
             drop(shared_fetch_guard);
-            drop(operation_guard);
             drop(mutation_guard);
+            drop(operation_guard);
             result
         })
         .await
@@ -890,6 +920,123 @@ mod tests {
                 ],
             )
             .expect("git commit");
+    }
+
+    #[test]
+    fn closing_a_worktree_removes_its_timer_even_if_a_manual_fetch_finishes_late() {
+        let registry = RepositoryRegistry::with_event_sink(Arc::new(TestEventSink::default()));
+        let temp = TempDir::new().expect("temp dir");
+        let common = temp.path().to_owned();
+        let session = registry.register_repository_paths(common.join("a"), common.clone());
+        let other = registry.register_repository_paths(common.join("b"), common);
+        let handle = registry.handle_for(&other.id).expect("other session");
+        let coordinator = &handle.auto_fetch_coordinator;
+        registry.ensure_auto_fetch(&real_git_runner(), &session.id);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while coordinator.timer_started_at(&session.id).is_none() {
+            assert!(Instant::now() < deadline, "timer did not start");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut fetch = coordinator.begin_user_mutation(&session.id, "fetch");
+        registry.close(&session.id).expect("close session");
+        assert_eq!(coordinator.timer_started_at(&session.id), None);
+        fetch.mark_manual_fetch();
+        drop(fetch);
+        assert_eq!(coordinator.timer_started_at(&session.id), None);
+    }
+
+    #[test]
+    fn worktree_switch_refuses_a_mutation_waiting_for_the_shared_fetch_lock() {
+        tauri::async_runtime::block_on(async {
+            let runner = real_git_runner();
+            let registry = Arc::new(RepositoryRegistry::new());
+            let tabs = crate::repositories::tabs::TabManager::new();
+            let temp = TempDir::new().expect("temp dir");
+            init_repo(&runner, temp.path());
+            let target = temp.path().join("linked");
+            runner
+                .run_git(
+                    temp.path(),
+                    GitRunMode::Mutation,
+                    ["worktree", "add", "--detach", "linked"],
+                )
+                .expect("add worktree");
+            tabs.open(&runner, &registry, temp.path().to_owned())
+                .await
+                .expect("open source");
+            let id = &registry.list()[0].id;
+            let handle = registry.handle_for(id).expect("session");
+            let fetch = handle.fetch_lock.lock().await;
+            let sink: Arc<dyn RepositoryEventSink> = Arc::new(TestEventSink::default());
+            let pull = tauri::async_runtime::spawn({
+                let registry = Arc::clone(&registry);
+                let id = id.clone();
+                async move {
+                    registry
+                        .run_mutating_fetch_operation(&id, "pull", &sink, |_| Ok(()))
+                        .await
+                }
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !registry.is_operation_locked(id) {
+                assert!(Instant::now() < deadline, "pull did not start");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(registry.running_operations(), []);
+            let common_dir = runner.resolve_working_copy_paths(&target).expect("paths").1;
+            let switched = tabs
+                .open_worktree(
+                    &runner,
+                    &registry,
+                    id,
+                    target,
+                    common_dir,
+                    tabs.current_selection_session(),
+                )
+                .await;
+            drop(fetch);
+            pull.await.expect("join pull").expect("pull succeeds");
+            let error = switched.expect_err("queued pull keeps its tab");
+            assert!(error.message.contains("pull"), "{}", error.message);
+            assert!(registry.path_for(id).is_ok());
+        });
+    }
+
+    #[test]
+    fn worktree_switch_rejects_a_mutation_queued_for_a_closed_session() {
+        tauri::async_runtime::block_on(async {
+            let registry = RepositoryRegistry::new();
+            let temp = TempDir::new().expect("temp dir");
+            let session = registry.register_canonical_path(temp.path().to_owned());
+            let reservation = registry
+                .reserve_for_replacement(&session.id)
+                .expect("reserve source");
+            let sink: Arc<dyn RepositoryEventSink> = Arc::new(TestEventSink::default());
+            let mut push = std::pin::pin!(registry.run_mutating_operation(
+                &session.id,
+                "push",
+                &sink,
+                |_| Ok(())
+            ));
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(push.as_mut().poll(&mut cx).is_pending());
+            let handle = registry.handle_for(&session.id).expect("session");
+            assert_eq!(
+                handle
+                    .auto_fetch_coordinator
+                    .pending_operation(&session.id)
+                    .as_deref(),
+                Some("push")
+            );
+            registry.close(&session.id).expect("close session");
+            drop(reservation);
+            let error = push.await.expect_err("queued push must not run");
+            assert!(error.message.contains("is not open"));
+            assert_eq!(
+                handle.auto_fetch_coordinator.pending_operation(&session.id),
+                None
+            );
+        });
     }
 
     #[test]

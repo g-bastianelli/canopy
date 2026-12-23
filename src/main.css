@@ -844,10 +844,6 @@ body {
 	white-space: nowrap;
 }
 
-.ref-pill:has(~ .ref-pill-worktree) {
-	max-width: 158px;
-}
-
 .ref-pill[tabindex="0"]:focus-visible {
 	outline: 2px solid var(--color-accent);
 	outline-offset: 2px;
@@ -1061,16 +1057,6 @@ body {
 	gap: var(--space-1);
 	min-width: 0;
 	max-width: 100%;
-	overflow: hidden;
-}
-
-.ref-branch-group > .ref-pill {
-	flex: 1 1 56px;
-	min-width: 48px;
-}
-
-.ref-branch-group:has(~ .ref-pill-worktree) .ref-pill {
-	max-width: 120px;
 }
 
 .ref-pill-merged {
@@ -1079,11 +1065,10 @@ body {
 
 .pr-badge {
 	display: inline-flex;
-	flex: 0 1 auto;
+	flex: none;
 	align-items: center;
 	gap: 4px;
 	box-sizing: border-box;
-	min-width: 0;
 	max-width: 100%;
 	height: 20px;
 	overflow: hidden;
@@ -1161,31 +1146,29 @@ body {
 	background: color-mix(in srgb, var(--color-danger) 12%, var(--color-canvas));
 }
 
+.paradev-button,
 .pr-cleanup-button {
 	display: inline-flex;
-	flex: 0 1 auto;
+	flex: none;
 	align-items: center;
-	gap: 4px;
+	justify-content: center;
 	box-sizing: border-box;
-	min-width: 0;
-	max-width: 100%;
+	width: 20px;
 	height: 20px;
-	overflow: hidden;
-	padding: 0 6px;
-	border: 1px solid color-mix(in srgb, var(--color-merged) 55%, transparent);
+	padding: 0;
+	border: 1px solid transparent;
 	border-radius: var(--radius-sm);
-	background: color-mix(in srgb, var(--color-merged) 14%, var(--color-surface));
-	color: var(--color-merged);
-	font-family: var(--font-ui);
-	font-size: var(--font-size-xs);
-	font-weight: 600;
-	line-height: 18px;
-	white-space: nowrap;
+	background: transparent;
+	color: var(--color-text-muted);
 	cursor: pointer;
 	transition:
 		background-color var(--duration-fast) var(--ease-standard),
 		border-color var(--duration-fast) var(--ease-standard),
 		color var(--duration-fast) var(--ease-standard);
+}
+
+.paradev-button:hover {
+	background: var(--color-surface-raised);
 }
 
 .pr-cleanup-button:hover:not(:disabled) {
@@ -3967,6 +3950,7 @@ body {
 	.ref-pill-worktree,
 	.ref-pill-more,
 	.pr-badge,
+	.paradev-button,
 	.pr-cleanup-button,
 	.shell-button,
 	.update-button,

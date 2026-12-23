@@ -52,6 +52,7 @@ export interface RepositoryTabsTransport {
 }
 
 export interface RepositoryTabsService {
+	readonly selectionSession: Effect.Effect<SelectionSessionId, CommandError>;
 	readonly getExecutables: Effect.Effect<ExecutablesInfo, CommandError>;
 	readonly restoreTabs: Effect.Effect<TabsSnapshot, CommandError>;
 	readonly pickFolder: Effect.Effect<string | null, CommandError>;
@@ -208,6 +209,7 @@ export function makeRepositoryTabsService(
 	);
 
 	return {
+		selectionSession: ensureSelectionSession,
 		getExecutables: invokeAndDecode(
 			"get_executables",
 			ExecutablesInfoSchema,

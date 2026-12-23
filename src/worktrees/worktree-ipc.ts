@@ -4,6 +4,8 @@ import type {
 	CommandError,
 	OpenWorktreeResult,
 	RepositoryId,
+	SelectionSessionId,
+	WorktreeDestination,
 } from "../ipc/bindings";
 import { toCommandError } from "../ipc/command-error";
 import { OpenWorktreeResultSchema } from "./worktree-ipc-schemas";
@@ -19,6 +21,8 @@ export interface WorktreeService {
 	readonly openWorktree: (
 		repositoryId: RepositoryId,
 		worktreePath: string,
+		destination: WorktreeDestination,
+		selectionSession: Effect.Effect<SelectionSessionId, CommandError>,
 	) => Effect.Effect<OpenWorktreeResult, CommandError>;
 }
 
@@ -26,13 +30,28 @@ export function makeWorktreeService(
 	transport: WorktreeTransport,
 ): WorktreeService {
 	return {
-		openWorktree: (repositoryId, worktreePath) => {
+		openWorktree: (
+			repositoryId,
+			worktreePath,
+			destination,
+			selectionSession,
+		) => {
 			const fallbackMessage = `Could not open worktree \`${worktreePath}\`.`;
-			return Effect.tryPromise({
-				try: () =>
-					transport.invoke("open_worktree", { repositoryId, worktreePath }),
-				catch: (cause) => toCommandError(cause, fallbackMessage),
-			}).pipe(
+			const session: Effect.Effect<SelectionSessionId | null, CommandError> =
+				destination === "canopy" ? selectionSession : Effect.succeed(null);
+			return session.pipe(
+				Effect.flatMap((sessionId) =>
+					Effect.tryPromise({
+						try: () =>
+							transport.invoke("open_worktree", {
+								repositoryId,
+								worktreePath,
+								destination,
+								selectionSession: sessionId,
+							}),
+						catch: (cause) => toCommandError(cause, fallbackMessage),
+					}),
+				),
 				Effect.flatMap((raw) =>
 					Effect.fromOption(
 						Schema.decodeUnknownOption(OpenWorktreeResultSchema)(raw),

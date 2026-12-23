@@ -967,6 +967,11 @@ describe("GraphView HtmlScene", () => {
 		() =>
 			Effect.gen(function* () {
 				const commits = makeChainCommits(120, 0);
+				const head = Locator.attr("data-ref-kind", "head");
+				const local = Locator.attr("data-ref-kind", "local");
+				const remote = Locator.attr("data-ref-kind", "remote");
+				const localIcon = HtmlLocator.role("img", { name: "Local branch" });
+				const remoteIcon = HtmlLocator.role("img", { name: "Remote branch" });
 				commits[1] = makeCommit(1, [commits[2]!.hash], {
 					authorName: "Grace Hopper",
 					subject: "Release milestone",
@@ -1075,18 +1080,30 @@ describe("GraphView HtmlScene", () => {
 					)
 					.toHaveCount(18)
 					// Grouped head+remote pill and +1 tag overflow on commit 0.
-					.expect(Locator.attr("data-ref-kind", "head"))
+					.expect(head)
 					.toHaveAttribute("data-has-remote", "true")
-					.expect(Locator.attr("data-ref-kind", "head"))
+					.expect(head)
 					.toHaveText("main")
+					.expect(Locator.inside(head, localIcon))
+					.toExist()
+					.expect(Locator.inside(head, remoteIcon))
+					.toExist()
 					.expect(Locator.className("ref-pill-more"))
 					.toHaveText("+1")
 					.expect(Locator.attr("data-ref-kind", "tag"))
 					.toHaveText("v1.0.0")
-					.expect(Locator.attr("data-ref-kind", "local"))
+					.expect(local)
 					.toHaveText("feature/local-only")
-					.expect(Locator.attr("data-ref-kind", "remote"))
+					.expect(Locator.inside(local, localIcon))
+					.toExist()
+					.expect(Locator.inside(local, remoteIcon))
+					.toBeAbsent()
+					.expect(remote)
 					.toHaveText("origin/renovate")
+					.expect(Locator.inside(remote, remoteIcon))
+					.toExist()
+					.expect(Locator.inside(remote, localIcon))
+					.toBeAbsent()
 					// Clicking and keyboard navigation select rows and scroll into view with zero git commands.
 					.click(Locator.text("Commit message 0"))
 					.expectNone()
@@ -1778,18 +1795,18 @@ describe("GraphView HtmlScene", () => {
 						}),
 					)
 					.toHaveAttribute("data-worktree-missing", "true")
-					.expect(Locator.attr("aria-label", "1 more refs"))
+					.expect(Locator.attr("aria-label", "2 more refs"))
 					.toHaveAttribute("aria-expanded", "false")
-					.click(HtmlLocator.role("button", { name: "1 more refs" }))
+					.click(HtmlLocator.role("button", { name: "2 more refs" }))
 					.expectNone()
-					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
+					.expect(HtmlLocator.role("button", { name: "2 more refs" }))
 					.toHaveAttribute("aria-expanded", "true")
 					.fireDocument("keydown", { key: "Escape" })
 					.expectDefaultPrevented()
-					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
+					.expect(HtmlLocator.role("button", { name: "2 more refs" }))
 					.toHaveAttribute("aria-expanded", "false")
-					.click(HtmlLocator.role("button", { name: "1 more refs" }))
-					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
+					.click(HtmlLocator.role("button", { name: "2 more refs" }))
+					.expect(HtmlLocator.role("button", { name: "2 more refs" }))
 					.toHaveAttribute("aria-expanded", "true")
 					.click(
 						HtmlLocator.role("button", {
@@ -1800,6 +1817,7 @@ describe("GraphView HtmlScene", () => {
 						GraphViewEvents.WorktreeActivated({
 							repositoryId: "repo-wt",
 							worktree: {
+								destination: "canopy",
 								name: "wt-second",
 								path: "/repos/wt-second",
 								isMissing: false,
@@ -1807,7 +1825,7 @@ describe("GraphView HtmlScene", () => {
 							},
 						}),
 					)
-					.expect(HtmlLocator.role("button", { name: "1 more refs" }))
+					.expect(HtmlLocator.role("button", { name: "2 more refs" }))
 					.toHaveAttribute("aria-expanded", "false")
 					.click(
 						HtmlLocator.role("button", {
@@ -1818,6 +1836,7 @@ describe("GraphView HtmlScene", () => {
 						GraphViewEvents.WorktreeActivated({
 							repositoryId: "repo-wt",
 							worktree: {
+								destination: "canopy",
 								name: "wt-detached",
 								path: "/repos/wt-detached",
 								isMissing: false,
@@ -2646,6 +2665,7 @@ describe("GraphView HtmlScene", () => {
 					.send(
 						GraphViewMessage.RequestedOpenWorktreeFromDialog({
 							worktree: {
+								destination: "paradev",
 								name: "wt-feature",
 								path: "/repos/wt-feature",
 								isMissing: false,
@@ -2657,6 +2677,7 @@ describe("GraphView HtmlScene", () => {
 						GraphViewEvents.WorktreeActivated({
 							repositoryId: "repo-actions",
 							worktree: {
+								destination: "paradev",
 								name: "wt-feature",
 								path: "/repos/wt-feature",
 								isMissing: false,
@@ -5163,6 +5184,20 @@ describe("GraphView HtmlScene", () => {
 				const c0 = makeCommit(0, [base.hash], {
 					subject: "Open + overflow tip",
 				});
+				const worktree = {
+					path: "/repos/wt-merged",
+					name: "wt-merged",
+					head: c1.hash,
+					branch: "feat/merged",
+					branchRef: "refs/heads/feat/merged",
+					isDetached: false,
+					isBare: false,
+					isLocked: false,
+					lockReason: null,
+					isMissing: false,
+					missingReason: null,
+					isCurrent: false,
+				};
 				const snapshot: GraphSnapshot = {
 					history: {
 						commits: [c0, c1, base],
@@ -5172,7 +5207,17 @@ describe("GraphView HtmlScene", () => {
 						pageSize: 5000,
 					},
 					stashes: [],
-					worktrees: [],
+					worktrees: [
+						worktree,
+						{
+							...worktree,
+							name: "wt-draft",
+							path: "/repos/wt-draft",
+							head: c0.hash,
+							branch: "feat/draft",
+							branchRef: "refs/heads/feat/draft",
+						},
+					],
 					refs: {
 						head: {
 							kind: "branch",
@@ -5227,7 +5272,45 @@ describe("GraphView HtmlScene", () => {
 					failureClass: { kind: "Other" },
 				};
 
+				const withoutParadev = yield* HtmlScene.make(GraphViewNoDeps, {
+					repositoryId: "repo-pr",
+					repositoryName: "canopy",
+					paradevAvailable: false,
+				});
+				withoutParadev
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
+					.expectExact(
+						LoadGraphSnapshot.make({ repositoryId: "repo-pr", generation: 1 }),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot,
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.mounted(ObserveViewportHeight, 400)
+					.expect(HtmlLocator.role("button", { name: /Open in Paradev/u }))
+					.toBeAbsent()
+					.fire(Locator.attr("data-branch-name", "feat/merged"), "dblclick", {})
+					.emitted(
+						GraphViewEvents.WorktreeActivated({
+							repositoryId: "repo-pr",
+							worktree: {
+								destination: "canopy",
+								name: worktree.name,
+								path: worktree.path,
+								isMissing: false,
+								missingReason: null,
+							},
+						}),
+					);
+
 				const scene = yield* HtmlScene.make(GraphViewNoDeps, {
+					paradevAvailable: true,
 					repositoryId: "repo-pr",
 					repositoryName: "canopy",
 				});
@@ -5310,16 +5393,97 @@ describe("GraphView HtmlScene", () => {
 						}),
 					)
 					.mounted(ObserveViewportHeight, 400)
+					.expect(HtmlLocator.role("button", { name: /Open in Paradev/u }))
+					.toHaveCount(2)
+					.expect(
+						Locator.inside(
+							HtmlLocator.role("group", { name: "Additional refs" }),
+							HtmlLocator.role("button", {
+								name: /Open in Paradev.*wt-draft/u,
+							}),
+						),
+					)
+					.toExist()
 					.expect(Locator.attr("data-pr-number", "101"))
-					.toHaveText(/#101.*Open/u)
+					.toHaveText("#101")
 					.expect(Locator.attr("data-pr-number", "102"))
-					.toHaveText(/#102.*Draft/u)
+					.toHaveText("#102")
 					.expect(Locator.attr("data-pr-number", "103"))
-					.toHaveText(/#103.*Merged/u)
+					.toHaveText("#103")
 					.expect(Locator.attr("data-pr-number", "104"))
-					.toHaveText(/#104.*Closed/u)
+					.toHaveText("#104")
 					.expect(Locator.attr("data-branch-name", "feat/merged"))
-					.toHaveAttribute("data-pr-merged", "true")
+					.toHaveAttribute("data-pr-merged", "true");
+				const mergedActions = scene.all(
+					Locator.inside(
+						Locator.attr("data-commit-hash", c1.hash),
+						HtmlLocator.role("button", { name: /^(Delete |Open in Paradev)/u }),
+					),
+				);
+				expect(
+					mergedActions.map((action) => action.attrs?.["aria-label"]),
+				).toEqual([
+					"Delete feat/merged",
+					expect.stringMatching(/Open in Paradev.*wt-merged/u),
+				]);
+				scene
+					.expect(Locator.attr("data-worktree-name", "wt-merged"))
+					.toHaveText("")
+					.click(
+						HtmlLocator.role("button", { name: /Open.*Paradev.*wt-merged/u }),
+					)
+					.emitted(
+						GraphViewEvents.WorktreeActivated({
+							repositoryId: "repo-pr",
+							worktree: {
+								destination: "paradev",
+								name: worktree.name,
+								path: worktree.path,
+								isMissing: false,
+								missingReason: null,
+							},
+						}),
+					)
+					.fire(Locator.attr("data-branch-name", "feat/merged"), "dblclick", {})
+					.emitted(
+						GraphViewEvents.WorktreeActivated({
+							repositoryId: "repo-pr",
+							worktree: {
+								destination: "canopy",
+								name: worktree.name,
+								path: worktree.path,
+								isMissing: false,
+								missingReason: null,
+							},
+						}),
+					)
+					// Keyboard users reach the same switch from the branch menu, in place of a checkout git refuses.
+					.keydown(Locator.attr("data-branch-name", "feat/merged"), "F10", {
+						shift: true,
+					})
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(HtmlLocator.role("menuitem", { name: /^Checkout/u }))
+					.toBeAbsent()
+					.click(
+						HtmlLocator.role("menuitem", { name: "Open worktree wt-merged" }),
+					)
+					.emitted(
+						GraphViewEvents.WorktreeActivated({
+							repositoryId: "repo-pr",
+							worktree: {
+								destination: "canopy",
+								name: worktree.name,
+								path: worktree.path,
+								isMissing: false,
+								missingReason: null,
+							},
+						}),
+					)
+					.expectExact(HtmlCommand.Focus)
+					.resolve(HtmlCommand.Focus, { found: true })
+					.expect(HtmlLocator.role("menu"))
+					.toBeAbsent()
 					// Clicking badge opens PR URL without selecting the row if handled cleanly, and surfaces failure banner on error.
 					.click(Locator.attr("data-pr-number", "101"))
 					.expectExact(OpenPullRequestUrl)

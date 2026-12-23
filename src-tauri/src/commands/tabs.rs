@@ -34,6 +34,31 @@ pub(crate) fn emit_active_operations_for_snapshot(
     }
 }
 
+pub(crate) fn open_repository_ids(state: &BackendState) -> HashSet<RepositoryId> {
+    state
+        .repositories()
+        .list()
+        .into_iter()
+        .map(|session| session.id)
+        .collect()
+}
+
+/// Announces every repository of `before_ids` whose session has since closed.
+pub(crate) fn emit_closed_repositories(
+    app_handle: &AppHandle,
+    state: &BackendState,
+    before_ids: &HashSet<RepositoryId>,
+) {
+    for closed_id in before_ids.difference(&open_repository_ids(state)) {
+        let _ = app_handle.emit(
+            REPOSITORY_CLOSED_EVENT,
+            &RepositoryClosedEvent {
+                repository_id: closed_id.clone(),
+            },
+        );
+    }
+}
+
 /// Returns the active webview navigation's selection session ID without
 /// mutating session state so delayed calls cannot invalidate a live page.
 #[tauri::command]
@@ -83,12 +108,7 @@ pub(crate) async fn close_tab(
     app_handle: AppHandle,
     state: State<'_, BackendState>,
 ) -> Result<TabsSnapshot, CommandError> {
-    let before_ids: HashSet<RepositoryId> = state
-        .repositories()
-        .list()
-        .into_iter()
-        .map(|session| session.id)
-        .collect();
+    let before_ids = open_repository_ids(&state);
     let snapshot = state
         .tabs()
         .close(
@@ -99,20 +119,7 @@ pub(crate) async fn close_tab(
             selection_session,
         )
         .await?;
-    let after_ids: HashSet<RepositoryId> = state
-        .repositories()
-        .list()
-        .into_iter()
-        .map(|session| session.id)
-        .collect();
-    for closed_id in before_ids.difference(&after_ids) {
-        let _ = app_handle.emit(
-            REPOSITORY_CLOSED_EVENT,
-            &RepositoryClosedEvent {
-                repository_id: closed_id.clone(),
-            },
-        );
-    }
+    emit_closed_repositories(&app_handle, &state, &before_ids);
     Ok(snapshot)
 }
 

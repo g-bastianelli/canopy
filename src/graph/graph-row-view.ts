@@ -150,6 +150,7 @@ export function renderGraphRow(
 	stashEntry?: StashEntry,
 	pullRequestResult: PullRequestLookupResult | null = null,
 	operationGate: OperationGate = { busy: false, operation: null },
+	paradevAvailable = false,
 ): View.Content<GraphViewMessage> {
 	const isSelected = row.id === selectedRowId;
 	const isMerge = row.parents.length > 1;
@@ -200,6 +201,7 @@ export function renderGraphRow(
 				? renderStashRefsCell(h, row.node.stash.message)
 				: renderRefsCell(h, labels, worktrees, {
 						rowId: row.id,
+						paradevAvailable,
 						openUpward,
 						isOverflowOpen: row.id === openOverflowRowId,
 						commitContext,

@@ -91,21 +91,27 @@ export function resolveBranchBadge(
 	);
 }
 
-export function wrapBranchPillWithPullRequest(
+export function wrapBranchPillWithActions(
 	h: Html.H<GraphViewMessage>,
 	label: GraphRefLabel,
 	pill: View.Content<GraphViewMessage>,
 	badge: BranchPullRequestBadge | null,
 	operationGate: OperationGate,
+	worktreeAction?: View.Content<GraphViewMessage>,
 ): View.Content<GraphViewMessage> {
-	if (badge === null) {
+	if (badge === null && worktreeAction === undefined) {
 		return pill;
 	}
-	const prBadge = renderPullRequestBadge(h, badge, {
-		onOpenUrl: GraphViewMessage.ClickedPullRequestBadge({ url: badge.url }),
-	});
+	const prBadge =
+		badge === null
+			? View.text("")
+			: renderPullRequestBadge(h, badge, {
+					onOpenUrl: GraphViewMessage.ClickedPullRequestBadge({
+						url: badge.url,
+					}),
+				});
 	const showCleanup =
-		badge.canOfferCleanup &&
+		badge?.canOfferCleanup === true &&
 		(label.kind === "headBranch" || label.kind === "localBranch") &&
 		!label.isLossyName;
 	const cleanupBtn = showCleanup
@@ -120,7 +126,7 @@ export function wrapBranchPillWithPullRequest(
 			})
 		: View.text("");
 	return h.span
-		.key(`pr-group:${label.key}`)
+		.key(`ref-group:${label.key}`)
 		.class("ref-branch-group")
-		.children(pill, prBadge, cleanupBtn);
+		.children(pill, prBadge, cleanupBtn, worktreeAction ?? View.text(""));
 }

@@ -130,7 +130,8 @@ describe("buildWorktreeLabelsByCommit", () => {
 			byCommit.get("3333333333333333333333333333333333333333") ?? [];
 		expect(commit3.map((l) => l.name)).toEqual(["wt-fallback"]);
 
-		expect(toWorktreeActivation(commit1[1]!)).toEqual({
+		expect(toWorktreeActivation(commit1[1]!, "canopy")).toEqual({
+			destination: "canopy",
 			name: "wt-missing",
 			path: "/repos/wt-missing",
 			isMissing: true,
