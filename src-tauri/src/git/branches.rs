@@ -1158,19 +1158,17 @@ pub(crate) fn delete_worktree_and_branch(
             if let Err(error) = paradev::delete_workspace(runner, repo_path, workspace_id) {
                 // Paradev may remove the folder before failing; a record left without its folder
                 // would keep the branch undeletable.
-                if !Path::new(&offer.worktree_path).exists() {
-                    let _ = remove_listed_worktree(
-                        runner,
-                        repo_path,
-                        &offer.worktree_path,
-                        branch_name,
-                    );
-                }
+                let _ = remove_stale_worktree_record(
+                    runner,
+                    repo_path,
+                    &offer.worktree_path,
+                    branch_name,
+                );
                 return Err(error);
             }
             // Paradev may leave git's record of the worktree, which keeps the branch checked out.
             if let Err(error) =
-                remove_listed_worktree(runner, repo_path, &offer.worktree_path, branch_name)
+                remove_stale_worktree_record(runner, repo_path, &offer.worktree_path, branch_name)
             {
                 return Ok(DeleteWorktreeAndBranchResult::BranchKept { branch, error });
             }
@@ -1206,14 +1204,18 @@ fn remove_worktree(
     Ok(())
 }
 
-/// Removes git's record of the deleted worktree. A worktree on another branch now at
-/// that path is a replacement, not the confirmed one, and is left alone.
-fn remove_listed_worktree(
+/// Removes git's record of the deleted worktree once its folder is gone, so no file can
+/// be lost. A folder still at that path may be a replacement and is left alone; the
+/// branch it holds then stays.
+fn remove_stale_worktree_record(
     runner: &ProcessRunner,
     repo_path: &Path,
     worktree_path: &str,
     branch_name: &str,
 ) -> Result<(), CommandError> {
+    if Path::new(worktree_path).exists() {
+        return Ok(());
+    }
     let expected_ref = format!("refs/heads/{branch_name}");
     let still_listed = read_worktrees(runner, repo_path)?.iter().any(|worktree| {
         worktree.path.as_deref() == Some(worktree_path)
@@ -2470,11 +2472,12 @@ exit 1"#,
     fn leaves_a_replacement_worktree_at_the_same_path_alone() {
         let fx = worktree_fixture();
         let git = detect_git_path();
-        // Another process recreates a worktree at that path before Paradev returns.
+        // Another process recreates a worktree on the same branch at that path before
+        // Paradev returns: nothing identifies it as a replacement, so its files must stay.
         let (runner, _) = fake_paradev_with_delete(
             &fx,
             &format!(
-                "{}\n  '{git}' -C '{repo}' worktree add -q -b other '{wt}' main >/dev/null 2>&1 || exit 1\n  echo new > '{wt}/new.txt'\n  {DELETED_JSON}\n  exit 0",
+                "{}\n  '{git}' -C '{repo}' worktree add -q '{wt}' feat/in-wt >/dev/null 2>&1 || exit 1\n  echo new > '{wt}/new.txt'\n  {DELETED_JSON}\n  exit 0",
                 remove_worktree_script(&fx),
                 git = git.display(),
                 repo = fx.repo_dir.display(),
@@ -2483,10 +2486,11 @@ exit 1"#,
         );
         let offer = fx.offer(&runner);
 
-        let result = delete(&runner, &fx, &offer).expect("delete workspace and branch");
+        let result = delete(&runner, &fx, &offer).expect("workspace delete succeeds");
 
         assert!(
-            matches!(result, DeleteWorktreeAndBranchResult::Deleted { .. }),
+            matches!(&result, DeleteWorktreeAndBranchResult::BranchKept { error, .. }
+                if error.message.contains("still checked out")),
             "{result:?}"
         );
         assert!(fx.wt_dir.join("new.txt").exists());
