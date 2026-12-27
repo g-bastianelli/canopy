@@ -167,14 +167,14 @@ components:
 
 Canopy takes its deep pine surfaces and luminous mint accent from the shipped app icon and hand-drawn wordmark, approved by the author as Direction Option A (seed `seed:ee8df3bb4c1d42cf`). Because Canopy sits open all day on macOS beside a code editor, a terminal, and Paradev, the surrounding workspace remains calm and restrained so branch lanes, commit pills, working-copy diffs, and active selections stay effortless to scan.
 
-The visual grammar pairs macOS desktop conventions with the branch-graph clarity of `docs/prototype/gitgraph.py`: fixed-rhythm columns, quadratic Bezier lane curves, author initials inside commit nodes, and crisp state encoding that never relies on color alone. Confirmed anti-references are Electron-style feature chrome, decorative gradients or halos behind neutral UI, and runtime webfont requests.
+The visual grammar pairs macOS desktop conventions with the branch-graph clarity of `docs/prototype/gitgraph.py`: fixed-rhythm columns, quadratic Bezier lane curves, author avatars (initials as fallback) inside commit nodes, and crisp state encoding that never relies on color alone. Confirmed anti-references are Electron-style feature chrome, decorative gradients or halos behind neutral UI, and runtime webfont requests.
 
 **Key Characteristics:**
 
 - Deep pine neutral planes (`#0f1b18` canvas, `#13221d` chrome, `#162620` panel, `#1f342d` raised controls) separated by crisp 1 px borders rather than soft drop shadows.
 - Mint accent (`#79e6ac`) reserved strictly for primary actions, keyboard focus rings, working-copy indicators, and active selections.
 - High-contrast 10-lane graph palette paired with dark pine ink (`#081e1e`) inside commit nodes and `HEAD` pills.
-- Zero runtime network dependencies: macOS system sans and monospace fonts only, keeping the Tauri CSP intact.
+- Zero runtime network dependencies for UI chrome: macOS system sans and monospace fonts only. The CSP admits remote images from `avatars.githubusercontent.com` and `gravatar.com` for author avatars, nothing else.
 
 ## Colors
 
@@ -259,7 +259,7 @@ Canopy uses tonal plane separation and 1 px hairlines at rest rather than drop s
 ## Shapes
 
 - **Corner Scale:** `3px` (`--radius-xs`) on tiny file-change badges (`A`/`M`/`D`/`R`); `4px` (`--radius-sm`) on buttons, inputs, branch/PR/worktree pills, and SHA chips; `6px` (`--radius-md`) on repository tabs and diff containers; `10px` (`--radius-lg`) on banners and modal dialogs; `9999px` (`--radius-pill`) on tag pills and status dots.
-- **Graph Geometry (from `docs/prototype/gitgraph.py`):** `30px` row height, `22px` lane pitch, `2px` rounded-cap lane strokes, quadratic Bezier turns of `15px` radius, `9px` radius solid commit circles with 8 px bold centered initials, `5.5px` hollow ring merge nodes filled with `--color-canvas`, `15×15px` (`4px` radius) outlined stash squares, and `7.5px` dashed Mint Accent ring for the working-copy node above `HEAD`.
+- **Graph Geometry (from `docs/prototype/gitgraph.py`):** `30px` row height, `22px` lane pitch, `2px` rounded-cap lane strokes, quadratic Bezier turns of `15px` radius, `9px` radius solid commit circles holding the author avatar inside a `1.5px` lane-colored ring (8 px bold centered initials when no avatar loads), `5.5px` hollow ring merge nodes filled with `--color-canvas`, `15×15px` (`4px` radius) outlined stash squares, and `7.5px` dashed Mint Accent ring for the working-copy node above `HEAD`.
 
 ## Components
 

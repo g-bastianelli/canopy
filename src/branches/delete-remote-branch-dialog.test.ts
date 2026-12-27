@@ -88,6 +88,7 @@ describe("DeleteRemoteBranchDialog", () => {
 			Effect.gen(function* () {
 				const lookup: PullRequestLookupResult = {
 					status: "ready",
+					avatarsByEmail: {},
 					remoteName: "origin",
 					owner: "g-bastianelli",
 					repo: "canopy",

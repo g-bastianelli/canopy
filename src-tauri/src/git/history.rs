@@ -10,7 +10,7 @@ use crate::git::runner::{GitRunMode, ProcessRunner};
 /// Default number of commits returned per history page (Spec D12).
 pub const DEFAULT_HISTORY_PAGE_SIZE: u32 = 5_000;
 
-const GIT_LOG_FORMAT: &str = "--format=tformat:%H%x00%P%x00%an%x00%ae%x00%at%x00%s";
+pub(crate) const GIT_LOG_FORMAT: &str = "--format=tformat:%H%x00%P%x00%an%x00%ae%x00%at%x00%s";
 const FIELDS_PER_COMMIT: usize = 6;
 
 /// One commit row returned in `git log --topo-order` order for graph layout.

@@ -17,6 +17,7 @@ export {
 	PullRequestStateKey,
 	PullRequestStateProvider,
 	PullRequestStateValue,
+	readAuthorAvatarUrl,
 	readOpenOrDraftPullRequestForRemoteBranch,
 	readRepositoryPullRequestState,
 	resolveBadgeForBranchLabel,

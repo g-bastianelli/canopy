@@ -6,6 +6,7 @@ import type {
 	PullRequestLookupResult,
 	StashEntry,
 } from "../ipc/bindings";
+import { readAuthorAvatarUrl } from "../pull-requests";
 import { formatWorkingCopyRowLabel } from "../working-copy";
 import type { WorktreeLabel } from "../worktrees";
 import type { BranchContextMenuOpener } from "./graph-branch-state";
@@ -219,6 +220,12 @@ export function renderGraphRow(
 						row,
 						labels.length > 0 || worktrees.length > 0 || isStash,
 						graphColumnWidth,
+						row.node.kind === "commit"
+							? readAuthorAvatarUrl(
+									pullRequestResult,
+									row.node.commit.authorEmail,
+								)
+							: null,
 					),
 				),
 			h.div

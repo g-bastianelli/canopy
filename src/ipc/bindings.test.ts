@@ -1399,6 +1399,7 @@ describe("generated IPC bindings", () => {
 		};
 		const ready: PullRequestLookupResult = {
 			status: "ready",
+			avatarsByEmail: {},
 			remoteName: "origin",
 			owner: "g-bastianelli",
 			repo: "canopy",

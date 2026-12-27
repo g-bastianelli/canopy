@@ -19,6 +19,7 @@ import {
 	PullRequestStateKey,
 	PullRequestStateMessage,
 	PullRequestStateProvider,
+	readAuthorAvatarUrl,
 	readOpenOrDraftPullRequestForRemoteBranch,
 	readPullRequestForBranch,
 	readRepositoryPullRequestState,
@@ -27,6 +28,7 @@ import {
 
 const readyResult = (number: number, tip: string): PullRequestLookupResult => ({
 	status: "ready",
+	avatarsByEmail: {},
 	remoteName: "origin",
 	owner: "g-bastianelli",
 	repo: "canopy",
@@ -321,6 +323,7 @@ describe("PullRequestStateProvider Story", () => {
 		// inherit the upstream branch's badge or merged cleanup.
 		const lookupWithRemote: PullRequestLookupResult = {
 			status: "ready",
+			avatarsByEmail: {},
 			remoteName: "origin",
 			owner: "g-bastianelli",
 			repo: "canopy",
@@ -515,6 +518,7 @@ describe("readOpenOrDraftPullRequestForRemoteBranch", () => {
 	it("returns open and draft PRs for the matching remote only (AC-104)", () => {
 		const baseReady: PullRequestLookupResult = {
 			status: "ready",
+			avatarsByEmail: {},
 			remoteName: "origin",
 			owner: "g-bastianelli",
 			repo: "canopy",
@@ -634,6 +638,28 @@ describe("readOpenOrDraftPullRequestForRemoteBranch", () => {
 				"origin",
 				"feat/open",
 			),
+		).toBeNull();
+	});
+});
+
+describe("readAuthorAvatarUrl", () => {
+	it("returns the resolved avatar only for a ready lookup that knows the email", () => {
+		const avatar = "https://avatars.githubusercontent.com/u/1?s=64&v=4";
+		const ready: PullRequestLookupResult = {
+			status: "ready",
+			remoteName: "origin",
+			owner: "g-bastianelli",
+			repo: "canopy",
+			byBranch: {},
+			badgesByRef: {},
+			avatarsByEmail: { "ada@example.com": avatar },
+		};
+		expect(readAuthorAvatarUrl(ready, "ada@example.com")).toBe(avatar);
+		expect(readAuthorAvatarUrl(ready, "grace@example.com")).toBeNull();
+		expect(readAuthorAvatarUrl(ready, "toString")).toBeNull();
+		expect(readAuthorAvatarUrl(null, "ada@example.com")).toBeNull();
+		expect(
+			readAuthorAvatarUrl({ status: "noGitHubRemote" }, "ada@example.com"),
 		).toBeNull();
 	});
 });

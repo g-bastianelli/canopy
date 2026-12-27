@@ -221,5 +221,9 @@ export type BranchPullRequestBadge = { number: number, state: PullRequestState, 
 
 export type PullRequestUnavailableReason = "ghMissing" | "ghLoggedOut" | "ghFailed";
 
-export type PullRequestLookupResult = { "status": "noGitHubRemote" } | { "status": "unavailable", reason: PullRequestUnavailableReason, message: string, fixCommand: string, details: string | null, } | { "status": "ready", remoteName: string, owner: string, repo: string, byBranch: { [key in string]: PullRequestSummary }, badgesByRef: { [key in string]: BranchPullRequestBadge }, };
+export type PullRequestLookupResult = { "status": "noGitHubRemote" } | { "status": "unavailable", reason: PullRequestUnavailableReason, message: string, fixCommand: string, details: string | null, } | { "status": "ready", remoteName: string, owner: string, repo: string, byBranch: { [key in string]: PullRequestSummary }, badgesByRef: { [key in string]: BranchPullRequestBadge }, 
+/**
+ * Avatar image URL by commit author email (`%ae`), from GitHub or Gravatar.
+ */
+avatarsByEmail: { [key in string]: string }, };
 

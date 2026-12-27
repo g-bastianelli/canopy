@@ -793,6 +793,10 @@ body {
 	text-anchor: middle;
 }
 
+.graph-node-avatar {
+	clip-path: circle(50%);
+}
+
 .graph-message-cell {
 	flex: 1;
 	min-width: 140px;

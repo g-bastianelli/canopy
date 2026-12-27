@@ -104,6 +104,21 @@ export function readOpenOrDraftPullRequestForRemoteBranch(
 	return pr;
 }
 
+/** Avatar URL for `authorEmail` in the current lookup result; none until it is ready. */
+export function readAuthorAvatarUrl(
+	result: PullRequestLookupResult | null,
+	authorEmail: string,
+): string | null {
+	if (
+		result === null ||
+		result.status !== "ready" ||
+		!Object.hasOwn(result.avatarsByEmail, authorEmail)
+	) {
+		return null;
+	}
+	return result.avatarsByEmail[authorEmail] ?? null;
+}
+
 export interface BranchLabelRefInput {
 	readonly kind: "headBranch" | "localBranch" | "remoteBranch";
 	readonly name: string;
