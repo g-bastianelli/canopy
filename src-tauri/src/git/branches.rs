@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::git::checkout::local_branch_exists;
 use crate::git::error::{CommandError, FailureClass, combine_output};
 use crate::git::history::is_valid_commit_oid;
 use crate::git::runner::{GitRunMode, ProcessRunner};
@@ -701,6 +702,20 @@ fn worktree_uses_branch_in_progress(
     file_matches_raw_line(&git_dir.join("BISECT_START"), branch_name.as_bytes())
 }
 
+/// Any rebase or bisect in the worktree, whatever branch it concerns: removing the
+/// worktree drops its state.
+fn worktree_has_operation_in_progress(
+    runner: &ProcessRunner,
+    worktree_path: &Path,
+) -> Result<bool, CommandError> {
+    let Some(git_dir) = resolve_worktree_git_dir(runner, worktree_path)? else {
+        return Ok(false);
+    };
+    Ok(["rebase-merge", "rebase-apply", "BISECT_START"]
+        .iter()
+        .any(|state| git_dir.join(state).exists()))
+}
+
 fn check_local_branch_delete_refusal(
     runner: &ProcessRunner,
     repo_path: &Path,
@@ -752,7 +767,7 @@ fn check_local_branch_delete_refusal(
             holders.push((idx, worktree, in_progress));
         }
     }
-    let Some(&(idx, worktree, in_progress)) = holders.first() else {
+    let Some(&(idx, worktree, _)) = holders.first() else {
         return Ok(None);
     };
 
@@ -773,8 +788,8 @@ fn check_local_branch_delete_refusal(
         idx > 0
             && !worktree.is_locked
             && !worktree.is_bare
-            && !in_progress
             && holders.len() == 1
+            && !worktree_has_operation_in_progress(runner, Path::new(wt_path)).unwrap_or(true)
             && !worktrees.iter().enumerate().any(|(other, entry)| {
                 other != idx
                     && entry
@@ -1144,12 +1159,19 @@ pub(crate) fn delete_worktree_and_branch(
                 // Paradev may remove the folder before failing; a record left without its folder
                 // would keep the branch undeletable.
                 if !Path::new(&offer.worktree_path).exists() {
-                    let _ = remove_listed_worktree(runner, repo_path, &offer.worktree_path);
+                    let _ = remove_listed_worktree(
+                        runner,
+                        repo_path,
+                        &offer.worktree_path,
+                        branch_name,
+                    );
                 }
                 return Err(error);
             }
             // Paradev may leave git's record of the worktree, which keeps the branch checked out.
-            if let Err(error) = remove_listed_worktree(runner, repo_path, &offer.worktree_path) {
+            if let Err(error) =
+                remove_listed_worktree(runner, repo_path, &offer.worktree_path, branch_name)
+            {
                 return Ok(DeleteWorktreeAndBranchResult::BranchKept { branch, error });
             }
         }
@@ -1162,7 +1184,11 @@ pub(crate) fn delete_worktree_and_branch(
                 branch,
                 config_cleanup_error,
             },
-            Err(error) => DeleteWorktreeAndBranchResult::BranchKept { branch, error },
+            // An error after `update-ref -d` can leave the ref gone: say it was kept only when it is.
+            Err(error) if local_branch_exists(runner, repo_path, branch_name) => {
+                DeleteWorktreeAndBranchResult::BranchKept { branch, error }
+            }
+            Err(error) => return Err(error),
         },
     )
 }
@@ -1180,14 +1206,19 @@ fn remove_worktree(
     Ok(())
 }
 
+/// Removes git's record of the deleted worktree. A worktree on another branch now at
+/// that path is a replacement, not the confirmed one, and is left alone.
 fn remove_listed_worktree(
     runner: &ProcessRunner,
     repo_path: &Path,
     worktree_path: &str,
+    branch_name: &str,
 ) -> Result<(), CommandError> {
-    let still_listed = read_worktrees(runner, repo_path)?
-        .iter()
-        .any(|worktree| worktree.path.as_deref() == Some(worktree_path));
+    let expected_ref = format!("refs/heads/{branch_name}");
+    let still_listed = read_worktrees(runner, repo_path)?.iter().any(|worktree| {
+        worktree.path.as_deref() == Some(worktree_path)
+            && worktree.branch_ref.as_deref() == Some(expected_ref.as_str())
+    });
     if still_listed {
         remove_worktree(runner, repo_path, worktree_path)?;
     }
@@ -2436,6 +2467,32 @@ exit 1"#,
     }
 
     #[test]
+    fn leaves_a_replacement_worktree_at_the_same_path_alone() {
+        let fx = worktree_fixture();
+        let git = detect_git_path();
+        // Another process recreates a worktree at that path before Paradev returns.
+        let (runner, _) = fake_paradev_with_delete(
+            &fx,
+            &format!(
+                "{}\n  '{git}' -C '{repo}' worktree add -q -b other '{wt}' main >/dev/null 2>&1 || exit 1\n  echo new > '{wt}/new.txt'\n  {DELETED_JSON}\n  exit 0",
+                remove_worktree_script(&fx),
+                git = git.display(),
+                repo = fx.repo_dir.display(),
+                wt = fx.wt_str,
+            ),
+        );
+        let offer = fx.offer(&runner);
+
+        let result = delete(&runner, &fx, &offer).expect("delete workspace and branch");
+
+        assert!(
+            matches!(result, DeleteWorktreeAndBranchResult::Deleted { .. }),
+            "{result:?}"
+        );
+        assert!(fx.wt_dir.join("new.txt").exists());
+    }
+
+    #[test]
     fn reports_kept_branch_when_workspace_is_gone_but_branch_delete_fails() {
         let fx = worktree_fixture();
         // The branch moves while the workspace is being deleted.
@@ -2512,6 +2569,14 @@ exit 1"#,
         fs::create_dir(&rebase_dir).expect("create rebase dir");
         fs::write(rebase_dir.join("head-name"), "refs/heads/feat/in-wt\n")
             .expect("write head-name");
+        assert_no_offer(&runner, &fx);
+
+        // The worktree sits on the branch while a rebase of another branch is paused there.
+        let fx = worktree_fixture();
+        let git_dir = git_run(&runner, &fx.wt_dir, ["rev-parse", "--absolute-git-dir"]);
+        let rebase_dir = Path::new(git_dir.trim()).join("rebase-merge");
+        fs::create_dir(&rebase_dir).expect("create rebase dir");
+        fs::write(rebase_dir.join("head-name"), "refs/heads/other\n").expect("write head-name");
         assert_no_offer(&runner, &fx);
     }
 

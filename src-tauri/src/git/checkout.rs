@@ -444,7 +444,11 @@ fn is_checked_out_in_other_worktree(
         .any(|wt| !wt.is_current && wt.branch_ref.as_deref() == Some(expected_ref.as_str()))
 }
 
-fn local_branch_exists(runner: &ProcessRunner, repo_path: &Path, local_branch: &str) -> bool {
+pub(crate) fn local_branch_exists(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    local_branch: &str,
+) -> bool {
     let full_ref = format!("refs/heads/{local_branch}");
     runner
         .run_git_output(
