@@ -140,9 +140,10 @@ export const branchUpdateHandlers = {
 		$: GraphViewUpdateCtx,
 		{ error }: { readonly error: CommandError },
 	) =>
-		$.evolve({
-			branchError: { action: "Delete worktree", error, note: null },
-		}),
+		applyGraphPlan(
+			$,
+			branchDeleteActions.reloadOnFailedDeleteWorktree($.model, error),
+		),
 	ConfirmedDeleteRemoteBranch: (
 		$: GraphViewUpdateCtx,
 		args: {

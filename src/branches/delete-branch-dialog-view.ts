@@ -153,7 +153,7 @@ function renderPlanContent(
 						.children(
 							h.strong.children("This cannot be undone"),
 							h.p.children(
-								`Uncommitted changes in the ${holder} folder are lost.`,
+								`Everything in the ${holder} folder is deleted: uncommitted changes, ignored files such as .env, and any submodule or nested repository with its unpushed commits.`,
 							),
 							h.p.children(
 								offer.unreachableCommitCount > 0

@@ -2403,6 +2403,46 @@ describe("GraphView HtmlScene", () => {
 				expect(story.model.branchError?.note).toBe(
 					"The worktree was already deleted. The branch was kept.",
 				);
+
+				// A failed deletion may have removed part of the worktree: reload too.
+				story
+					.send(
+						GraphViewMessage.ConfirmedDeleteWorktree({
+							branchName: "feat/wt",
+							offer: WORKTREE_OFFER,
+						}),
+					)
+					.resolve(
+						DeleteWorktreeAndBranch,
+						GraphViewMessage.FailedDeleteWorktree({
+							error: {
+								message: "teardown failed",
+								output: "",
+								command: null,
+								exitCode: 1,
+								failureClass: { kind: "Other" },
+							},
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-wt",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot,
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 3,
+						}),
+					);
+
+				expect(story.model.branchError?.action).toBe("Delete worktree");
 			}),
 	);
 

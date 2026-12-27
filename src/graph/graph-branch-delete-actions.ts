@@ -1,5 +1,6 @@
 import { type OperationStateValue, readOperationGate } from "../components";
 import type {
+	CommandError,
 	DeleteLocalBranchResult,
 	DeleteRemoteBranchResult,
 	DeleteWorktreeAndBranchResult,
@@ -203,23 +204,36 @@ export function applyDeleteWorktreeAndBranchResult(
 			return applyDeleteLocalBranchResult(model, result);
 		}
 		case "branchKept": {
-			const next = transitionRequestedReload(model);
-			return {
-				model: {
-					...next.model,
-					branchError: {
-						action: `Delete branch ${result.branch}`,
-						error: result.error,
-						note: "The worktree was already deleted. The branch was kept.",
-					},
-				},
-				action: next.action,
-			};
+			return reloadWithBranchError(model, {
+				action: `Delete branch ${result.branch}`,
+				error: result.error,
+				note: "The worktree was already deleted. The branch was kept.",
+			});
 		}
 		default: {
 			return assertNeverDeleteResult(result);
 		}
 	}
+}
+
+/** Paradev or git may have removed part of the worktree before failing. */
+export function reloadOnFailedDeleteWorktree(
+	model: GraphViewModel,
+	error: CommandError,
+) {
+	return reloadWithBranchError(model, {
+		action: "Delete worktree",
+		error,
+		note: null,
+	});
+}
+
+function reloadWithBranchError(
+	model: GraphViewModel,
+	branchError: NonNullable<GraphViewModel["branchError"]>,
+) {
+	const next = transitionRequestedReload(model);
+	return { model: { ...next.model, branchError }, action: next.action };
 }
 
 export function applyDeleteRemoteBranchResult(

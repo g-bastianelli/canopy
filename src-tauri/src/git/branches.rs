@@ -1140,7 +1140,14 @@ pub(crate) fn delete_worktree_and_branch(
     let branch = branch_name.to_owned();
     match &offer.paradev_workspace_id {
         Some(workspace_id) => {
-            paradev::delete_workspace(runner, repo_path, workspace_id)?;
+            if let Err(error) = paradev::delete_workspace(runner, repo_path, workspace_id) {
+                // Paradev may remove the folder before failing; a record left without its folder
+                // would keep the branch undeletable.
+                if !Path::new(&offer.worktree_path).exists() {
+                    let _ = remove_listed_worktree(runner, repo_path, &offer.worktree_path);
+                }
+                return Err(error);
+            }
             // Paradev may leave git's record of the worktree, which keeps the branch checked out.
             if let Err(error) = remove_listed_worktree(runner, repo_path, &offer.worktree_path) {
                 return Ok(DeleteWorktreeAndBranchResult::BranchKept { branch, error });
@@ -2284,6 +2291,30 @@ exit 1"#,
             .expect_err("unconfirmed delete must fail");
         assert!(err.message.contains("did not confirm"), "{err:?}");
         fx.assert_untouched(&unconfirmed);
+    }
+
+    #[test]
+    fn clears_the_git_record_when_paradev_fails_after_removing_the_folder() {
+        let fx = worktree_fixture();
+        let (runner, _) = fake_paradev_with_delete(
+            &fx,
+            &format!(
+                "  rm -rf '{}'\n  echo 'teardown failed' >&2\n  exit 1",
+                fx.wt_str
+            ),
+        );
+        let offer = fx.offer(&runner);
+
+        let err = delete(&runner, &fx, &offer).expect_err("paradev failure is reported");
+
+        assert!(err.message.contains("teardown failed"), "{err:?}");
+        // The branch is no longer held by a worktree, so the plain delete is offered.
+        let plan =
+            inspect_local_branch_delete(&runner, &fx.repo_dir, "feat/in-wt").expect("inspect");
+        assert!(
+            matches!(plan, LocalBranchDeletePlan::Confirm { .. }),
+            "{plan:?}"
+        );
     }
 
     #[test]

@@ -232,7 +232,7 @@ describe("DeleteBranchDialog", () => {
 					.toExist()
 					.expect(Locator.className("branch-dialog-warning"))
 					.toHaveText(
-						/Uncommitted changes in the Paradev workspace folder are lost\..*2 commits will no longer be reachable from any branch, tag, or remote-tracking ref\./u,
+						/Everything in the Paradev workspace folder is deleted: uncommitted changes, ignored files.*2 commits will no longer be reachable from any branch, tag, or remote-tracking ref\./u,
 					)
 					.expect(
 						HtmlLocator.role("button", {
