@@ -86,6 +86,7 @@ enum StoredTab {
         id: TabId,
         repository: RepositorySession,
         canonical_path: PathBuf,
+        common_git_dir: PathBuf,
     },
     NotFound {
         id: TabId,
@@ -175,12 +176,14 @@ impl TabState {
     }
 
     /// Finds the tab that `path` takes over: its own when already open, else the
-    /// active `source` tab. Returns the slot and the session that must close.
-    fn slot_for<'a>(
+    /// active `source` tab, else a tab of the same repository (one tab per
+    /// repository). Returns the slot and the session that must close.
+    fn slot_for(
         &self,
         path: &Path,
-        source: Option<&'a RepositoryId>,
-    ) -> Result<(Option<usize>, Option<&'a RepositoryId>), CommandError> {
+        common_git_dir: &Path,
+        source: Option<&RepositoryId>,
+    ) -> Result<(Option<usize>, Option<RepositoryId>), CommandError> {
         // A slow worktree lookup must never replace a different or closed tab.
         let source_slot = source
             .map(|source| {
@@ -200,16 +203,43 @@ impl TabState {
             } => Path::new(stored_path) == path,
         });
         // Focusing an existing tab leaves the source session open, even when busy.
-        match existing {
-            Some(index) => Ok((Some(index), None)),
-            None => Ok((source_slot, source)),
+        if existing.is_some() {
+            return Ok((existing, None));
         }
+        if let Some(source) = source {
+            return Ok((source_slot, Some(source.clone())));
+        }
+        // Restored tabs may hold several working copies of one repository: prefer the active one.
+        let same_repository = |tab: &StoredTab| match tab {
+            StoredTab::Open {
+                repository,
+                common_git_dir: dir,
+                ..
+            } if dir == common_git_dir => Some(repository.id.clone()),
+            StoredTab::Open { .. } | StoredTab::NotFound { .. } => None,
+        };
+        let sibling = self
+            .tabs
+            .iter()
+            .position(|tab| {
+                Some(tab.id()) == self.active_tab_id.as_ref() && same_repository(tab).is_some()
+            })
+            .or_else(|| {
+                self.tabs
+                    .iter()
+                    .position(|tab| same_repository(tab).is_some())
+            });
+        Ok((
+            sibling,
+            sibling.and_then(|index| same_repository(&self.tabs[index])),
+        ))
     }
 
     fn commit_open_tab(
         &mut self,
         slot: Option<usize>,
         canonical_path: PathBuf,
+        common_git_dir: PathBuf,
         repository: RepositorySession,
     ) -> TabsSnapshot {
         let id = match slot {
@@ -220,6 +250,7 @@ impl TabState {
             id: id.clone(),
             repository,
             canonical_path,
+            common_git_dir,
         };
         if let Some(index) = slot {
             self.tabs[index] = tab;
@@ -472,7 +503,8 @@ impl TabManager {
             let (source, selection_session) = source.unzip();
             let (slot, replacing, candidate_persisted, persistence_path) = {
                 let guard = lock_state(&state);
-                let (slot, replacing) = guard.slot_for(&canonical_path, source.as_ref())?;
+                let (slot, replacing) =
+                    guard.slot_for(&canonical_path, &common_git_dir, source.as_ref())?;
                 let mut next_paths: Vec<String> =
                     guard.tabs.iter().map(StoredTab::persisted_path).collect();
                 let canonical_string = canonical_path.to_string_lossy().into_owned();
@@ -495,6 +527,7 @@ impl TabManager {
             // Reserve the source through persistence and teardown so queued Git
             // operations can only resume after the old session has been removed.
             let reservation = replacing
+                .as_ref()
                 .map(|id| repositories.reserve_for_replacement(id))
                 .transpose()?;
             let registry = Arc::clone(&repositories);
@@ -508,10 +541,13 @@ impl TabManager {
                 candidate_persisted,
                 move |live| selection_session.is_none_or(|session| session == live),
                 move |guard, _| {
-                    let session =
-                        registry.register_repository_paths(canonical_path.clone(), common_git_dir);
+                    let session = registry
+                        .register_repository_paths(canonical_path.clone(), common_git_dir.clone());
                     let id = session.id.clone();
-                    (guard.commit_open_tab(slot, canonical_path, session), id)
+                    (
+                        guard.commit_open_tab(slot, canonical_path, common_git_dir, session),
+                        id,
+                    )
                 },
             )
             .await?
@@ -520,7 +556,7 @@ impl TabManager {
                     "The worktree request is from an earlier window session.",
                 ));
             };
-            if let Some(id) = replacing {
+            if let Some(id) = &replacing {
                 close_tab_session(&repositories, id.clone(), Some(session_id.clone())).await;
             }
             drop(reservation);
@@ -961,8 +997,8 @@ fn apply_restored_probes(
                     continue;
                 }
 
-                let session =
-                    repositories.register_repository_paths(canonical_path.clone(), common_git_dir);
+                let session = repositories
+                    .register_repository_paths(canonical_path.clone(), common_git_dir.clone());
                 let id = guard.next_tab_id();
                 if active_raw == Some(raw_path.as_str())
                     || active_raw.is_some_and(|active| Path::new(active) == canonical_path)
@@ -973,6 +1009,7 @@ fn apply_restored_probes(
                     id,
                     repository: session,
                     canonical_path,
+                    common_git_dir,
                 });
             }
             RestoredProbe::NotFound {
@@ -1126,6 +1163,9 @@ fn write_persisted_tabs(path: &Path, data: &PersistedTabs) -> Result<(), std::io
 mod tests {
     use super::*;
     use crate::git::runner::GitRunMode;
+    use crate::repositories::events::{
+        OperationFinishedEvent, OperationStartedEvent, RepositoryChangedEvent, RepositoryEventSink,
+    };
     use crate::shell_env::{PathSource, ResolvedExecutables, ShellEnv};
     use std::os::unix::fs::{PermissionsExt, symlink};
     use tempfile::TempDir;
@@ -1483,6 +1523,155 @@ mod tests {
                 .expect("open symlink");
             assert_eq!(after_link.tabs.len(), 2);
             assert_eq!(after_link.active_tab_id.as_ref(), Some(&tab_a_id));
+        });
+    }
+
+    fn add_linked_worktree(runner: &ProcessRunner, repo: &Path, name: &str) -> PathBuf {
+        runner
+            .run_git(
+                repo,
+                GitRunMode::Mutation,
+                ["worktree", "add", "--detach", name],
+            )
+            .expect("add worktree");
+        fs::canonicalize(repo.join(name)).expect("canonical worktree")
+    }
+
+    fn active_repository(snapshot: &TabsSnapshot) -> &RepositorySession {
+        snapshot
+            .tabs
+            .iter()
+            .find_map(|tab| match tab {
+                TabEntry::Open { id, repository }
+                    if Some(id) == snapshot.active_tab_id.as_ref() =>
+                {
+                    Some(repository)
+                }
+                TabEntry::Open { .. } | TabEntry::NotFound { .. } => None,
+            })
+            .expect("active open tab")
+    }
+
+    struct SilentEventSink;
+
+    impl RepositoryEventSink for SilentEventSink {
+        fn emit_repository_changed(&self, _payload: &RepositoryChangedEvent) {}
+        fn emit_operation_started(&self, _payload: &OperationStartedEvent) {}
+        fn emit_operation_finished(&self, _payload: &OperationFinishedEvent) {}
+    }
+
+    #[test]
+    fn opening_a_linked_worktree_of_an_open_repository_switches_its_tab() {
+        tauri::async_runtime::block_on(async {
+            let runner = real_git_runner();
+            let temp = TempDir::new().expect("temp dir");
+            let repo_a = temp.path().join("repo-a");
+            let repo_b = temp.path().join("repo-b");
+            init_repo(&runner, &repo_a);
+            init_repo(&runner, &repo_b);
+            let linked = add_linked_worktree(&runner, &repo_a, "linked");
+
+            let repos = Arc::new(RepositoryRegistry::new());
+            let manager = TabManager::new();
+            let after_a = manager
+                .open(&runner, &repos, repo_a)
+                .await
+                .expect("open repo-a");
+            let tab_a = after_a.active_tab_id.clone().expect("tab a");
+            let session_a = active_repository(&after_a).id.clone();
+            manager
+                .open(&runner, &repos, repo_b)
+                .await
+                .expect("open repo-b");
+
+            let switched = manager
+                .open(&runner, &repos, linked.clone())
+                .await
+                .expect("open linked worktree");
+            assert_eq!(switched.tabs.len(), 2);
+            assert_eq!(switched.active_tab_id.as_ref(), Some(&tab_a));
+            let worktree = active_repository(&switched);
+            assert_eq!(repos.path_for(&worktree.id).expect("path"), linked);
+            assert!(repos.path_for(&session_a).is_err());
+            assert_eq!(repos.list().len(), 2);
+        });
+    }
+
+    #[test]
+    fn opening_an_unrelated_repository_adds_a_tab() {
+        tauri::async_runtime::block_on(async {
+            let runner = real_git_runner();
+            let temp = TempDir::new().expect("temp dir");
+            let repo_a = temp.path().join("repo-a");
+            let repo_b = temp.path().join("repo-b");
+            init_repo(&runner, &repo_a);
+            init_repo(&runner, &repo_b);
+            let linked = add_linked_worktree(&runner, &repo_a, "linked");
+
+            let repos = Arc::new(RepositoryRegistry::new());
+            let manager = TabManager::new();
+            let after_linked = manager
+                .open(&runner, &repos, linked)
+                .await
+                .expect("open linked worktree");
+            let after_b = manager
+                .open(&runner, &repos, repo_b)
+                .await
+                .expect("open repo-b");
+            assert_eq!(after_b.tabs.len(), 2);
+            assert_ne!(after_b.active_tab_id, after_linked.active_tab_id);
+            assert_eq!(repos.list().len(), 2);
+        });
+    }
+
+    #[test]
+    fn a_running_operation_refuses_opening_a_worktree_of_its_repository() {
+        tauri::async_runtime::block_on(async {
+            let runner = real_git_runner();
+            let temp = TempDir::new().expect("temp dir");
+            let repo_a = temp.path().join("repo-a");
+            init_repo(&runner, &repo_a);
+            let linked = add_linked_worktree(&runner, &repo_a, "linked");
+
+            let repos = Arc::new(RepositoryRegistry::new());
+            let manager = TabManager::new();
+            let before = manager
+                .open(&runner, &repos, repo_a)
+                .await
+                .expect("open repo-a");
+            let id = active_repository(&before).id.clone();
+
+            let (started, wait_started) = std::sync::mpsc::channel();
+            let (release, wait_release) = std::sync::mpsc::channel::<()>();
+            let push = tauri::async_runtime::spawn({
+                let repos = Arc::clone(&repos);
+                let id = id.clone();
+                let sink: Arc<dyn RepositoryEventSink> = Arc::new(SilentEventSink);
+                async move {
+                    repos
+                        .run_mutating_operation(&id, "push", &sink, move |_| {
+                            started.send(()).expect("announce start");
+                            wait_release.recv().expect("wait for release");
+                            Ok(())
+                        })
+                        .await
+                }
+            });
+            wait_started.recv().expect("push started");
+
+            let refused = manager
+                .open(&runner, &repos, linked)
+                .await
+                .expect_err("push is running");
+            assert!(refused.message.contains("while push is running"));
+            assert_eq!(
+                manager.restore(&runner, &repos).await.expect("snapshot"),
+                before
+            );
+            assert!(repos.path_for(&id).is_ok());
+
+            release.send(()).expect("release push");
+            push.await.expect("join push").expect("push succeeds");
         });
     }
 

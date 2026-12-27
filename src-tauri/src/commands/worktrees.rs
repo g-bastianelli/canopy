@@ -442,18 +442,39 @@ mod tests {
 
     impl MultiWorktreeFixture {
         async fn new() -> Self {
+            Self::restoring(false).await
+        }
+
+        /// "+" keeps one tab per repository (AC-118): only restored tabs can show
+        /// the primary and detached worktrees side by side.
+        async fn with_detached_tab() -> Self {
+            Self::restoring(true).await
+        }
+
+        async fn restoring(detached_tab: bool) -> Self {
             let temp = TempDir::new().expect("temp dir");
             let git_path = detect_git_path();
             let base_runner = runner_with(git_path.clone(), None);
             let (primary_dir, branch_wt_dir, detached_wt_dir, missing_wt_dir, detached_head) =
                 setup_multi_worktree_repo(&temp, &base_runner);
 
+            let mut saved_tabs = vec![&primary_dir];
+            if detached_tab {
+                saved_tabs.push(&detached_wt_dir);
+            }
+            let tabs_file = temp.path().join("tabs.json");
+            fs::write(
+                &tabs_file,
+                serde_json::json!({ "tabs": saved_tabs, "activeTab": primary_dir }).to_string(),
+            )
+            .expect("write saved tabs");
+
             let repositories = Arc::new(RepositoryRegistry::new());
-            let tabs = Arc::new(TabManager::new());
+            let tabs = Arc::new(TabManager::with_persistence_path(tabs_file));
             let initial_tabs = tabs
-                .open(&base_runner, &repositories, primary_dir)
+                .restore(&base_runner, &repositories)
                 .await
-                .expect("open primary tab");
+                .expect("restore primary tab");
             let TabEntry::Open { repository, .. } = &initial_tabs.tabs[0] else {
                 unreachable!("expected open primary tab");
             };
@@ -480,6 +501,21 @@ mod tests {
 
         fn temp_dir(&self) -> &Path {
             self.temp.path()
+        }
+
+        async fn select_detached_tab(&self) -> TabsSnapshot {
+            let restored = self
+                .tabs
+                .restore(&self.base_runner, &self.repositories)
+                .await
+                .expect("tabs");
+            let TabEntry::Open { id, .. } = &restored.tabs[1] else {
+                unreachable!("expected open detached tab");
+            };
+            self.tabs
+                .set_active(id, None, None)
+                .await
+                .expect("select detached")
         }
 
         fn common_dir(&self) -> PathBuf {
@@ -714,16 +750,8 @@ exit 1"#
     #[test]
     fn switching_requires_the_original_active_tab_and_reuses_an_open_target() {
         tauri::async_runtime::block_on(async {
-            let fx = MultiWorktreeFixture::new().await;
-            let other = fx
-                .tabs
-                .open(
-                    &fx.base_runner,
-                    &fx.repositories,
-                    PathBuf::from(&fx.detached_wt_str),
-                )
-                .await
-                .expect("open detached");
+            let fx = MultiWorktreeFixture::with_detached_tab().await;
+            let other = fx.select_detached_tab().await;
             let stale = fx
                 .tabs
                 .open_worktree(
@@ -760,16 +788,8 @@ exit 1"#
     #[test]
     fn a_running_operation_keeps_its_tab_but_still_allows_focusing_an_open_worktree() {
         tauri::async_runtime::block_on(async {
-            let fx = MultiWorktreeFixture::new().await;
-            let detached = fx
-                .tabs
-                .open(
-                    &fx.base_runner,
-                    &fx.repositories,
-                    PathBuf::from(&fx.detached_wt_str),
-                )
-                .await
-                .expect("open detached");
+            let fx = MultiWorktreeFixture::with_detached_tab().await;
+            let detached = fx.select_detached_tab().await;
             fx.tabs
                 .set_active(&fx.primary_tab_id, None, None)
                 .await
