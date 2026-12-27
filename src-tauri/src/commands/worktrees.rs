@@ -442,16 +442,12 @@ mod tests {
 
     impl MultiWorktreeFixture {
         async fn new() -> Self {
-            Self::restoring(false).await
+            Self::with_tabs(false).await
         }
 
         /// "+" keeps one tab per repository (AC-118): only restored tabs can show
         /// the primary and detached worktrees side by side.
-        async fn with_detached_tab() -> Self {
-            Self::restoring(true).await
-        }
-
-        async fn restoring(detached_tab: bool) -> Self {
+        async fn with_tabs(detached_tab: bool) -> Self {
             let temp = TempDir::new().expect("temp dir");
             let git_path = detect_git_path();
             let base_runner = runner_with(git_path.clone(), None);
@@ -750,7 +746,7 @@ exit 1"#
     #[test]
     fn switching_requires_the_original_active_tab_and_reuses_an_open_target() {
         tauri::async_runtime::block_on(async {
-            let fx = MultiWorktreeFixture::with_detached_tab().await;
+            let fx = MultiWorktreeFixture::with_tabs(true).await;
             let other = fx.select_detached_tab().await;
             let stale = fx
                 .tabs
@@ -788,7 +784,7 @@ exit 1"#
     #[test]
     fn a_running_operation_keeps_its_tab_but_still_allows_focusing_an_open_worktree() {
         tauri::async_runtime::block_on(async {
-            let fx = MultiWorktreeFixture::with_detached_tab().await;
+            let fx = MultiWorktreeFixture::with_tabs(true).await;
             let detached = fx.select_detached_tab().await;
             fx.tabs
                 .set_active(&fx.primary_tab_id, None, None)

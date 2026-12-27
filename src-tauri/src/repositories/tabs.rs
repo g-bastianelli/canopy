@@ -210,29 +210,26 @@ impl TabState {
             return Ok((source_slot, Some(source.clone())));
         }
         // Restored tabs may hold several working copies of one repository: prefer the active one.
-        let same_repository = |tab: &StoredTab| match tab {
-            StoredTab::Open {
-                repository,
-                common_git_dir: dir,
-                ..
-            } if dir == common_git_dir => Some(repository.id.clone()),
-            StoredTab::Open { .. } | StoredTab::NotFound { .. } => None,
+        let siblings = || {
+            self.tabs
+                .iter()
+                .enumerate()
+                .filter_map(|(index, tab)| match tab {
+                    StoredTab::Open {
+                        id,
+                        repository,
+                        common_git_dir: dir,
+                        ..
+                    } if dir == common_git_dir => Some((index, id, &repository.id)),
+                    StoredTab::Open { .. } | StoredTab::NotFound { .. } => None,
+                })
         };
-        let sibling = self
-            .tabs
-            .iter()
-            .position(|tab| {
-                Some(tab.id()) == self.active_tab_id.as_ref() && same_repository(tab).is_some()
-            })
-            .or_else(|| {
-                self.tabs
-                    .iter()
-                    .position(|tab| same_repository(tab).is_some())
-            });
-        Ok((
-            sibling,
-            sibling.and_then(|index| same_repository(&self.tabs[index])),
-        ))
+        let sibling = siblings()
+            .find(|(_, id, _)| Some(*id) == self.active_tab_id.as_ref())
+            .or_else(|| siblings().next());
+        Ok(sibling.map_or((None, None), |(index, _, repository)| {
+            (Some(index), Some(repository.clone()))
+        }))
     }
 
     fn commit_open_tab(
