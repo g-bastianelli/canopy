@@ -59,22 +59,28 @@ function isPullRequestUnavailableReason(
 	);
 }
 
-function isSummaryRecord(
+function isRecordOf<T>(
 	value: unknown,
-): value is Record<string, PullRequestSummary> {
-	if (!isRecord(value) || Array.isArray(value)) {
-		return false;
-	}
-	return Object.values(value).every((entry) => isPullRequestSummary(entry));
+	isEntry: (entry: unknown) => entry is T,
+): value is Record<string, T> {
+	return (
+		isRecord(value) &&
+		!Array.isArray(value) &&
+		Object.values(value).every((entry) => isEntry(entry))
+	);
 }
 
-function isBadgeRecord(
-	value: unknown,
-): value is Record<string, BranchPullRequestBadge> {
-	if (!isRecord(value) || Array.isArray(value)) {
-		return false;
-	}
-	return Object.values(value).every((entry) => isBranchPullRequestBadge(entry));
+// The CSP `img-src` allows exactly these hosts.
+const AVATAR_URL_PREFIXES = [
+	"https://avatars.githubusercontent.com/",
+	"https://gravatar.com/avatar/",
+];
+
+function isAvatarUrl(value: unknown): value is string {
+	return (
+		typeof value === "string" &&
+		AVATAR_URL_PREFIXES.some((prefix) => value.startsWith(prefix))
+	);
 }
 
 function isPullRequestLookupResult(
@@ -100,8 +106,9 @@ function isPullRequestLookupResult(
 				typeof value["remoteName"] === "string" &&
 				typeof value["owner"] === "string" &&
 				typeof value["repo"] === "string" &&
-				isSummaryRecord(value["byBranch"]) &&
-				isBadgeRecord(value["badgesByRef"])
+				isRecordOf(value["byBranch"], isPullRequestSummary) &&
+				isRecordOf(value["badgesByRef"], isBranchPullRequestBadge) &&
+				isRecordOf(value["avatarsByEmail"], isAvatarUrl)
 			);
 		}
 		default: {

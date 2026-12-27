@@ -63,6 +63,20 @@ function renderSvgNode(
 						fill: laneInkVar(node.lane),
 					})
 					.children(node.initials),
+				// Drawn over the initials: a missing image (Gravatar 404) leaves them visible.
+				...(node.avatar === null
+					? []
+					: [
+							h.image.class("graph-node-avatar").attrs({
+								href: node.avatar.href,
+								x: String(node.avatar.x),
+								y: String(node.avatar.y),
+								width: String(node.avatar.size),
+								height: String(node.avatar.size),
+								preserveAspectRatio: "xMidYMid slice",
+								decoding: "async",
+							}),
+						]),
 			);
 		}
 		case "merge": {
@@ -109,8 +123,9 @@ export function renderRowSvg(
 	row: GraphLayoutRow<GraphCommit>,
 	hasRefs: boolean,
 	graphColumnWidth: number,
+	avatarUrl: string | null,
 ): View.Content<GraphViewMessage> {
-	const geom = buildRowSvgGeometry(row, hasRefs);
+	const geom = buildRowSvgGeometry(row, hasRefs, avatarUrl);
 	return h.svg
 		.class("graph-lane-svg")
 		.attrs({

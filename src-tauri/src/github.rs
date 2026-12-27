@@ -14,6 +14,8 @@ use crate::git::refs::{self, RepositoryRefs};
 use crate::git::runner::{GitRunMode, ProcessRunner};
 use crate::shell_env::ExecutableKind;
 
+mod avatars;
+
 pub(crate) const MAX_BRANCHES_PER_GRAPHQL_BATCH: usize = 100;
 const GITHUB_HOST: &str = "github.com";
 const GITHUB_URL_PREFIX: &str = "https://github.com/";
@@ -94,6 +96,8 @@ pub enum PullRequestLookupResult {
         repo: String,
         by_branch: BTreeMap<String, PullRequestSummary>,
         badges_by_ref: BTreeMap<String, BranchPullRequestBadge>,
+        /// Avatar image URL by commit author email (`%ae`), from GitHub or Gravatar.
+        avatars_by_email: BTreeMap<String, String>,
     },
 }
 
@@ -106,17 +110,17 @@ pub(crate) struct GitHubRemote {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RawGraphQlResponse {
-    #[serde(default)]
-    data: Option<RawGraphQlData>,
+struct RawGraphQlResponse<T> {
+    #[serde(default = "Option::default")]
+    data: Option<RawGraphQlData<T>>,
     #[serde(default)]
     errors: Vec<RawGraphQlError>,
 }
 
 #[derive(Debug, Deserialize)]
-struct RawGraphQlData {
-    #[serde(default)]
-    repository: Option<BTreeMap<String, Option<RawPullRequestConnection>>>,
+struct RawGraphQlData<T> {
+    #[serde(default = "Option::default")]
+    repository: Option<BTreeMap<String, Option<T>>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -564,7 +568,7 @@ fn next_cursor_if_paginating(connection: &RawPullRequestConnection) -> Option<St
 fn extract_repository_map(
     bytes: &[u8],
 ) -> Result<BTreeMap<String, Option<RawPullRequestConnection>>, String> {
-    let parsed: RawGraphQlResponse = serde_json::from_slice(bytes)
+    let parsed: RawGraphQlResponse<RawPullRequestConnection> = serde_json::from_slice(bytes)
         .map_err(|error| format!("Failed to parse `gh api graphql` response: {error}"))?;
 
     if !parsed.errors.is_empty() {
@@ -983,7 +987,7 @@ fn run_graphql_request(
     remote: &GitHubRemote,
     query: &str,
     extra_vars: impl Iterator<Item = (String, String)>,
-) -> Result<Vec<u8>, PullRequestLookupResult> {
+) -> Result<Vec<u8>, Box<PullRequestLookupResult>> {
     let mut args = vec![
         "api".to_owned(),
         "graphql".to_owned(),
@@ -1002,7 +1006,7 @@ fn run_graphql_request(
     }
     match runner.run_gh(repo_path, &args) {
         Ok(out) => Ok(out.stdout),
-        Err(error) => Err(classify_gh_failure(runner, repo_path, &error)),
+        Err(error) => Err(Box::new(classify_gh_failure(runner, repo_path, &error))),
     }
 }
 
@@ -1013,7 +1017,7 @@ fn paginate_cursors(
     states: &str,
     mut cursors: Vec<(String, String)>,
     found: &mut BTreeMap<String, PullRequestSummary>,
-) -> Result<Vec<String>, PullRequestLookupResult> {
+) -> Result<Vec<String>, Box<PullRequestLookupResult>> {
     const MAX_PAGINATION_ROUNDS: usize = 50;
     let mut rounds = 0;
     while !cursors.is_empty() && rounds < MAX_PAGINATION_ROUNDS {
@@ -1031,7 +1035,8 @@ fn paginate_cursors(
                     ]
                 });
             let stdout = run_graphql_request(runner, repo_path, remote, &query, vars)?;
-            let repository = extract_repository_map(&stdout).map_err(gh_failed_result)?;
+            let repository = extract_repository_map(&stdout)
+                .map_err(|details| Box::new(gh_failed_result(details)))?;
             for (index, (branch, prev_cursor)) in chunk.iter().enumerate() {
                 if found.contains_key(branch) {
                     continue;
@@ -1077,7 +1082,9 @@ pub(crate) fn lookup_pull_requests(
     let (refs, _) = refs::read_refs(runner, repo_path)?;
     let branch_names = collect_branch_names_for_lookup(&refs, &remote.name);
     if branch_names.is_empty() {
+        // No remote-tracking branch: no pushed commit to resolve an author from.
         return Ok(PullRequestLookupResult::Ready {
+            avatars_by_email: BTreeMap::new(),
             remote_name: remote.name,
             owner: remote.owner,
             repo: remote.repo,
@@ -1099,7 +1106,7 @@ pub(crate) fn lookup_pull_requests(
             .map(|(index, branch)| (format!("b{index}"), branch.clone()));
         let stdout = match run_graphql_request(runner, repo_path, &remote, &query, vars) {
             Ok(out) => out,
-            Err(unavailable) => return Ok(unavailable),
+            Err(unavailable) => return Ok(*unavailable),
         };
         let page = match parse_graphql_batch_page(&stdout, batch) {
             Ok(page) => page,
@@ -1120,7 +1127,7 @@ pub(crate) fn lookup_pull_requests(
         &mut active,
     ) {
         Ok(truncated) => truncated.into_iter().collect(),
-        Err(unavailable) => return Ok(unavailable),
+        Err(unavailable) => return Ok(*unavailable),
     };
     for branch in &incomplete_open {
         history.remove(branch);
@@ -1142,7 +1149,7 @@ pub(crate) fn lookup_pull_requests(
         remaining_closed,
         &mut history,
     ) {
-        return Ok(unavailable);
+        return Ok(*unavailable);
     }
 
     let mut by_branch = history;
@@ -1151,7 +1158,9 @@ pub(crate) fn lookup_pull_requests(
     let badges_by_ref =
         evaluate_badges_for_refs(runner, repo_path, &refs, &remote.name, &by_branch);
 
+    // Only once `gh` has answered: a failing `gh` would otherwise be called twice.
     Ok(PullRequestLookupResult::Ready {
+        avatars_by_email: avatars::lookup_author_avatars(runner, repo_path, &remote),
         remote_name: remote.name,
         owner: remote.owner,
         repo: remote.repo,
@@ -1788,6 +1797,7 @@ printf '{{"data":{{"repository":{{}}}}}}\n'"#,
             repo,
             by_branch,
             badges_by_ref,
+            ..
         } = result
         {
             assert_eq!(remote_name, "origin");

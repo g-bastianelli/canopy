@@ -36,6 +36,11 @@ describe("PullRequestsIpc", () => {
 							canOfferCleanup: false,
 						},
 					},
+					avatarsByEmail: {
+						"ada@example.com":
+							"https://avatars.githubusercontent.com/u/1?s=64&v=4",
+						"grace@example.com": "https://gravatar.com/avatar/ab12?s=64&d=404",
+					},
 				};
 
 				const service = makePullRequestsService({
@@ -51,6 +56,17 @@ describe("PullRequestsIpc", () => {
 							args?.["repositoryId"] === "repo-bad"
 						) {
 							return Promise.resolve({ status: "ready", unexpected: true });
+						}
+						if (
+							command === "get_pull_requests" &&
+							args?.["repositoryId"] === "repo-foreign-avatar"
+						) {
+							return Promise.resolve({
+								...readyPayload,
+								avatarsByEmail: {
+									"eve@example.com": "https://evil.example/a.png",
+								},
+							});
 						}
 						const failure: CommandError = {
 							message: "Repository session `repo-closed` is not open.",
@@ -71,6 +87,11 @@ describe("PullRequestsIpc", () => {
 					.getPullRequests("repo-bad")
 					.pipe(Effect.flip);
 				expect(badDecode.message).toContain("Unexpected IPC response");
+
+				const foreignAvatar = yield* service
+					.getPullRequests("repo-foreign-avatar")
+					.pipe(Effect.flip);
+				expect(foreignAvatar.message).toContain("Unexpected IPC response");
 
 				const closedErr = yield* service
 					.getPullRequests("repo-closed")

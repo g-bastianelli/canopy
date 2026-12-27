@@ -6,6 +6,7 @@ const GRAPH_LANE_WIDTH = 22;
 const GRAPH_LANE_PAD = 14;
 const GRAPH_CURVE_RADIUS = 15;
 export const GRAPH_NODE_RADIUS = 9;
+const GRAPH_AVATAR_RING = 1.5;
 export const GRAPH_MERGE_RADIUS = 5.5;
 export const GRAPH_WORKING_COPY_RADIUS = 7.5;
 export const GRAPH_STASH_SIZE = 15;
@@ -27,6 +28,7 @@ export type GraphSvgNode =
 			readonly r: number;
 			readonly lane: number;
 			readonly initials: string;
+			readonly avatar: GraphSvgAvatar | null;
 	  }
 	| {
 			readonly kind: "merge";
@@ -49,6 +51,14 @@ export type GraphSvgNode =
 			readonly rx: number;
 			readonly lane: number;
 	  };
+
+/** Square image box inset in the commit circle, leaving a lane-colored ring. */
+interface GraphSvgAvatar {
+	readonly href: string;
+	readonly x: number;
+	readonly y: number;
+	readonly size: number;
+}
 
 export interface RowSvgGeometry {
 	readonly paths: ReadonlyArray<GraphSvgPath>;
@@ -112,6 +122,7 @@ function nodeLeftEdge(
 export function buildRowSvgGeometry(
 	row: GraphLayoutRow<GraphCommitVisualInput>,
 	hasRefs: boolean,
+	avatarUrl: string | null,
 ): RowSvgGeometry {
 	const top = 0;
 	const mid = GRAPH_CURVE_RADIUS;
@@ -185,14 +196,20 @@ export function buildRowSvgGeometry(
 
 	return {
 		paths,
-		node: buildRowNodeGeometry(row, cx, mid),
+		node: buildRowNodeGeometry(row, cx, mid, avatarUrl),
 	};
+}
+
+function buildAvatarBox(href: string, cx: number, cy: number): GraphSvgAvatar {
+	const radius = GRAPH_NODE_RADIUS - GRAPH_AVATAR_RING;
+	return { href, x: cx - radius, y: cy - radius, size: radius * 2 };
 }
 
 function buildRowNodeGeometry(
 	row: GraphLayoutRow<GraphCommitVisualInput>,
 	cx: number,
 	cy: number,
+	avatarUrl: string | null,
 ): GraphSvgNode {
 	switch (row.node.kind) {
 		case "commit": {
@@ -212,6 +229,7 @@ function buildRowNodeGeometry(
 				r: GRAPH_NODE_RADIUS,
 				lane: row.col,
 				initials: formatAuthorInitials(row.node.commit.authorName),
+				avatar: avatarUrl === null ? null : buildAvatarBox(avatarUrl, cx, cy),
 			};
 		}
 		case "workingCopy": {

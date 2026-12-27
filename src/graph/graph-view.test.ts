@@ -5448,6 +5448,7 @@ describe("GraphView HtmlScene", () => {
 							"repo-pr": {
 								result: {
 									status: "ready",
+									avatarsByEmail: {},
 									remoteName: "origin",
 									owner: "g-bastianelli",
 									repo: "canopy",
@@ -5682,6 +5683,7 @@ describe("GraphView HtmlScene", () => {
 						"repo-cleanup": {
 							result: {
 								status: "ready" as const,
+								avatarsByEmail: {},
 								remoteName: "origin",
 								owner: "g-bastianelli",
 								repo: "canopy",
