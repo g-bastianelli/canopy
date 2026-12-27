@@ -82,7 +82,8 @@ pub(crate) async fn restore_tabs(
     Ok(snapshot)
 }
 
-/// Opens a git working copy by filesystem path (or focuses it if already open).
+/// Opens a git working copy by filesystem path, focusing its tab or switching its
+/// repository's tab when already open.
 #[tauri::command]
 pub(crate) async fn open_tab(
     path: String,
@@ -90,10 +91,13 @@ pub(crate) async fn open_tab(
     state: State<'_, BackendState>,
 ) -> Result<TabsSnapshot, CommandError> {
     let runner = state.runner().await?;
+    let before_ids = open_repository_ids(&state);
     let snapshot = state
         .tabs()
         .open(&runner, state.repositories(), PathBuf::from(path))
         .await?;
+    // Opening a working copy of an open repository replaces that tab's session (AC-118).
+    emit_closed_repositories(&app_handle, &state, &before_ids);
     emit_active_operations_for_snapshot(&app_handle, &state, &snapshot);
     Ok(snapshot)
 }
