@@ -6,9 +6,11 @@ import type {
 	CreateBranchResult,
 	DeleteLocalBranchResult,
 	DeleteRemoteBranchResult,
+	DeleteWorktreeAndBranchResult,
 	LocalBranchDeletePlan,
 	RemoteBranchDeletePlan,
 	StashAndSwitchResult,
+	WorktreeDeleteOffer,
 } from "../ipc/bindings";
 import { isCommandError, isRecord } from "../ipc/command-error";
 import { isStashEntry } from "../working-copy";
@@ -44,6 +46,16 @@ function isCreateBranchResult(value: unknown): value is CreateBranchResult {
 	);
 }
 
+function isWorktreeDeleteOffer(value: unknown): value is WorktreeDeleteOffer {
+	return (
+		isRecord(value) &&
+		typeof value["worktreePath"] === "string" &&
+		isStringOrNull(value["paradevWorkspaceId"]) &&
+		typeof value["tipHash"] === "string" &&
+		typeof value["unreachableCommitCount"] === "number"
+	);
+}
+
 function isRefusedWorktreeFields(value: Record<string, unknown>): boolean {
 	return (
 		typeof value["branch"] === "string" &&
@@ -51,7 +63,16 @@ function isRefusedWorktreeFields(value: Record<string, unknown>): boolean {
 		isStringOrNull(value["worktreePath"]) &&
 		typeof value["worktreeIsMissing"] === "boolean" &&
 		(value["paradevWorkspace"] === null ||
-			isParadevWorkspace(value["paradevWorkspace"]))
+			isParadevWorkspace(value["paradevWorkspace"])) &&
+		(value["worktreeDelete"] === null ||
+			isWorktreeDeleteOffer(value["worktreeDelete"]))
+	);
+}
+
+function isDeletedBranchFields(value: Record<string, unknown>): boolean {
+	return (
+		value["configCleanupError"] === null ||
+		isCommandError(value["configCleanupError"])
 	);
 }
 
@@ -83,10 +104,7 @@ function isDeleteLocalBranchResult(
 		return false;
 	}
 	if (value["kind"] === "deleted") {
-		return (
-			value["configCleanupError"] === null ||
-			isCommandError(value["configCleanupError"])
-		);
+		return isDeletedBranchFields(value);
 	}
 	if (value["kind"] === "refusedCurrentBranch") {
 		return true;
@@ -101,6 +119,18 @@ function isDeleteLocalBranchResult(
 		value["kind"] === "refusedCheckedOutInWorktree" &&
 		isRefusedWorktreeFields(value)
 	);
+}
+
+function isDeleteWorktreeAndBranchResult(
+	value: unknown,
+): value is DeleteWorktreeAndBranchResult {
+	if (!isRecord(value) || typeof value["branch"] !== "string") {
+		return false;
+	}
+	if (value["kind"] === "deleted") {
+		return isDeletedBranchFields(value);
+	}
+	return value["kind"] === "branchKept" && isCommandError(value["error"]);
 }
 
 function isRemoteBranchDeletePlan(
@@ -196,6 +226,13 @@ export const LocalBranchDeletePlanSchema =
 	Schema.declare<LocalBranchDeletePlan>(isLocalBranchDeletePlan);
 export const DeleteLocalBranchResultSchema =
 	Schema.declare<DeleteLocalBranchResult>(isDeleteLocalBranchResult);
+export const WorktreeDeleteOfferSchema = Schema.declare<WorktreeDeleteOffer>(
+	isWorktreeDeleteOffer,
+);
+export const DeleteWorktreeAndBranchResultSchema =
+	Schema.declare<DeleteWorktreeAndBranchResult>(
+		isDeleteWorktreeAndBranchResult,
+	);
 export const RemoteBranchDeletePlanSchema =
 	Schema.declare<RemoteBranchDeletePlan>(isRemoteBranchDeletePlan);
 export const DeleteRemoteBranchResultSchema =

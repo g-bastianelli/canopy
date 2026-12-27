@@ -145,6 +145,7 @@ describe("DeleteBranchDialog", () => {
 							branch: "feat/wt",
 							url: "paradev://v2-workspace/ws-1",
 						},
+						worktreeDelete: null,
 					},
 					confirmationChanged: false,
 				});
@@ -176,6 +177,7 @@ describe("DeleteBranchDialog", () => {
 						worktreePath: "/repos/wt-feature",
 						worktreeIsMissing: false,
 						paradevWorkspace: null,
+						worktreeDelete: null,
 					},
 					confirmationChanged: false,
 				});
@@ -184,6 +186,109 @@ describe("DeleteBranchDialog", () => {
 					.shared(OperationStateKey, { runningByRepository: {} })
 					.expect(HtmlLocator.role("button", { name: "Open in Paradev" }))
 					.toHaveCount(0);
+			}),
+	);
+
+	it.effect(
+		"offers the backend's worktree deletion, warning about both losses, and sends it back unchanged",
+		() =>
+			Effect.gen(function* () {
+				const paradevOffer = {
+					worktreePath: "/repos/wt-feature",
+					paradevWorkspaceId: "ws-1",
+					tipHash: "5555555555555555555555555555555555555555",
+					unreachableCommitCount: 2,
+				};
+				const worktreePlan = {
+					kind: "refusedCheckedOutInWorktree",
+					branch: "feat/wt",
+					worktreeName: "wt-feature",
+					worktreePath: "/repos/wt-feature",
+					worktreeIsMissing: false,
+					paradevWorkspace: {
+						id: "ws-1",
+						worktreePath: "/repos/wt-feature",
+						branch: "feat/wt",
+						url: null,
+					},
+					worktreeDelete: paradevOffer,
+				} as const;
+
+				const paradevScene = yield* HtmlScene.make(DeleteBranchDialogNoDeps, {
+					repositoryId: "repo-1",
+					branchName: "feat/wt",
+					initialPlan: worktreePlan,
+					confirmationChanged: false,
+				});
+				paradevScene
+					.shared(OperationStateKey, {
+						runningByRepository: { "repo-1": "fetch" },
+					})
+					.expect(
+						HtmlLocator.role("dialog", {
+							name: "Delete feat/wt and its Paradev workspace?",
+						}),
+					)
+					.toExist()
+					.expect(Locator.className("branch-dialog-warning"))
+					.toHaveText(
+						/Uncommitted changes in the Paradev workspace folder are lost\..*2 commits will no longer be reachable from any branch, tag, or remote-tracking ref\./u,
+					)
+					.expect(
+						HtmlLocator.role("button", {
+							name: "Delete Paradev workspace and branch",
+						}),
+					)
+					.toBeDisabled()
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.click(
+						HtmlLocator.role("button", {
+							name: "Delete Paradev workspace and branch",
+						}),
+					)
+					.emitted(
+						DeleteBranchDialogEvents.ConfirmedDeleteWorktree({
+							branchName: "feat/wt",
+							offer: paradevOffer,
+						}),
+					);
+
+				const plainOffer = {
+					...paradevOffer,
+					paradevWorkspaceId: null,
+					unreachableCommitCount: 0,
+				};
+				const plainScene = yield* HtmlScene.make(DeleteBranchDialogNoDeps, {
+					repositoryId: "repo-1",
+					branchName: "feat/wt",
+					initialPlan: {
+						...worktreePlan,
+						paradevWorkspace: null,
+						worktreeDelete: plainOffer,
+					},
+					confirmationChanged: false,
+				});
+				plainScene
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.expect(
+						HtmlLocator.role("dialog", {
+							name: "Delete feat/wt and its worktree?",
+						}),
+					)
+					.toExist()
+					.expect(Locator.className("branch-dialog-warning"))
+					.toHaveText(
+						/All commits on feat\/wt are reachable from another branch, tag, or remote-tracking ref\./u,
+					)
+					.click(
+						HtmlLocator.role("button", { name: "Delete worktree and branch" }),
+					)
+					.emitted(
+						DeleteBranchDialogEvents.ConfirmedDeleteWorktree({
+							branchName: "feat/wt",
+							offer: plainOffer,
+						}),
+					);
 			}),
 	);
 

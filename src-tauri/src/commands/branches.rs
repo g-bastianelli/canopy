@@ -4,7 +4,8 @@ use tauri::{AppHandle, State};
 
 use crate::commands::BackendState;
 use crate::git::branches::{
-    self, BranchNameValidation, CreateBranchResult, DeleteLocalBranchResult, LocalBranchDeletePlan,
+    self, BranchNameValidation, CreateBranchResult, DeleteLocalBranchResult,
+    DeleteWorktreeAndBranchResult, LocalBranchDeletePlan, WorktreeDeleteOffer,
 };
 use crate::git::checkout::{self, CheckoutBranchResult, CheckoutTarget, StashAndSwitchResult};
 use crate::git::error::CommandError;
@@ -79,6 +80,30 @@ pub(crate) async fn delete_local_branch_inner(
                 &branch_name,
                 &expected_tip_hash,
                 expected_unreachable_commit_count,
+            )
+        })
+        .await
+}
+
+pub(crate) async fn delete_worktree_and_branch_inner(
+    runner: &Arc<ProcessRunner>,
+    repositories: &Arc<RepositoryRegistry>,
+    repository_id: &RepositoryId,
+    branch_name: String,
+    expected: WorktreeDeleteOffer,
+    events: &Arc<dyn RepositoryEventSink>,
+) -> Result<DeleteWorktreeAndBranchResult, CommandError> {
+    let runner = Arc::clone(runner);
+    let registry = Arc::clone(repositories);
+    let operation = format!("delete worktree and branch {branch_name}");
+    repositories
+        .run_mutating_operation(repository_id, operation, events, move |repo_path| {
+            branches::delete_worktree_and_branch(
+                &runner,
+                &repo_path,
+                &branch_name,
+                &expected,
+                |path| registry.is_open_within(path),
             )
         })
         .await
@@ -234,6 +259,30 @@ pub(crate) async fn delete_local_branch(
         branch_name,
         expected_tip_hash,
         expected_unreachable_commit_count,
+        &events,
+    )
+    .await
+}
+
+/// Deletes the worktree (through Paradev when it is a Paradev workspace) that
+/// has a branch checked out, then the branch, while the inspection still offers
+/// the `expected` deletion the user confirmed.
+#[tauri::command]
+pub(crate) async fn delete_worktree_and_branch(
+    repository_id: RepositoryId,
+    branch_name: String,
+    expected: WorktreeDeleteOffer,
+    app_handle: AppHandle,
+    state: State<'_, BackendState>,
+) -> Result<DeleteWorktreeAndBranchResult, CommandError> {
+    let runner = state.runner().await?;
+    let events: Arc<dyn RepositoryEventSink> = Arc::new(TauriEventSink::new(app_handle));
+    delete_worktree_and_branch_inner(
+        &runner,
+        state.repositories(),
+        &repository_id,
+        branch_name,
+        expected,
         &events,
     )
     .await

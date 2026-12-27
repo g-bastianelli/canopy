@@ -8,10 +8,12 @@ import type {
 	CreateBranchResult,
 	DeleteLocalBranchResult,
 	DeleteRemoteBranchResult,
+	DeleteWorktreeAndBranchResult,
 	LocalBranchDeletePlan,
 	RemoteBranchDeletePlan,
 	RepositoryId,
 	StashAndSwitchResult,
+	WorktreeDeleteOffer,
 } from "../ipc/bindings";
 import { toCommandError } from "../ipc/command-error";
 import {
@@ -20,6 +22,7 @@ import {
 	CreateBranchResultSchema,
 	DeleteLocalBranchResultSchema,
 	DeleteRemoteBranchResultSchema,
+	DeleteWorktreeAndBranchResultSchema,
 	LocalBranchDeletePlanSchema,
 	RemoteBranchDeletePlanSchema,
 	StashAndSwitchResultSchema,
@@ -52,6 +55,11 @@ export interface BranchesService {
 		expectedTipHash: string,
 		expectedUnreachableCommitCount: number,
 	) => Effect.Effect<DeleteLocalBranchResult, CommandError>;
+	readonly deleteWorktreeAndBranch: (
+		repositoryId: RepositoryId,
+		branchName: string,
+		expected: WorktreeDeleteOffer,
+	) => Effect.Effect<DeleteWorktreeAndBranchResult, CommandError>;
 	readonly inspectRemoteBranchDelete: (
 		repositoryId: RepositoryId,
 		remote: string,
@@ -159,6 +167,13 @@ export function makeBranchesService(
 					expectedTipHash,
 					expectedUnreachableCommitCount,
 				},
+			),
+		deleteWorktreeAndBranch: (repositoryId, branchName, expected) =>
+			invokeAndDecode(
+				"delete_worktree_and_branch",
+				DeleteWorktreeAndBranchResultSchema,
+				`Could not delete the worktree and branch \`${branchName}\`.`,
+				{ repositoryId, branchName, expected },
 			),
 		inspectRemoteBranchDelete: (repositoryId, remote, branch) =>
 			invokeAndDecode(

@@ -139,9 +139,13 @@ export type BranchNameValidation = { "kind": "valid", branch: string, } | { "kin
 
 export type CreateBranchResult = { "kind": "created", branch: string, commit: string, } | { "kind": "invalidName", branch: string, reason: string, } | { "kind": "alreadyExists", branch: string, reason: string, };
 
-export type LocalBranchDeletePlan = { "kind": "confirm", branch: string, tipHash: string, unreachableCommitCount: number, } | { "kind": "refusedCurrentBranch", branch: string, } | { "kind": "refusedCheckedOutInWorktree", branch: string, worktreeName: string, worktreePath: string | null, worktreeIsMissing: boolean, paradevWorkspace: ParadevWorkspace | null, };
+export type WorktreeDeleteOffer = { worktreePath: string, paradevWorkspaceId: string | null, tipHash: string, unreachableCommitCount: number, };
 
-export type DeleteLocalBranchResult = { "kind": "deleted", branch: string, configCleanupError: CommandError | null, } | { "kind": "confirmationChanged", branch: string, tipHash: string, unreachableCommitCount: number, } | { "kind": "refusedCurrentBranch", branch: string, } | { "kind": "refusedCheckedOutInWorktree", branch: string, worktreeName: string, worktreePath: string | null, worktreeIsMissing: boolean, paradevWorkspace: ParadevWorkspace | null, };
+export type LocalBranchDeletePlan = { "kind": "confirm", branch: string, tipHash: string, unreachableCommitCount: number, } | { "kind": "refusedCurrentBranch", branch: string, } | { "kind": "refusedCheckedOutInWorktree", branch: string, worktreeName: string, worktreePath: string | null, worktreeIsMissing: boolean, paradevWorkspace: ParadevWorkspace | null, worktreeDelete: WorktreeDeleteOffer | null, };
+
+export type DeleteLocalBranchResult = { "kind": "deleted", branch: string, configCleanupError: CommandError | null, } | { "kind": "confirmationChanged", branch: string, tipHash: string, unreachableCommitCount: number, } | { "kind": "refusedCurrentBranch", branch: string, } | { "kind": "refusedCheckedOutInWorktree", branch: string, worktreeName: string, worktreePath: string | null, worktreeIsMissing: boolean, paradevWorkspace: ParadevWorkspace | null, worktreeDelete: WorktreeDeleteOffer | null, };
+
+export type DeleteWorktreeAndBranchResult = { "kind": "deleted", branch: string, configCleanupError: CommandError | null, } | { "kind": "branchKept", branch: string, error: CommandError, };
 
 export type RemoteBranchDeletePlan = { "kind": "confirm", remote: string, branch: string, remoteBranch: string, tipHash: string, unreachableCommitCount: number, } | { "kind": "refusedDefaultBranch", remote: string, branch: string, };
 

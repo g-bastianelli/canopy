@@ -8,6 +8,7 @@ import type {
 	CreateBranchResult,
 	DeleteLocalBranchResult,
 	DeleteRemoteBranchResult,
+	DeleteWorktreeAndBranchResult,
 	LocalBranchDeletePlan,
 	RemoteBranchDeletePlan,
 	StashAndSwitchResult,
@@ -50,6 +51,7 @@ describe("BranchesIpc", () => {
 										branch: "feat/wt",
 										url: "paradev://v2-workspace/ws-1",
 									},
+									worktreeDelete: null,
 								} satisfies LocalBranchDeletePlan;
 							}
 							case "delete_local_branch": {
@@ -121,6 +123,63 @@ describe("BranchesIpc", () => {
 						},
 					},
 				]);
+			}),
+	);
+
+	it.effect(
+		"invokes delete_worktree_and_branch with the workspace id and decodes a kept branch",
+		() =>
+			Effect.gen(function* () {
+				const calls: Array<{ command: string; args: unknown }> = [];
+				const kept: DeleteWorktreeAndBranchResult = {
+					kind: "branchKept",
+					branch: "feat/wt",
+					error: {
+						message: "Branch 'feat/wt' is still checked out in a worktree.",
+						output: "",
+						command: null,
+						exitCode: null,
+						failureClass: { kind: "Other" },
+					},
+				};
+				const service = makeBranchesService({
+					invoke: async (command, args) => {
+						calls.push({ command, args });
+						return kept;
+					},
+				});
+
+				const offer = {
+					worktreePath: "/repos/wt-1",
+					paradevWorkspaceId: "ws-1",
+					tipHash: "1111111111111111111111111111111111111111",
+					unreachableCommitCount: 2,
+				};
+				const result = yield* service.deleteWorktreeAndBranch(
+					"repo-1",
+					"feat/wt",
+					offer,
+				);
+
+				expect(result).toEqual(kept);
+				expect(calls).toEqual([
+					{
+						command: "delete_worktree_and_branch",
+						args: {
+							repositoryId: "repo-1",
+							branchName: "feat/wt",
+							expected: offer,
+						},
+					},
+				]);
+
+				const malformed = makeBranchesService({
+					invoke: async () => ({ kind: "branchKept", branch: "feat/wt" }),
+				});
+				const error = yield* Effect.flip(
+					malformed.deleteWorktreeAndBranch("repo-1", "feat/wt", offer),
+				);
+				expect(error.message).toContain("Unexpected IPC response");
 			}),
 	);
 

@@ -17,6 +17,7 @@ export const DeleteBranchDialogMessage = UiSchema.TaggedEnum({
 	FailedInspect: { error: CommandErrorSchema },
 	ClickedConfirmDelete: {},
 	ClickedOpenInParadev: {},
+	ClickedDeleteWorktree: {},
 	ClickedCancel: {},
 });
 export type DeleteBranchDialogMessage = typeof DeleteBranchDialogMessage.Type;

@@ -4,7 +4,10 @@ import { Html } from "effect/ui/html";
 import { OperationStateKey, readOperationGate } from "../components";
 import { WorktreeActivation } from "../worktrees";
 import { BranchesIpc } from "./branches-ipc";
-import { LocalBranchDeletePlanSchema } from "./branches-ipc-schemas";
+import {
+	LocalBranchDeletePlanSchema,
+	WorktreeDeleteOfferSchema,
+} from "./branches-ipc-schemas";
 import {
 	DeleteBranchDialogMessage,
 	DeleteBranchDialogModel,
@@ -47,6 +50,10 @@ export const DeleteBranchDialogEvents = UiSchema.TaggedEnum({
 		branchName: Schema.String,
 		expectedTipHash: Schema.String,
 		expectedUnreachableCommitCount: Schema.Finite,
+	},
+	ConfirmedDeleteWorktree: {
+		branchName: Schema.String,
+		offer: WorktreeDeleteOfferSchema,
 	},
 	RequestedOpenWorktree: { worktree: WorktreeActivation },
 	Closed: {},
@@ -132,6 +139,25 @@ export const DeleteBranchDialogNoDeps = Html.component({
 				}),
 			);
 		},
+		ClickedDeleteWorktree: ($) => {
+			if (readOperationGate($.reads.operations, $.props.repositoryId).busy) {
+				return $.model;
+			}
+			const plan = $.model.plan;
+			if (
+				$.model.phase !== "ready" ||
+				plan?.kind !== "refusedCheckedOutInWorktree" ||
+				plan.worktreeDelete === null
+			) {
+				return $.model;
+			}
+			return $.emit(
+				DeleteBranchDialogEvents.ConfirmedDeleteWorktree({
+					branchName: plan.branch,
+					offer: plan.worktreeDelete,
+				}),
+			);
+		},
 		ClickedCancel: ($) => $.emit(DeleteBranchDialogEvents.Closed()),
 	},
 	view: (h, model) =>
@@ -148,6 +174,7 @@ export const DeleteBranchDialogNoDeps = Html.component({
 			{
 				onConfirm: DeleteBranchDialogMessage.ClickedConfirmDelete(),
 				onOpenInParadev: DeleteBranchDialogMessage.ClickedOpenInParadev(),
+				onDeleteWorktree: DeleteBranchDialogMessage.ClickedDeleteWorktree(),
 				onCancel: DeleteBranchDialogMessage.ClickedCancel(),
 			},
 		),

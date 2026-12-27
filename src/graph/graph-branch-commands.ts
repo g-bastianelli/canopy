@@ -1,6 +1,7 @@
 import { Effect, Layer, Schema } from "effect";
 import { Command } from "effect/ui";
-import { BranchesIpc } from "../branches";
+import { BranchesIpc, WorktreeDeleteOfferSchema } from "../branches";
+import type { WorktreeDeleteOffer } from "../ipc/bindings";
 import { GraphViewMessage } from "./graph-view-model";
 
 export class CreateBranch extends Command.Service<CreateBranch>()(
@@ -82,6 +83,43 @@ export class DeleteLocalBranch extends Command.Service<DeleteLocalBranch>()(
 	);
 }
 
+export class DeleteWorktreeAndBranch extends Command.Service<DeleteWorktreeAndBranch>()(
+	"graph/DeleteWorktreeAndBranch",
+	{
+		args: {
+			repositoryId: Schema.String,
+			branchName: Schema.String,
+			offer: WorktreeDeleteOfferSchema,
+		},
+		success: GraphViewMessage,
+	},
+) {
+	static readonly layer = this.toLayer(
+		Effect.gen(function* () {
+			const ipc = yield* BranchesIpc;
+			return (args: {
+				readonly repositoryId: string;
+				readonly branchName: string;
+				readonly offer: WorktreeDeleteOffer;
+			}) =>
+				ipc
+					.deleteWorktreeAndBranch(
+						args.repositoryId,
+						args.branchName,
+						args.offer,
+					)
+					.pipe(
+						Effect.match({
+							onSuccess: (result) =>
+								GraphViewMessage.SucceededDeleteWorktree({ result }),
+							onFailure: (error) =>
+								GraphViewMessage.FailedDeleteWorktree({ error }),
+						}),
+					);
+		}),
+	);
+}
+
 export class DeleteRemoteBranch extends Command.Service<DeleteRemoteBranch>()(
 	"graph/DeleteRemoteBranch",
 	{
@@ -131,5 +169,6 @@ export class DeleteRemoteBranch extends Command.Service<DeleteRemoteBranch>()(
 export const graphBranchCommandLayers = Layer.mergeAll(
 	CreateBranch.layer,
 	DeleteLocalBranch.layer,
+	DeleteWorktreeAndBranch.layer,
 	DeleteRemoteBranch.layer,
 ).pipe(Layer.provideMerge(BranchesIpc.layerTauri));

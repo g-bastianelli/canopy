@@ -152,6 +152,7 @@ pub fn run() {
             commands::branches::create_branch,
             commands::branches::inspect_local_branch_delete,
             commands::branches::delete_local_branch,
+            commands::branches::delete_worktree_and_branch,
             commands::branches::inspect_remote_branch_delete,
             commands::branches::delete_remote_branch,
             commands::branches::checkout_branch,

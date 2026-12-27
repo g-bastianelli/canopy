@@ -493,6 +493,16 @@ impl RepositoryRegistry {
             .collect()
     }
 
+    /// Whether a Canopy tab has the working copy at `path` open.
+    /// Whether a tab is open on `path` or on a folder inside it.
+    pub(crate) fn is_open_within(&self, path: &Path) -> bool {
+        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        lock_state(&self.state)
+            .by_path
+            .keys()
+            .any(|open| open.starts_with(&canonical))
+    }
+
     #[cfg(test)]
     pub(crate) fn path_for(&self, repository_id: &RepositoryId) -> Result<PathBuf, CommandError> {
         let handle = self.handle_for(repository_id)?;

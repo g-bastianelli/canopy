@@ -15,9 +15,11 @@ export {
 	CreateBranchResultSchema,
 	DeleteLocalBranchResultSchema,
 	DeleteRemoteBranchResultSchema,
+	DeleteWorktreeAndBranchResultSchema,
 	LocalBranchDeletePlanSchema,
 	RemoteBranchDeletePlanSchema,
 	StashAndSwitchResultSchema,
+	WorktreeDeleteOfferSchema,
 } from "./branches-ipc-schemas";
 export {
 	CheckoutBlockedDialog,

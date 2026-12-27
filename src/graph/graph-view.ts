@@ -17,6 +17,7 @@ import {
 	CreateBranch,
 	DeleteLocalBranch,
 	DeleteRemoteBranch,
+	DeleteWorktreeAndBranch,
 	graphBranchCommandLayers,
 } from "./graph-branch-commands";
 import { branchUpdateHandlers } from "./graph-branch-update";
@@ -74,6 +75,7 @@ export {
 	CreateBranch,
 	DeleteLocalBranch,
 	DeleteRemoteBranch,
+	DeleteWorktreeAndBranch,
 	GraphViewEvents,
 	LoadGraphSnapshot,
 	LoadNextHistoryPage,
