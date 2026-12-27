@@ -894,6 +894,7 @@ describe("generated IPC bindings", () => {
 			worktreePath: "/repos/wt-1",
 			worktreeIsMissing: false,
 			paradevWorkspace: null,
+			worktreeDelete: null,
 		};
 
 		expect(formatBranchNameValidation(valid)).toBe("valid:feat/a");

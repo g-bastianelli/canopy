@@ -3,6 +3,8 @@ import type {
 	CreateBranchResult,
 	DeleteLocalBranchResult,
 	DeleteRemoteBranchResult,
+	DeleteWorktreeAndBranchResult,
+	WorktreeDeleteOffer,
 } from "../ipc/bindings";
 import type { WorktreeActivation } from "../worktrees";
 import * as branchActions from "./graph-branch-actions";
@@ -110,6 +112,38 @@ export const branchUpdateHandlers = {
 		{ error }: { readonly error: CommandError },
 	) =>
 		$.evolve({ branchError: { action: "Delete branch", error, note: null } }),
+	ConfirmedDeleteWorktree: (
+		$: GraphViewUpdateCtx,
+		args: {
+			readonly branchName: string;
+			readonly offer: WorktreeDeleteOffer;
+		},
+	) => {
+		const cmd = branchDeleteActions.planConfirmedDeleteWorktree(
+			$.props.repositoryId,
+			$.reads.operations,
+			args,
+		);
+		return cmd === null
+			? $.model
+			: $.evolve({ branchDialog: null, branchError: null }).run(cmd);
+	},
+	SucceededDeleteWorktree: (
+		$: GraphViewUpdateCtx,
+		{ result }: { readonly result: DeleteWorktreeAndBranchResult },
+	) =>
+		applyGraphPlan(
+			$,
+			branchDeleteActions.applyDeleteWorktreeAndBranchResult($.model, result),
+		),
+	FailedDeleteWorktree: (
+		$: GraphViewUpdateCtx,
+		{ error }: { readonly error: CommandError },
+	) =>
+		applyGraphPlan(
+			$,
+			branchDeleteActions.reloadOnFailedDeleteWorktree($.model, error),
+		),
 	ConfirmedDeleteRemoteBranch: (
 		$: GraphViewUpdateCtx,
 		args: {

@@ -6,7 +6,6 @@ import {
 	CheckoutBranchResultSchema,
 	CheckoutTargetSchema,
 	CreateBranchResultSchema,
-	DeleteLocalBranchResultSchema,
 	DeleteRemoteBranchResultSchema,
 	RemoteBranchMenuEntry,
 	StashAndSwitchResultSchema,
@@ -33,6 +32,7 @@ import {
 	BranchContextMenuOpener,
 	BranchDialogState,
 	BranchErrorSchema,
+	branchDeleteViewMessages,
 } from "./graph-branch-state";
 import { GraphDataSchema } from "./graph-data";
 import {
@@ -250,13 +250,7 @@ export const GraphViewMessage = UiSchema.TaggedEnum({
 		commitSubject: Schema.String,
 	},
 	FailedCreateBranch: { error: CommandErrorSchema },
-	ConfirmedDeleteBranch: {
-		branchName: Schema.String,
-		expectedTipHash: Schema.String,
-		expectedUnreachableCommitCount: Schema.Finite,
-	},
-	SucceededDeleteBranch: { result: DeleteLocalBranchResultSchema },
-	FailedDeleteBranch: { error: CommandErrorSchema },
+	...branchDeleteViewMessages,
 	ConfirmedDeleteRemoteBranch: {
 		remote: Schema.String,
 		branch: Schema.String,

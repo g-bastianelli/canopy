@@ -47,7 +47,8 @@ A git client with a graph as good as GitKraken's, and nothing else:
 - **macOS only.** Canopy is a desktop app (Tauri 2). It follows macOS desktop
   conventions: menu bar, standard keyboard shortcuts, native window behavior.
 - Used all day next to an editor, a terminal and Paradev.
-- Several repositories are open at once, in tabs.
+- Several repositories are open at once, one tab per repository. Its
+  worktrees switch inside that tab: opening a worktree never adds a tab.
 - Reference scale: the author's main repository, notom-platform, has about
   2,700 commits, 31 local branches, 43 remote refs and 23 worktrees. Canopy must
   stay fluid at that size. Larger repositories must degrade gracefully, never
@@ -68,8 +69,9 @@ In scope:
 4. **Sync**: fetch, pull, push.
 5. **History changes**: merge, rebase, cherry-pick.
 6. **Conflict resolution** inside the app, in a three-pane view.
-7. **Worktrees**: see them in the graph and open them.
-8. **Multiple repositories** open in tabs.
+7. **Worktrees**: see them in the graph, open them in the repository's tab,
+   and delete one together with its branch.
+8. **Multiple repositories**, one tab each.
 9. **GitHub pull requests**: which branches have one, and its state.
 
 Constraints:

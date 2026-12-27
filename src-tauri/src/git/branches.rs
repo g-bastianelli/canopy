@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::git::checkout::local_branch_exists;
 use crate::git::error::{CommandError, FailureClass, combine_output};
 use crate::git::history::is_valid_commit_oid;
 use crate::git::runner::{GitRunMode, ProcessRunner};
@@ -58,6 +59,7 @@ pub enum LocalBranchDeletePlan {
         worktree_path: Option<String>,
         worktree_is_missing: bool,
         paradev_workspace: Option<ParadevWorkspace>,
+        worktree_delete: Option<WorktreeDeleteOffer>,
     },
 }
 
@@ -85,7 +87,41 @@ pub enum DeleteLocalBranchResult {
         worktree_path: Option<String>,
         worktree_is_missing: bool,
         paradev_workspace: Option<ParadevWorkspace>,
+        worktree_delete: Option<WorktreeDeleteOffer>,
     },
+}
+
+/// What deleting the worktree that holds a refused branch removes, as shown in
+/// the confirmation. Absent for the main working tree, a locked or missing
+/// worktree, or one whose Paradev lookup failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeDeleteOffer {
+    pub worktree_path: String,
+    pub paradev_workspace_id: Option<String>,
+    pub tip_hash: String,
+    pub unreachable_commit_count: u32,
+}
+
+/// Outcome of deleting the worktree (or Paradev workspace) holding a branch,
+/// then the branch itself. Failing to remove the worktree is an error instead.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DeleteWorktreeAndBranchResult {
+    #[serde(rename_all = "camelCase")]
+    Deleted {
+        branch: String,
+        config_cleanup_error: Option<CommandError>,
+    },
+    /// The worktree is already gone, but the branch could not be deleted.
+    #[serde(rename_all = "camelCase")]
+    BranchKept { branch: String, error: CommandError },
+}
+
+/// A worktree Canopy may remove, and the Paradev workspace that owns it, if any.
+struct WorktreeRemoval {
+    path: String,
+    paradev_workspace_id: Option<String>,
 }
 
 enum DeleteRefusal {
@@ -98,11 +134,12 @@ enum DeleteRefusal {
         worktree_path: Option<String>,
         worktree_is_missing: bool,
         paradev_workspace: Option<ParadevWorkspace>,
+        removal: Option<WorktreeRemoval>,
     },
 }
 
 impl DeleteRefusal {
-    fn into_plan(self) -> LocalBranchDeletePlan {
+    fn into_plan(self, worktree_delete: Option<WorktreeDeleteOffer>) -> LocalBranchDeletePlan {
         match self {
             Self::CurrentBranch { branch } => {
                 LocalBranchDeletePlan::RefusedCurrentBranch { branch }
@@ -113,12 +150,14 @@ impl DeleteRefusal {
                 worktree_path,
                 worktree_is_missing,
                 paradev_workspace,
+                removal: _,
             } => LocalBranchDeletePlan::RefusedCheckedOutInWorktree {
                 branch,
                 worktree_name,
                 worktree_path,
                 worktree_is_missing,
                 paradev_workspace,
+                worktree_delete,
             },
         }
     }
@@ -663,6 +702,20 @@ fn worktree_uses_branch_in_progress(
     file_matches_raw_line(&git_dir.join("BISECT_START"), branch_name.as_bytes())
 }
 
+/// Any rebase or bisect in the worktree, whatever branch it concerns: removing the
+/// worktree drops its state.
+fn worktree_has_operation_in_progress(
+    runner: &ProcessRunner,
+    worktree_path: &Path,
+) -> Result<bool, CommandError> {
+    let Some(git_dir) = resolve_worktree_git_dir(runner, worktree_path)? else {
+        return Ok(false);
+    };
+    Ok(["rebase-merge", "rebase-apply", "BISECT_START"]
+        .iter()
+        .any(|state| git_dir.join(state).exists()))
+}
+
 fn check_local_branch_delete_refusal(
     runner: &ProcessRunner,
     repo_path: &Path,
@@ -693,6 +746,7 @@ fn check_local_branch_delete_refusal(
         }));
     }
 
+    let mut holders = Vec::new();
     for (idx, worktree) in worktrees.iter().enumerate() {
         if worktree.is_current {
             continue;
@@ -709,28 +763,86 @@ fn check_local_branch_delete_refusal(
         } else {
             false
         };
-        if !(matches_branch(idx) || in_progress) {
-            continue;
+        if matches_branch(idx) || in_progress {
+            holders.push((idx, worktree, in_progress));
         }
-        let paradev_workspace = if !worktree.is_missing
-            && let Some(wt_path) = worktree.path.as_deref()
-            && Path::new(wt_path).is_dir()
-        {
-            paradev::lookup_workspace_for_worktree(runner, repo_path, Path::new(wt_path)).ok()
-        } else {
-            None
-        };
-
-        return Ok(Some(DeleteRefusal::CheckedOutInWorktree {
-            branch: branch_name.to_owned(),
-            worktree_name: worktree.name.clone(),
-            worktree_path: worktree.path.clone(),
-            worktree_is_missing: worktree.is_missing,
-            paradev_workspace,
-        }));
     }
+    let Some(&(idx, worktree, _)) = holders.first() else {
+        return Ok(None);
+    };
 
-    Ok(None)
+    let present_path = worktree
+        .path
+        .as_deref()
+        .filter(|wt_path| !worktree.is_missing && Path::new(wt_path).is_dir());
+    let paradev_lookup = match present_path {
+        Some(wt_path) => {
+            paradev::find_workspace_for_worktree(runner, repo_path, Path::new(wt_path))
+        }
+        None => Ok(None),
+    };
+    // `git worktree list` always lists the main working tree first; it is never removable.
+    // A rebase or bisect holds commits the branch does not reach, and a nested worktree
+    // would go with the folder.
+    let removable = |wt_path: &str| {
+        idx > 0
+            && !worktree.is_locked
+            && !worktree.is_bare
+            && holders.len() == 1
+            && !worktree_has_operation_in_progress(runner, Path::new(wt_path)).unwrap_or(true)
+            && !worktrees.iter().enumerate().any(|(other, entry)| {
+                other != idx
+                    && entry
+                        .path
+                        .as_deref()
+                        .is_some_and(|path| Path::new(path).starts_with(wt_path))
+            })
+    };
+    let removal = match (present_path, &paradev_lookup) {
+        (Some(wt_path), Ok(active)) if removable(wt_path) => {
+            worktree_removal(runner, repo_path, branch_name, wt_path, active.as_ref())
+        }
+        _ => None,
+    };
+
+    Ok(Some(DeleteRefusal::CheckedOutInWorktree {
+        branch: branch_name.to_owned(),
+        worktree_name: worktree.name.clone(),
+        worktree_path: worktree.path.clone(),
+        worktree_is_missing: worktree.is_missing,
+        paradev_workspace: paradev_lookup.ok().flatten(),
+        removal,
+    }))
+}
+
+/// How to remove the worktree at `wt_path` holding `branch_name`: through Paradev
+/// when an active or archived workspace for that branch owns it, else through git.
+fn worktree_removal(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    branch_name: &str,
+    wt_path: &str,
+    active: Option<&ParadevWorkspace>,
+) -> Option<WorktreeRemoval> {
+    let workspace = match active {
+        Some(workspace) => Ok(Some(workspace.clone())),
+        None => {
+            paradev::find_archived_workspace_for_worktree(runner, repo_path, Path::new(wt_path))
+        }
+    };
+    match workspace {
+        Ok(Some(workspace)) if workspace.branch.as_deref() == Some(branch_name) => {
+            Some(WorktreeRemoval {
+                path: wt_path.to_owned(),
+                paradev_workspace_id: Some(workspace.id),
+            })
+        }
+        Ok(None) => Some(WorktreeRemoval {
+            path: wt_path.to_owned(),
+            paradev_workspace_id: None,
+        }),
+        Ok(Some(_)) | Err(_) => None,
+    }
 }
 
 /// Inspects a local branch prior to deletion, checking refusals (current branch
@@ -745,7 +857,22 @@ pub(crate) fn inspect_local_branch_delete(
     let full_ref = format!("refs/heads/{branch_name}");
     for _ in 0..3 {
         if let Some(refusal) = check_local_branch_delete_refusal(runner, repo_path, branch_name)? {
-            return Ok(refusal.into_plan());
+            let worktree_delete = match &refusal {
+                DeleteRefusal::CheckedOutInWorktree {
+                    removal: Some(removal),
+                    ..
+                } => Some(WorktreeDeleteOffer {
+                    worktree_path: removal.path.clone(),
+                    paradev_workspace_id: removal.paradev_workspace_id.clone(),
+                    tip_hash: read_local_branch_tip_hash(runner, repo_path, branch_name)?,
+                    unreachable_commit_count: count_commits_only_reachable_from_ref(
+                        runner, repo_path, &full_ref,
+                    )?,
+                }),
+                DeleteRefusal::CurrentBranch { .. }
+                | DeleteRefusal::CheckedOutInWorktree { removal: None, .. } => None,
+            };
+            return Ok(refusal.into_plan(worktree_delete));
         }
 
         let tip_hash = read_local_branch_tip_hash(runner, repo_path, branch_name)?;
@@ -870,12 +997,14 @@ fn refusal_result_from_plan(plan: LocalBranchDeletePlan) -> Option<DeleteLocalBr
             worktree_path,
             worktree_is_missing,
             paradev_workspace,
+            worktree_delete,
         } => Some(DeleteLocalBranchResult::RefusedCheckedOutInWorktree {
             branch,
             worktree_name,
             worktree_path,
             worktree_is_missing,
             paradev_workspace,
+            worktree_delete,
         }),
         LocalBranchDeletePlan::Confirm { .. } => None,
     }
@@ -974,7 +1103,7 @@ pub(crate) fn delete_local_branch(
                 FailureClass::Other,
             ));
         }
-        if let Some(refused) = refusal_result_from_plan(refusal.into_plan()) {
+        if let Some(refused) = refusal_result_from_plan(refusal.into_plan(None)) {
             return Ok(refused);
         }
     }
@@ -985,6 +1114,146 @@ pub(crate) fn delete_local_branch(
         branch,
         config_cleanup_error,
     })
+}
+
+/// Deletes the linked worktree that has `branch_name` checked out, then the
+/// branch, discarding the worktree's uncommitted changes and the branch's
+/// unreachable commits. Proceeds only while a fresh inspection offers exactly
+/// the `expected` deletion the user confirmed, and no Canopy tab has the
+/// worktree open. A Paradev workspace is deleted through `paradev`, so its
+/// teardown runs; any other worktree through `git worktree remove --force`.
+/// The branch is never touched when the worktree removal fails.
+pub(crate) fn delete_worktree_and_branch(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    branch_name: &str,
+    expected: &WorktreeDeleteOffer,
+    is_open_within: impl Fn(&Path) -> bool,
+) -> Result<DeleteWorktreeAndBranchResult, CommandError> {
+    let plan = inspect_local_branch_delete(runner, repo_path, branch_name)?;
+    let LocalBranchDeletePlan::RefusedCheckedOutInWorktree {
+        worktree_delete: Some(offer),
+        ..
+    } = plan
+    else {
+        return Err(CommandError::internal(format!(
+            "Canopy can no longer delete the worktree holding '{branch_name}'. Nothing was deleted."
+        )));
+    };
+    if offer != *expected {
+        return Err(CommandError::internal(format!(
+            "The worktree or the commits of '{branch_name}' changed since you confirmed. Nothing was deleted."
+        )));
+    }
+    if is_open_within(Path::new(&offer.worktree_path)) {
+        return Err(CommandError::internal(format!(
+            "A Canopy tab is open on the worktree at {} or a folder inside it. Close that tab, then try again. Nothing was deleted.",
+            offer.worktree_path
+        )));
+    }
+
+    let branch = branch_name.to_owned();
+    match &offer.paradev_workspace_id {
+        Some(workspace_id) => {
+            if let Err(error) = paradev::delete_workspace(runner, repo_path, workspace_id) {
+                // Paradev may remove the folder before failing; a record left without its folder
+                // would keep the branch undeletable.
+                let _ = remove_stale_worktree_record(
+                    runner,
+                    repo_path,
+                    &offer.worktree_path,
+                    branch_name,
+                );
+                return Err(error);
+            }
+            // Paradev may leave git's record of the worktree, which keeps the branch checked out.
+            if let Err(error) =
+                remove_stale_worktree_record(runner, repo_path, &offer.worktree_path, branch_name)
+            {
+                return Ok(DeleteWorktreeAndBranchResult::BranchKept { branch, error });
+            }
+        }
+        None => remove_worktree(runner, repo_path, &offer.worktree_path)?,
+    }
+
+    Ok(
+        match delete_branch_left_by_worktree(runner, repo_path, branch_name, &offer) {
+            Ok(config_cleanup_error) => DeleteWorktreeAndBranchResult::Deleted {
+                branch,
+                config_cleanup_error,
+            },
+            // An error after `update-ref -d` can leave the ref gone: say it was kept only when it is.
+            Err(error) if local_branch_exists(runner, repo_path, branch_name) => {
+                DeleteWorktreeAndBranchResult::BranchKept { branch, error }
+            }
+            Err(error) => return Err(error),
+        },
+    )
+}
+
+fn remove_worktree(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    worktree_path: &str,
+) -> Result<(), CommandError> {
+    runner.run_git(
+        repo_path,
+        GitRunMode::Mutation,
+        ["worktree", "remove", "--force", worktree_path],
+    )?;
+    Ok(())
+}
+
+/// Removes git's record of the deleted worktree once its folder is gone, so no file can
+/// be lost. A folder still at that path may be a replacement and is left alone; the
+/// branch it holds then stays.
+fn remove_stale_worktree_record(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    worktree_path: &str,
+    branch_name: &str,
+) -> Result<(), CommandError> {
+    if Path::new(worktree_path).exists() {
+        return Ok(());
+    }
+    let expected_ref = format!("refs/heads/{branch_name}");
+    let still_listed = read_worktrees(runner, repo_path)?.iter().any(|worktree| {
+        worktree.path.as_deref() == Some(worktree_path)
+            && worktree.branch_ref.as_deref() == Some(expected_ref.as_str())
+    });
+    if still_listed {
+        remove_worktree(runner, repo_path, worktree_path)?;
+    }
+    Ok(())
+}
+
+fn delete_branch_left_by_worktree(
+    runner: &ProcessRunner,
+    repo_path: &Path,
+    branch: &str,
+    offer: &WorktreeDeleteOffer,
+) -> Result<Option<CommandError>, CommandError> {
+    match delete_local_branch(
+        runner,
+        repo_path,
+        branch,
+        &offer.tip_hash,
+        offer.unreachable_commit_count,
+    )? {
+        DeleteLocalBranchResult::Deleted {
+            config_cleanup_error,
+            ..
+        } => Ok(config_cleanup_error),
+        DeleteLocalBranchResult::ConfirmationChanged { .. } => Err(CommandError::internal(
+            format!("Branch '{branch}' changed while it was being deleted, so it was kept."),
+        )),
+        DeleteLocalBranchResult::RefusedCurrentBranch { .. }
+        | DeleteLocalBranchResult::RefusedCheckedOutInWorktree { .. } => {
+            Err(CommandError::internal(format!(
+                "Branch '{branch}' is still checked out in a worktree, so it was kept."
+            )))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1531,6 +1800,12 @@ mod tests {
                     branch: Some("feat/in-wt".to_owned()),
                     url: Some("paradev://v2-workspace/ws-wt".to_owned()),
                 }),
+                worktree_delete: Some(WorktreeDeleteOffer {
+                    worktree_path: canonical_wt_str.clone(),
+                    paradev_workspace_id: Some("ws-wt".to_owned()),
+                    tip_hash: head_tip.clone(),
+                    unreachable_commit_count: 0,
+                }),
             }
         );
 
@@ -1544,6 +1819,12 @@ mod tests {
                 worktree_path: Some(canonical_wt_str.clone()),
                 worktree_is_missing: false,
                 paradev_workspace: None,
+                worktree_delete: Some(WorktreeDeleteOffer {
+                    worktree_path: canonical_wt_str.clone(),
+                    paradev_workspace_id: None,
+                    tip_hash: head_tip.clone(),
+                    unreachable_commit_count: 0,
+                }),
             }
         );
         assert!(list_local_branches(&base_runner, &repo_dir).contains(&"feat/in-wt".to_owned()));
@@ -1560,6 +1841,7 @@ mod tests {
                 worktree_path: Some(canonical_wt_str),
                 worktree_is_missing: true,
                 paradev_workspace: None,
+                worktree_delete: None,
             }
         );
     }
@@ -1838,5 +2120,486 @@ mod tests {
             .count();
         assert_eq!(deleted_count, 1, "res1={res1:?} res2={res2:?}");
         assert_eq!(changed_count, 1, "res1={res1:?} res2={res2:?}");
+    }
+
+    struct WorktreeFixture {
+        temp: TempDir,
+        repo_dir: PathBuf,
+        wt_dir: PathBuf,
+        wt_str: String,
+    }
+
+    /// Repo on `main` plus worktree `feat/in-wt` holding one unpushed commit and
+    /// one uncommitted file.
+    fn worktree_fixture() -> WorktreeFixture {
+        let runner = real_git_runner();
+        let temp = TempDir::new().expect("temp dir");
+        let repo_dir = temp.path().join("repo");
+        init_repo(&runner, &repo_dir);
+        commit_file(&runner, &repo_dir, "a.txt", "1\n", "c1");
+        let wt_dir = temp.path().join("wt-feature");
+        let raw_wt = String::from_utf8_lossy(wt_dir.as_os_str().as_bytes()).into_owned();
+        git_run(
+            &runner,
+            &repo_dir,
+            ["worktree", "add", "-b", "feat/in-wt", &raw_wt],
+        );
+        commit_file(&runner, &wt_dir, "b.txt", "2\n", "unpushed");
+        fs::write(wt_dir.join("dirty.txt"), "uncommitted\n").expect("write dirty file");
+        let wt_dir = fs::canonicalize(&wt_dir).expect("canonical wt");
+        let wt_str = String::from_utf8_lossy(wt_dir.as_os_str().as_bytes()).into_owned();
+        WorktreeFixture {
+            temp,
+            repo_dir,
+            wt_dir,
+            wt_str,
+        }
+    }
+
+    impl WorktreeFixture {
+        /// The deletion the dialog offers for `feat/in-wt`, as the user would confirm it.
+        fn offer(&self, runner: &ProcessRunner) -> WorktreeDeleteOffer {
+            match inspect_local_branch_delete(runner, &self.repo_dir, "feat/in-wt")
+                .expect("inspect")
+            {
+                LocalBranchDeletePlan::RefusedCheckedOutInWorktree {
+                    worktree_delete: Some(offer),
+                    ..
+                } => offer,
+                other => unreachable!("expected a worktree delete offer, got {other:?}"),
+            }
+        }
+
+        fn assert_untouched(&self, runner: &ProcessRunner) {
+            assert!(self.wt_dir.join("dirty.txt").exists());
+            assert!(list_local_branches(runner, &self.repo_dir).contains(&"feat/in-wt".to_owned()));
+        }
+    }
+
+    fn assert_no_paradev_delete(log: &Path) {
+        let logged = fs::read_to_string(log).unwrap_or_default();
+        assert!(!logged.contains("ws delete"), "{logged}");
+    }
+
+    /// Fake `paradev` that logs its arguments, lists the fixture workspace and
+    /// runs `delete_body` for `ws delete ws-wt --local --json`.
+    fn fake_paradev_with_delete(
+        fx: &WorktreeFixture,
+        delete_body: &str,
+    ) -> (ProcessRunner, PathBuf) {
+        let log = fx.temp.path().join("paradev.log");
+        let script = format!(
+            r#"printf '%s\n' "$*" >> '{log}'
+if [ "$1" = "ws" ] && [ "$2" = "list" ]; then
+  printf '[{{"id":"ws-wt","worktreePath":"{wt}","branch":"feat/in-wt"}}]\n'
+  exit 0
+fi
+if [ "$*" = "ws delete ws-wt --local --json" ]; then
+{delete_body}
+fi
+echo "unexpected args: $*" >&2
+exit 1"#,
+            log = log.display(),
+            wt = fx.wt_str,
+        );
+        let runner = runner_with_paradev(Some(write_fake_paradev(fx.temp.path(), &script)));
+        (runner, log)
+    }
+
+    const DELETED_JSON: &str =
+        r#"printf '{"deleted":["ws-wt"],"notFound":[],"failed":[],"warnings":[]}\n'"#;
+
+    fn delete(
+        runner: &ProcessRunner,
+        fx: &WorktreeFixture,
+        offer: &WorktreeDeleteOffer,
+    ) -> Result<DeleteWorktreeAndBranchResult, CommandError> {
+        delete_worktree_and_branch(runner, &fx.repo_dir, "feat/in-wt", offer, |_| false)
+    }
+
+    fn remove_worktree_script(fx: &WorktreeFixture) -> String {
+        format!(
+            "  '{}' -C '{}' worktree remove --force '{}' || exit 1",
+            detect_git_path().display(),
+            fx.repo_dir.display(),
+            fx.wt_str
+        )
+    }
+
+    #[test]
+    fn deletes_paradev_workspace_then_branch() {
+        let fx = worktree_fixture();
+        let (runner, log) = fake_paradev_with_delete(
+            &fx,
+            &format!(
+                "{}\n  {DELETED_JSON}\n  exit 0",
+                remove_worktree_script(&fx)
+            ),
+        );
+        let offer = fx.offer(&runner);
+        assert_eq!(offer.paradev_workspace_id.as_deref(), Some("ws-wt"));
+        assert_eq!(offer.unreachable_commit_count, 1);
+
+        let result = delete(&runner, &fx, &offer).expect("delete workspace and branch");
+
+        assert_eq!(
+            result,
+            DeleteWorktreeAndBranchResult::Deleted {
+                branch: "feat/in-wt".to_owned(),
+                config_cleanup_error: None,
+            }
+        );
+        assert!(!fx.wt_dir.exists());
+        assert_eq!(list_local_branches(&runner, &fx.repo_dir), vec!["main"]);
+        let logged = fs::read_to_string(&log).expect("read log");
+        assert!(
+            logged.ends_with("ws delete ws-wt --local --json\n"),
+            "{logged}"
+        );
+    }
+
+    #[test]
+    fn trusts_paradev_json_over_its_exit_code() {
+        let fx = worktree_fixture();
+        let (runner, _) = fake_paradev_with_delete(
+            &fx,
+            &format!(
+                "{}\n  {DELETED_JSON}\n  echo 'teardown warning' >&2\n  exit 1",
+                remove_worktree_script(&fx)
+            ),
+        );
+        let offer = fx.offer(&runner);
+
+        let result = delete(&runner, &fx, &offer).expect("listed as deleted");
+
+        assert!(
+            matches!(result, DeleteWorktreeAndBranchResult::Deleted { .. }),
+            "{result:?}"
+        );
+        assert_eq!(list_local_branches(&runner, &fx.repo_dir), vec!["main"]);
+    }
+
+    #[test]
+    fn deletes_plain_worktree_then_branch_without_paradev() {
+        let fx = worktree_fixture();
+        let runner = real_git_runner();
+        let offer = fx.offer(&runner);
+        assert_eq!(offer.paradev_workspace_id, None);
+
+        let result = delete(&runner, &fx, &offer).expect("delete worktree and branch");
+
+        assert_eq!(
+            result,
+            DeleteWorktreeAndBranchResult::Deleted {
+                branch: "feat/in-wt".to_owned(),
+                config_cleanup_error: None,
+            }
+        );
+        assert!(!fx.wt_dir.exists());
+        assert_eq!(list_local_branches(&runner, &fx.repo_dir), vec!["main"]);
+    }
+
+    #[test]
+    fn keeps_worktree_and_branch_when_paradev_does_not_delete_the_workspace() {
+        let fx = worktree_fixture();
+
+        // Paradev reports the id as not found and exits non-zero.
+        let (not_found, _) = fake_paradev_with_delete(
+            &fx,
+            r#"  printf '{"deleted":[],"notFound":["ws-wt"],"failed":[],"warnings":[]}\n'
+  echo "Error: Not found: no workspace ws-wt" >&2
+  exit 1"#,
+        );
+        let err = delete(&not_found, &fx, &fx.offer(&not_found)).expect_err("not found must fail");
+        assert!(err.message.contains("Not found"), "{err:?}");
+        fx.assert_untouched(&not_found);
+
+        // Paradev exits 0 without listing the id under `deleted`.
+        let (unconfirmed, _) = fake_paradev_with_delete(
+            &fx,
+            r#"  printf '{"deleted":[],"notFound":[],"failed":[],"warnings":[]}\n'
+  exit 0"#,
+        );
+        let err = delete(&unconfirmed, &fx, &fx.offer(&unconfirmed))
+            .expect_err("unconfirmed delete must fail");
+        assert!(err.message.contains("did not confirm"), "{err:?}");
+        fx.assert_untouched(&unconfirmed);
+    }
+
+    #[test]
+    fn clears_the_git_record_when_paradev_fails_after_removing_the_folder() {
+        let fx = worktree_fixture();
+        let (runner, _) = fake_paradev_with_delete(
+            &fx,
+            &format!(
+                "  rm -rf '{}'\n  echo 'teardown failed' >&2\n  exit 1",
+                fx.wt_str
+            ),
+        );
+        let offer = fx.offer(&runner);
+
+        let err = delete(&runner, &fx, &offer).expect_err("paradev failure is reported");
+
+        assert!(err.message.contains("teardown failed"), "{err:?}");
+        // The branch is no longer held by a worktree, so the plain delete is offered.
+        let plan =
+            inspect_local_branch_delete(&runner, &fx.repo_dir, "feat/in-wt").expect("inspect");
+        assert!(
+            matches!(plan, LocalBranchDeletePlan::Confirm { .. }),
+            "{plan:?}"
+        );
+    }
+
+    #[test]
+    fn refuses_an_offer_that_changed_since_confirmation() {
+        let fx = worktree_fixture();
+        let (runner, log) = fake_paradev_with_delete(&fx, "  exit 0");
+        let offer = fx.offer(&runner);
+
+        let stale_offers = [
+            WorktreeDeleteOffer {
+                paradev_workspace_id: None,
+                ..offer.clone()
+            },
+            WorktreeDeleteOffer {
+                worktree_path: fx.repo_dir.to_string_lossy().into_owned(),
+                ..offer.clone()
+            },
+        ];
+        for stale in &stale_offers {
+            let err = delete(&runner, &fx, stale).expect_err("stale offer must fail");
+            assert!(err.message.contains("Nothing was deleted"), "{err:?}");
+        }
+
+        // A commit made in the worktree after the dialog opened changes the tip.
+        commit_file(&runner, &fx.wt_dir, "c.txt", "3\n", "late commit");
+        let err = delete(&runner, &fx, &offer).expect_err("moved tip must fail");
+        assert!(
+            err.message.contains("changed since you confirmed"),
+            "{err:?}"
+        );
+
+        assert_no_paradev_delete(&log);
+        fx.assert_untouched(&runner);
+    }
+
+    #[test]
+    fn never_offers_the_main_working_tree_or_a_worktree_paradev_could_not_check() {
+        let fx = worktree_fixture();
+        let canonical_repo = fs::canonicalize(&fx.repo_dir).expect("canonical repo");
+        let repo_str = canonical_repo.to_string_lossy().into_owned();
+
+        // From a tab on the linked worktree, `main` sits in the main working tree,
+        // which Paradev lists as its project checkout.
+        let local_script = format!(
+            r#"printf '[{{"id":"ws-local","worktreePath":"{repo_str}","branch":"main"}}]\n'"#
+        );
+        let runner = runner_with_paradev(Some(write_fake_paradev(fx.temp.path(), &local_script)));
+        let plan = inspect_local_branch_delete(&runner, &fx.wt_dir, "main").expect("inspect main");
+        assert!(
+            matches!(
+                &plan,
+                LocalBranchDeletePlan::RefusedCheckedOutInWorktree {
+                    paradev_workspace: Some(workspace),
+                    worktree_delete: None,
+                    ..
+                } if workspace.id == "ws-local"
+            ),
+            "{plan:?}"
+        );
+
+        // A failing Paradev lookup must not turn a workspace into a plain worktree.
+        let failing = runner_with_paradev(Some(write_fake_paradev(
+            fx.temp.path(),
+            r#"echo "paradev daemon unreachable" >&2; exit 1"#,
+        )));
+        let plan = inspect_local_branch_delete(&failing, &fx.repo_dir, "feat/in-wt")
+            .expect("inspect feat/in-wt");
+        assert!(
+            matches!(
+                &plan,
+                LocalBranchDeletePlan::RefusedCheckedOutInWorktree {
+                    paradev_workspace: None,
+                    worktree_delete: None,
+                    ..
+                }
+            ),
+            "{plan:?}"
+        );
+    }
+
+    #[test]
+    fn refuses_to_delete_a_worktree_open_in_a_canopy_tab() {
+        let fx = worktree_fixture();
+        // A tab on a folder inside the worktree would lose its working copy too.
+        let nested = fx.wt_dir.join("sub");
+        fs::create_dir(&nested).expect("create nested folder");
+        let registry = crate::repositories::registry::RepositoryRegistry::new();
+        registry.register_canonical_path(nested);
+        let (runner, log) = fake_paradev_with_delete(&fx, "  exit 0");
+        let offer = fx.offer(&runner);
+
+        let err = delete_worktree_and_branch(&runner, &fx.repo_dir, "feat/in-wt", &offer, |path| {
+            registry.is_open_within(path)
+        })
+        .expect_err("open worktree must be refused");
+
+        assert!(err.message.contains("A Canopy tab is open"), "{err:?}");
+        assert_no_paradev_delete(&log);
+        fx.assert_untouched(&runner);
+    }
+
+    #[test]
+    fn removes_the_git_worktree_record_paradev_leaves_behind() {
+        let fx = worktree_fixture();
+        // Removing only the folder leaves git's worktree record, which would keep the branch.
+        let (runner, _) = fake_paradev_with_delete(
+            &fx,
+            &format!("  rm -rf '{}'\n  {DELETED_JSON}\n  exit 0", fx.wt_str),
+        );
+        let offer = fx.offer(&runner);
+
+        let result = delete(&runner, &fx, &offer).expect("workspace delete succeeds");
+
+        assert!(
+            matches!(result, DeleteWorktreeAndBranchResult::Deleted { .. }),
+            "{result:?}"
+        );
+        assert_eq!(list_local_branches(&runner, &fx.repo_dir), vec!["main"]);
+    }
+
+    #[test]
+    fn leaves_a_replacement_worktree_at_the_same_path_alone() {
+        let fx = worktree_fixture();
+        let git = detect_git_path();
+        // Another process recreates a worktree on the same branch at that path before
+        // Paradev returns: nothing identifies it as a replacement, so its files must stay.
+        let (runner, _) = fake_paradev_with_delete(
+            &fx,
+            &format!(
+                "{}\n  '{git}' -C '{repo}' worktree add -q '{wt}' feat/in-wt >/dev/null 2>&1 || exit 1\n  echo new > '{wt}/new.txt'\n  {DELETED_JSON}\n  exit 0",
+                remove_worktree_script(&fx),
+                git = git.display(),
+                repo = fx.repo_dir.display(),
+                wt = fx.wt_str,
+            ),
+        );
+        let offer = fx.offer(&runner);
+
+        let result = delete(&runner, &fx, &offer).expect("workspace delete succeeds");
+
+        assert!(
+            matches!(&result, DeleteWorktreeAndBranchResult::BranchKept { error, .. }
+                if error.message.contains("still checked out")),
+            "{result:?}"
+        );
+        assert!(fx.wt_dir.join("new.txt").exists());
+    }
+
+    #[test]
+    fn reports_kept_branch_when_workspace_is_gone_but_branch_delete_fails() {
+        let fx = worktree_fixture();
+        // The branch moves while the workspace is being deleted.
+        let (runner, _) = fake_paradev_with_delete(
+            &fx,
+            &format!(
+                "{}\n  '{}' -C '{}' branch -f feat/in-wt main\n  {DELETED_JSON}\n  exit 0",
+                remove_worktree_script(&fx),
+                detect_git_path().display(),
+                fx.repo_dir.display(),
+            ),
+        );
+        let offer = fx.offer(&runner);
+
+        let result = delete(&runner, &fx, &offer).expect("workspace delete succeeds");
+
+        assert!(
+            matches!(
+                &result,
+                DeleteWorktreeAndBranchResult::BranchKept { branch, error }
+                    if branch == "feat/in-wt" && error.message.contains("changed while it was being deleted")
+            ),
+            "{result:?}"
+        );
+        assert!(!fx.wt_dir.exists());
+        assert!(list_local_branches(&runner, &fx.repo_dir).contains(&"feat/in-wt".to_owned()));
+    }
+
+    fn assert_no_offer(runner: &ProcessRunner, fx: &WorktreeFixture) {
+        let plan =
+            inspect_local_branch_delete(runner, &fx.repo_dir, "feat/in-wt").expect("inspect");
+        assert!(
+            matches!(
+                plan,
+                LocalBranchDeletePlan::RefusedCheckedOutInWorktree {
+                    worktree_delete: None,
+                    ..
+                }
+            ),
+            "{plan:?}"
+        );
+    }
+
+    #[test]
+    fn never_offers_a_worktree_whose_deletion_would_lose_more_than_it_shows() {
+        let runner = real_git_runner();
+        let raw = |path: &Path| String::from_utf8_lossy(path.as_os_str().as_bytes()).into_owned();
+
+        // The branch is also checked out in a second worktree.
+        let fx = worktree_fixture();
+        let second = raw(&fx.temp.path().join("wt-second"));
+        git_run(
+            &runner,
+            &fx.repo_dir,
+            ["worktree", "add", "--force", &second, "feat/in-wt"],
+        );
+        assert_no_offer(&runner, &fx);
+
+        // Another worktree lives inside this one's folder.
+        let fx = worktree_fixture();
+        let nested = raw(&fx.wt_dir.join("nested"));
+        git_run(
+            &runner,
+            &fx.repo_dir,
+            ["worktree", "add", "-b", "nested", &nested],
+        );
+        assert_no_offer(&runner, &fx);
+
+        // A rebase of the branch is in progress there, holding commits the branch does not reach.
+        let fx = worktree_fixture();
+        git_run(&runner, &fx.wt_dir, ["checkout", "--detach"]);
+        let git_dir = git_run(&runner, &fx.wt_dir, ["rev-parse", "--absolute-git-dir"]);
+        let rebase_dir = Path::new(git_dir.trim()).join("rebase-merge");
+        fs::create_dir(&rebase_dir).expect("create rebase dir");
+        fs::write(rebase_dir.join("head-name"), "refs/heads/feat/in-wt\n")
+            .expect("write head-name");
+        assert_no_offer(&runner, &fx);
+
+        // The worktree sits on the branch while a rebase of another branch is paused there.
+        let fx = worktree_fixture();
+        let git_dir = git_run(&runner, &fx.wt_dir, ["rev-parse", "--absolute-git-dir"]);
+        let rebase_dir = Path::new(git_dir.trim()).join("rebase-merge");
+        fs::create_dir(&rebase_dir).expect("create rebase dir");
+        fs::write(rebase_dir.join("head-name"), "refs/heads/other\n").expect("write head-name");
+        assert_no_offer(&runner, &fx);
+    }
+
+    #[test]
+    fn deletes_an_archived_paradev_workspace_through_paradev() {
+        let fx = worktree_fixture();
+        let script = format!(
+            r#"if [ "$*" = "ws list --local --json" ]; then echo '[]'; exit 0; fi
+if [ "$*" = "ws list --local --archived --json" ]; then
+  printf '[{{"id":"ws-arch","worktreePath":"{wt}","branch":"feat/in-wt","archivedAt":"2026-12-26T10:00:00.000Z"}}]\n'
+  exit 0
+fi
+exit 1"#,
+            wt = fx.wt_str
+        );
+        let runner = runner_with_paradev(Some(write_fake_paradev(fx.temp.path(), &script)));
+
+        let offer = fx.offer(&runner);
+
+        assert_eq!(offer.paradev_workspace_id.as_deref(), Some("ws-arch"));
     }
 }

@@ -549,6 +549,19 @@ impl ProcessRunner {
         self.run_tool(ExecutableKind::Paradev, cwd, args)
     }
 
+    /// Runs `paradev` and returns raw stdout/stderr/exit status even on non-zero exits.
+    pub(crate) fn run_paradev_output<I, S>(
+        &self,
+        cwd: &Path,
+        args: I,
+    ) -> Result<ProcessOutput, CommandError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.run_tool_output(ExecutableKind::Paradev, cwd, args)
+    }
+
     fn run_tool<I, S>(
         &self,
         kind: ExecutableKind,

@@ -69,6 +69,11 @@ function renderBranchDialog(
 							expectedTipHash,
 							expectedUnreachableCommitCount,
 						}),
+					ConfirmedDeleteWorktree: ({ branchName: targetBranch, offer }) =>
+						GraphViewMessage.ConfirmedDeleteWorktree({
+							branchName: targetBranch,
+							offer,
+						}),
 					RequestedOpenWorktree: ({ worktree }) =>
 						GraphViewMessage.RequestedOpenWorktreeFromDialog({ worktree }),
 					Closed: () => GraphViewMessage.ClosedBranchDialog(),

@@ -20,6 +20,7 @@ function renderPlanContent(
 	confirmationChanged: boolean,
 	onConfirm: DeleteBranchDialogMessage,
 	onOpenInParadev: DeleteBranchDialogMessage,
+	onDeleteWorktree: DeleteBranchDialogMessage,
 	onCancel: DeleteBranchDialogMessage,
 ) {
 	switch (plan.kind) {
@@ -98,34 +99,86 @@ function renderPlanContent(
 		}
 		case "refusedCheckedOutInWorktree": {
 			const paradev = plan.paradevWorkspace;
+			const pathLine =
+				plan.worktreePath !== null
+					? h.p
+							.class("branch-dialog-path")
+							.attrs({ title: plan.worktreePath })
+							.children(plan.worktreePath)
+					: View.text("");
+			const openInParadev =
+				paradev !== null
+					? h.button
+							.attr("type", "button")
+							.class("shell-button", "shell-button-primary")
+							.on("click", onOpenInParadev)
+							.children("Open in Paradev")
+					: View.text("");
+			const offer = plan.worktreeDelete;
+			if (offer === null) {
+				return {
+					title: `Cannot delete ${plan.branch}`,
+					body: [
+						h.p
+							.class("branch-dialog-copy")
+							.children(
+								`${plan.branch} is checked out in worktree ${plan.worktreeName} and cannot be deleted from Canopy.`,
+							),
+						pathLine,
+					],
+					actions: [
+						h.button
+							.attr("type", "button")
+							.class("shell-button", "shell-button-ghost")
+							.on("click", onCancel)
+							.children("Close"),
+						openInParadev,
+					],
+				};
+			}
+			const holder =
+				offer.paradevWorkspaceId !== null ? "Paradev workspace" : "worktree";
 			return {
-				title: `Cannot delete ${plan.branch}`,
+				title: `Delete ${plan.branch} and its ${holder}?`,
 				body: [
 					h.p
 						.class("branch-dialog-copy")
 						.children(
-							`${plan.branch} is checked out in worktree ${plan.worktreeName} and cannot be deleted from Canopy.`,
+							`${plan.branch} is checked out in worktree ${plan.worktreeName}. Deleting the branch deletes that ${holder} first.`,
 						),
-					plan.worktreePath !== null
-						? h.p
-								.class("branch-dialog-path")
-								.attrs({ title: plan.worktreePath })
-								.children(plan.worktreePath)
-						: View.text(""),
+					pathLine,
+					h.div
+						.class("branch-dialog-warning")
+						.attrs({ role: "alert" })
+						.children(
+							h.strong.children("This cannot be undone"),
+							h.p.children(
+								`Everything in the ${holder} folder is deleted: uncommitted changes, ignored files such as .env, and any submodule or nested repository with its unpushed commits.`,
+							),
+							h.p.children(
+								offer.unreachableCommitCount > 0
+									? formatUnreachableWarning(offer.unreachableCommitCount)
+									: `All commits on ${plan.branch} are reachable from another branch, tag, or remote-tracking ref.`,
+							),
+						),
 				],
 				actions: [
 					h.button
 						.attr("type", "button")
 						.class("shell-button", "shell-button-ghost")
 						.on("click", onCancel)
-						.children("Close"),
-					paradev !== null
-						? h.button
-								.attr("type", "button")
-								.class("shell-button", "shell-button-primary")
-								.on("click", onOpenInParadev)
-								.children("Open in Paradev")
-						: View.text(""),
+						.children("Cancel"),
+					openInParadev,
+					h.button
+						.attr("type", "button")
+						.class(
+							"shell-button",
+							"shell-button-danger",
+							"shell-button-danger-solid",
+						)
+						.disabled(busy)
+						.on("click", onDeleteWorktree)
+						.children(`Delete ${holder} and branch`),
 				],
 			};
 		}
@@ -148,6 +201,7 @@ export function renderDeleteBranchDialogView(
 	handlers: {
 		readonly onConfirm: DeleteBranchDialogMessage;
 		readonly onOpenInParadev: DeleteBranchDialogMessage;
+		readonly onDeleteWorktree: DeleteBranchDialogMessage;
 		readonly onCancel: DeleteBranchDialogMessage;
 	},
 ) {
@@ -192,6 +246,7 @@ export function renderDeleteBranchDialogView(
 			props.confirmationChanged,
 			handlers.onConfirm,
 			handlers.onOpenInParadev,
+			handlers.onDeleteWorktree,
 			handlers.onCancel,
 		);
 		title = rendered.title;

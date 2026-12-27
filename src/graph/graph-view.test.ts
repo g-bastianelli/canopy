@@ -71,6 +71,7 @@ import {
 	CreateBranch,
 	DeleteLocalBranch,
 	DeleteRemoteBranch,
+	DeleteWorktreeAndBranch,
 	GraphViewEvents,
 	GraphViewNoDeps,
 	LoadGraphSnapshot,
@@ -2316,6 +2317,132 @@ describe("GraphView HtmlScene", () => {
 							generation: 3,
 						}),
 					);
+			}),
+	);
+
+	const WORKTREE_OFFER = {
+		worktreePath: "/repos/wt",
+		paradevWorkspaceId: "ws-1",
+		tipHash: "1111111111111111111111111111111111111111",
+		unreachableCommitCount: 0,
+	};
+
+	it.effect(
+		"deletes a worktree then its branch, and says the worktree is gone when the branch is kept",
+		() =>
+			Effect.gen(function* () {
+				const snapshot = makeSnapshot(makeChainCommits(2, 0));
+				const story = yield* Story.make(GraphViewNoDeps, {
+					repositoryId: "repo-wt",
+					repositoryName: "canopy",
+				});
+
+				story
+					.shared(OperationStateKey, { runningByRepository: {} })
+					.shared(PullRequestStateKey, EMPTY_PULL_REQUEST_STATE)
+					.expectExact(
+						LoadGraphSnapshot.make({ repositoryId: "repo-wt", generation: 1 }),
+					)
+					.resolve(
+						LoadGraphSnapshot,
+						GraphViewMessage.SucceededLoadSnapshot({
+							snapshot,
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 1,
+						}),
+					)
+					.send(
+						GraphViewMessage.ConfirmedDeleteWorktree({
+							branchName: "feat/wt",
+							offer: WORKTREE_OFFER,
+						}),
+					)
+					.expectExact(
+						DeleteWorktreeAndBranch.make({
+							repositoryId: "repo-wt",
+							branchName: "feat/wt",
+							offer: WORKTREE_OFFER,
+						}),
+					)
+					.resolve(
+						DeleteWorktreeAndBranch,
+						GraphViewMessage.SucceededDeleteWorktree({
+							result: {
+								kind: "branchKept",
+								branch: "feat/wt",
+								error: {
+									message:
+										"Branch 'feat/wt' is still checked out in a worktree, so it was kept.",
+									output: "",
+									command: null,
+									exitCode: null,
+									failureClass: { kind: "Other" },
+								},
+							},
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-wt",
+							pageCount: 1,
+							generation: 2,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot,
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 2,
+						}),
+					);
+
+				expect(story.model.branchError?.note).toBe(
+					"The worktree was already deleted. The branch was kept.",
+				);
+
+				// A failed deletion may have removed part of the worktree: reload too.
+				story
+					.send(
+						GraphViewMessage.ConfirmedDeleteWorktree({
+							branchName: "feat/wt",
+							offer: WORKTREE_OFFER,
+						}),
+					)
+					.resolve(
+						DeleteWorktreeAndBranch,
+						GraphViewMessage.FailedDeleteWorktree({
+							error: {
+								message: "teardown failed",
+								output: "",
+								command: null,
+								exitCode: 1,
+								failureClass: { kind: "Other" },
+							},
+						}),
+					)
+					.expectExact(
+						ReloadGraphPages.make({
+							repositoryId: "repo-wt",
+							pageCount: 1,
+							generation: 3,
+						}),
+					)
+					.resolve(
+						ReloadGraphPages,
+						GraphViewMessage.SucceededReloadGraph({
+							snapshot,
+							extraPages: [],
+							workingCopy: EMPTY_WORKING_COPY_STATUS,
+							workingCopyError: null,
+							generation: 3,
+						}),
+					);
+
+				expect(story.model.branchError?.action).toBe("Delete worktree");
 			}),
 	);
 

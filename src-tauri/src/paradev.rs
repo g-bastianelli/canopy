@@ -36,12 +36,20 @@ struct RawParadevWorkspace {
 /// Parses JSON output from `paradev ws list --local --json`, ignoring archived
 /// entries and entries missing an `id` or `worktreePath`.
 pub(crate) fn parse_workspaces_json(bytes: &[u8]) -> Result<Vec<ParadevWorkspace>, CommandError> {
+    workspaces_from_json(bytes, "paradev ws list --local --json", false)
+}
+
+fn workspaces_from_json(
+    bytes: &[u8],
+    command: &str,
+    include_archived: bool,
+) -> Result<Vec<ParadevWorkspace>, CommandError> {
     let raw_entries: Vec<RawParadevWorkspace> = serde_json::from_slice(bytes).map_err(|error| {
         let trimmed = String::from_utf8_lossy(bytes).trim().to_owned();
         CommandError {
-            message: format!("Failed to parse `paradev ws list --local --json` output: {error}"),
+            message: format!("Failed to parse `{command}` output: {error}"),
             output: trimmed,
-            command: Some("paradev ws list --local --json".to_owned()),
+            command: Some(command.to_owned()),
             exit_code: None,
             failure_class: crate::git::error::FailureClass::Other,
         }
@@ -49,10 +57,11 @@ pub(crate) fn parse_workspaces_json(bytes: &[u8]) -> Result<Vec<ParadevWorkspace
 
     let mut workspaces = Vec::with_capacity(raw_entries.len());
     for entry in raw_entries {
-        if entry
-            .archived_at
-            .as_deref()
-            .is_some_and(|archived| !archived.trim().is_empty())
+        if !include_archived
+            && entry
+                .archived_at
+                .as_deref()
+                .is_some_and(|archived| !archived.trim().is_empty())
         {
             continue;
         }
@@ -108,6 +117,48 @@ pub(crate) fn list_local_workspaces(
     parse_workspaces_json(&output.stdout)
 }
 
+/// Finds the local Paradev workspace matching `worktree_path`: `None` when
+/// `paradev` is not installed or knows no such workspace, an error when the
+/// lookup itself fails.
+pub(crate) fn find_workspace_for_worktree(
+    runner: &ProcessRunner,
+    cwd: &Path,
+    worktree_path: &Path,
+) -> Result<Option<ParadevWorkspace>, CommandError> {
+    if runner
+        .shell_env()
+        .executable(ExecutableKind::Paradev)
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let workspaces = list_local_workspaces(runner, cwd)?;
+    Ok(find_matching_workspace(&workspaces, worktree_path))
+}
+
+/// Like [`find_workspace_for_worktree`], among archived workspaces: Paradev keeps
+/// their folder and branch until its retention deletes them.
+pub(crate) fn find_archived_workspace_for_worktree(
+    runner: &ProcessRunner,
+    cwd: &Path,
+    worktree_path: &Path,
+) -> Result<Option<ParadevWorkspace>, CommandError> {
+    if runner
+        .shell_env()
+        .executable(ExecutableKind::Paradev)
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let output = runner.run_paradev(cwd, ["ws", "list", "--local", "--archived", "--json"])?;
+    let workspaces = workspaces_from_json(
+        &output.stdout,
+        "paradev ws list --local --archived --json",
+        true,
+    )?;
+    Ok(find_matching_workspace(&workspaces, worktree_path))
+}
+
 /// Looks up the local Paradev workspace matching `worktree_path`. The error says
 /// whether `paradev` is missing, failed, or knows no such workspace.
 pub(crate) fn lookup_workspace_for_worktree(
@@ -122,14 +173,21 @@ pub(crate) fn lookup_workspace_for_worktree(
     {
         return Err(CommandError::internal("Paradev is not installed."));
     }
-
-    let workspaces = list_local_workspaces(runner, cwd)?;
-    find_matching_workspace(&workspaces, worktree_path).ok_or_else(|| {
+    find_workspace_for_worktree(runner, cwd, worktree_path)?.ok_or_else(|| {
         CommandError::internal(format!(
             "No Paradev workspace matches {}.",
             worktree_path.display()
         ))
     })
+}
+
+fn validate_workspace_id(workspace_id: &str) -> Result<(), CommandError> {
+    if workspace_id.trim().is_empty() || workspace_id.starts_with('-') {
+        return Err(CommandError::internal(format!(
+            "Invalid Paradev workspace identifier `{workspace_id}`."
+        )));
+    }
+    Ok(())
 }
 
 /// Opens a local Paradev workspace by ID using `paradev ws open <id> --local`.
@@ -138,13 +196,73 @@ pub(crate) fn open_workspace(
     cwd: &Path,
     workspace_id: &str,
 ) -> Result<(), CommandError> {
-    if workspace_id.trim().is_empty() || workspace_id.starts_with('-') {
-        return Err(CommandError::internal(format!(
-            "Invalid Paradev workspace identifier `{workspace_id}`."
-        )));
-    }
+    validate_workspace_id(workspace_id)?;
     runner.run_paradev(cwd, ["ws", "open", workspace_id, "--local"])?;
     Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+struct DeleteWorkspacesOutput {
+    #[serde(default)]
+    deleted: Vec<String>,
+}
+
+/// Deletes a local Paradev workspace with `paradev ws delete <id> --local --json`.
+/// Its worktree folder is removed with any uncommitted changes; its branch stays.
+/// Succeeds only when the JSON lists the id under `deleted`.
+pub(crate) fn delete_workspace(
+    runner: &ProcessRunner,
+    cwd: &Path,
+    workspace_id: &str,
+) -> Result<(), CommandError> {
+    validate_workspace_id(workspace_id)?;
+    // The JSON decides, whatever the exit code: a deleted workspace can come with warnings.
+    let output =
+        runner.run_paradev_output(cwd, ["ws", "delete", workspace_id, "--local", "--json"])?;
+    if lists_deleted(&output.stdout, workspace_id) {
+        return Ok(());
+    }
+    let failure = CommandError::from_process_failure(
+        "paradev",
+        output.command,
+        output.exit_code,
+        &output.stdout,
+        &output.stderr,
+    );
+    Err(if output.success {
+        CommandError {
+            message: format!("Paradev did not confirm deleting workspace {workspace_id}."),
+            ..failure
+        }
+    } else {
+        failure
+    })
+}
+
+/// Whether a JSON object in `stdout` lists `workspace_id` under `deleted`. Teardown
+/// output can surround that object, so each line opening an object is tried.
+fn lists_deleted(stdout: &[u8], workspace_id: &str) -> bool {
+    let line_starts = std::iter::once(0).chain(
+        stdout
+            .iter()
+            .enumerate()
+            .filter(|(_, byte)| **byte == b'\n')
+            .map(|(index, _)| index + 1),
+    );
+    line_starts
+        .filter_map(|start| {
+            stdout
+                .get(start..)
+                .filter(|rest| rest.first() == Some(&b'{'))
+        })
+        .any(|rest| {
+            serde_json::Deserializer::from_slice(rest)
+                .into_iter::<DeleteWorkspacesOutput>()
+                .next()
+                .is_some_and(|parsed| {
+                    parsed.is_ok_and(|parsed| parsed.deleted.iter().any(|id| id == workspace_id))
+                })
+        })
 }
 
 #[cfg(test)]
@@ -370,5 +488,18 @@ exit 1"#,
         // 6. Rejects empty or flag-like workspace IDs
         assert!(open_workspace(&ok_runner, &work_dir, "").is_err());
         assert!(open_workspace(&ok_runner, &work_dir, "--help").is_err());
+    }
+
+    #[test]
+    fn finds_the_deleted_id_even_amid_teardown_output() {
+        let pretty = b"Stopping containers...\n{\n  \"deleted\": [\"ws-1\"],\n  \"notFound\": []\n}\nDone.\n";
+        assert!(lists_deleted(pretty, "ws-1"));
+        assert!(lists_deleted(br#"{"deleted":["ws-1"]}"#, "ws-1"));
+        assert!(!lists_deleted(pretty, "ws-2"));
+        assert!(!lists_deleted(
+            br#"{"deleted":[],"notFound":["ws-1"]}"#,
+            "ws-1"
+        ));
+        assert!(!lists_deleted(b"not json\n", "ws-1"));
     }
 }

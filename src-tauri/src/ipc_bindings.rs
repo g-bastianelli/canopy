@@ -4,7 +4,8 @@ use ts_rs::TS;
 
 use crate::commands::worktrees::{OpenWorktreeResult, WorktreeDestination};
 use crate::git::branches::{
-    BranchNameValidation, CreateBranchResult, DeleteLocalBranchResult, LocalBranchDeletePlan,
+    BranchNameValidation, CreateBranchResult, DeleteLocalBranchResult,
+    DeleteWorktreeAndBranchResult, LocalBranchDeletePlan, WorktreeDeleteOffer,
 };
 use crate::git::checkout::{CheckoutBranchResult, CheckoutTarget, StashAndSwitchResult};
 use crate::git::commit::{AmendContext, AmendUnavailableReason, CommitResult};
@@ -183,8 +184,10 @@ pub fn render_typescript_bindings() -> String {
         OpenWorktreeResult::decl(&cfg),
         BranchNameValidation::decl(&cfg),
         CreateBranchResult::decl(&cfg),
+        WorktreeDeleteOffer::decl(&cfg),
         LocalBranchDeletePlan::decl(&cfg),
         DeleteLocalBranchResult::decl(&cfg),
+        DeleteWorktreeAndBranchResult::decl(&cfg),
         RemoteBranchDeletePlan::decl(&cfg),
         DeleteRemoteBranchResult::decl(&cfg),
         CheckoutTarget::decl(&cfg),
@@ -289,8 +292,10 @@ mod tests {
         "export type OpenWorktreeResult =",
         "export type BranchNameValidation =",
         "export type CreateBranchResult =",
+        "export type WorktreeDeleteOffer =",
         "export type LocalBranchDeletePlan =",
         "export type DeleteLocalBranchResult =",
+        "export type DeleteWorktreeAndBranchResult =",
         "export type RemoteBranchDeletePlan =",
         "export type DeleteRemoteBranchResult =",
         "export type CheckoutTarget =",

@@ -3,7 +3,10 @@ import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import {
 	CheckoutTargetSchema,
+	DeleteLocalBranchResultSchema,
+	DeleteWorktreeAndBranchResultSchema,
 	LocalBranchDeletePlanSchema,
+	WorktreeDeleteOfferSchema,
 	RemoteBranchDeletePlanSchema,
 } from "../branches";
 import { CommandErrorSchema } from "../ipc/command-error";
@@ -100,3 +103,19 @@ export const BranchErrorSchema = Schema.Struct({
 	error: CommandErrorSchema,
 	note: Schema.NullOr(Schema.String),
 });
+
+export const branchDeleteViewMessages = {
+	ConfirmedDeleteBranch: {
+		branchName: Schema.String,
+		expectedTipHash: Schema.String,
+		expectedUnreachableCommitCount: Schema.Finite,
+	},
+	SucceededDeleteBranch: { result: DeleteLocalBranchResultSchema },
+	FailedDeleteBranch: { error: CommandErrorSchema },
+	ConfirmedDeleteWorktree: {
+		branchName: Schema.String,
+		offer: WorktreeDeleteOfferSchema,
+	},
+	SucceededDeleteWorktree: { result: DeleteWorktreeAndBranchResultSchema },
+	FailedDeleteWorktree: { error: CommandErrorSchema },
+};

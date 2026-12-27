@@ -1,9 +1,16 @@
 import { type OperationStateValue, readOperationGate } from "../components";
 import type {
+	CommandError,
 	DeleteLocalBranchResult,
 	DeleteRemoteBranchResult,
+	DeleteWorktreeAndBranchResult,
+	WorktreeDeleteOffer,
 } from "../ipc/bindings";
-import { DeleteLocalBranch, DeleteRemoteBranch } from "./graph-branch-commands";
+import {
+	DeleteLocalBranch,
+	DeleteRemoteBranch,
+	DeleteWorktreeAndBranch,
+} from "./graph-branch-commands";
 import { BranchDialogState } from "./graph-branch-state";
 import type { GraphViewModel } from "./graph-view-model";
 import { transitionRequestedReload } from "./graph-view-transitions";
@@ -82,6 +89,24 @@ export function planConfirmedDeleteBranch(
 		branchName: args.branchName,
 		expectedTipHash: args.expectedTipHash,
 		expectedUnreachableCommitCount: args.expectedUnreachableCommitCount,
+	});
+}
+
+export function planConfirmedDeleteWorktree(
+	repositoryId: string,
+	operations: OperationStateValue,
+	args: {
+		readonly branchName: string;
+		readonly offer: WorktreeDeleteOffer;
+	},
+) {
+	if (readOperationGate(operations, repositoryId).busy) {
+		return null;
+	}
+	return DeleteWorktreeAndBranch.make({
+		repositoryId,
+		branchName: args.branchName,
+		offer: args.offer,
 	});
 }
 
@@ -168,6 +193,47 @@ export function applyDeleteLocalBranchResult(
 			return assertNeverDeleteResult(result);
 		}
 	}
+}
+
+export function applyDeleteWorktreeAndBranchResult(
+	model: GraphViewModel,
+	result: DeleteWorktreeAndBranchResult,
+) {
+	switch (result.kind) {
+		case "deleted": {
+			return applyDeleteLocalBranchResult(model, result);
+		}
+		case "branchKept": {
+			return reloadWithBranchError(model, {
+				action: `Delete branch ${result.branch}`,
+				error: result.error,
+				note: "The worktree was already deleted. The branch was kept.",
+			});
+		}
+		default: {
+			return assertNeverDeleteResult(result);
+		}
+	}
+}
+
+/** Paradev or git may have removed part of the worktree before failing. */
+export function reloadOnFailedDeleteWorktree(
+	model: GraphViewModel,
+	error: CommandError,
+) {
+	return reloadWithBranchError(model, {
+		action: "Delete worktree",
+		error,
+		note: null,
+	});
+}
+
+function reloadWithBranchError(
+	model: GraphViewModel,
+	branchError: NonNullable<GraphViewModel["branchError"]>,
+) {
+	const next = transitionRequestedReload(model);
+	return { model: { ...next.model, branchError }, action: next.action };
 }
 
 export function applyDeleteRemoteBranchResult(
